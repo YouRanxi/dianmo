@@ -181,7 +181,16 @@ impl Engine {
     }
 
     pub fn html(&self) -> String {
-        export::to_html(self.doc.text(), &export::ExportOptions::default())
+        self.html_with(false)
+    }
+
+    /// HTML export with an explicit raw-HTML policy (used by the export dialog).
+    pub fn html_with(&self, allow_raw_html: bool) -> String {
+        let opts = export::ExportOptions {
+            allow_raw_html,
+            ..export::ExportOptions::default()
+        };
+        export::to_html(self.doc.text(), &opts)
     }
 
     /// Bounds and kind of the block containing a line.

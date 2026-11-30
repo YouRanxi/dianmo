@@ -1170,8 +1170,9 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         }),
         ("POST", "/api/export") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("export.html").to_string();
+            let raw = v.get("allowRawHtml").and_then(Value::as_bool).unwrap_or(false);
             let s = lock_session(&session);
-            let html = s.engine.html();
+            let html = s.engine.html_with(raw);
             match std::fs::write(&path, html) {
                 Ok(_) => (200, "application/json", json!({ "exported": path }).to_string()),
                 Err(e) => (400, "application/json", json!({ "error": e.to_string() }).to_string()),

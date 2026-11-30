@@ -1796,7 +1796,8 @@
     var base = state.meta && state.meta.path ? state.meta.path.replace(/\.[^.\\/]+$/, "") : "export";
     var p = window.prompt("导出 HTML 到", base + ".html");
     if (!p) return;
-    api("/api/export", { path: p }).then(function (r) {
+    var rawCb = document.getElementById("opt-raw-html");
+    api("/api/export", { path: p, allowRawHtml: !!(rawCb && rawCb.checked) }).then(function (r) {
       if (r.error) { alert("导出失败：" + r.error); return; }
       pathEl.textContent = "已导出 " + r.exported;
     });
@@ -3468,6 +3469,14 @@
   var spellBox = document.getElementById("opt-spell");
   if (spellBox) {
     spellBox.addEventListener("change", function () { applySpellcheck(spellBox.checked); });
+  }
+
+  var rawHtmlBox = document.getElementById("opt-raw-html");
+  if (rawHtmlBox) {
+    try { rawHtmlBox.checked = localStorage.getItem("mdrs.rawHtml") === "1"; } catch (e) {}
+    rawHtmlBox.addEventListener("change", function () {
+      try { localStorage.setItem("mdrs.rawHtml", rawHtmlBox.checked ? "1" : "0"); } catch (e) {}
+    });
   }
 
   if (!embedMode) {
