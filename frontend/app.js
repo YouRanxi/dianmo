@@ -3940,9 +3940,10 @@
     if (embedMode && nativeBridge && nativeBridge.installUpdate) {
       showDialog({
         title: "正在下载 " + (r.latest || "新版本"),
-        body: "下载完成后会打开系统安装界面。",
+        body: "准备中…",
         actions: []
       });
+      setDialogProgress(0);
       var name = "dianmo-" + (r.latest || "latest") + ".apk";
       nativeBridge.installUpdate(url, name);
       return;
@@ -3977,13 +3978,22 @@
     renderUpdate(payload);
   };
   window.__mdrsUpdateProgress = function (done, total) {
-    var bodyEl = document.getElementById("dialog-body");
-    if (!bodyEl) return;
     var text = document.querySelector("#dialog-body .dialog-text");
     if (!text) return;
     var pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    text.textContent = "正在下载… " + (total > 0 ? pct + "%" : done + " 字节");
+    text.textContent = "正在下载… " + (total > 0 ? pct + "%  ·  " + (done / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB" : done + " 字节");
+    setDialogProgress(total > 0 ? done / total : 0);
   };
+
+  function setDialogProgress(ratio) {
+    var bar = document.getElementById("dialog-progress");
+    if (!bar) return;
+    bar.classList.remove("is-hidden");
+    var fill = bar.firstElementChild;
+    if (fill) fill.style.width = Math.max(0, Math.min(1, ratio)) * 100 + "%";
+  }
+
+  window.__mdrsToast = showToast;
   window.__mdrsUpdateFailed = function (msg) {
     showDialog({ title: "下载失败", body: msg || "网络不可用", actions: [{ label: "好", primary: true }] });
   };
@@ -4020,6 +4030,23 @@
       showToast("检查失败：返回内容无法解析");
     }
   };
+
+  var exportSheetBtn = document.getElementById("btn-export-sheet");
+  if (exportSheetBtn) {
+    exportSheetBtn.addEventListener("click", function () {
+      if (embedMode && nativeBridge && nativeBridge.exportText) {
+        var name = (state.meta && state.meta.path ? state.meta.path.split(/[\\/]/).pop() : "export")
+          .replace(/\.[^.]+$/, "") + ".html";
+        var rawEl = document.getElementById("opt-raw-html");
+        api("/api/export", { path: name, allowRawHtml: !!(rawEl && rawEl.checked) }).then(function (r) {
+          if (!r || r.error) { showToast((r && r.error) || "导出失败"); return; }
+          nativeBridge.exportText(r.html || "", name);
+        }).catch(function () { showToast("导出失败"); });
+        return;
+      }
+      exportHtml();
+    });
+  }
 
   if (checkUpdateBtn) checkUpdateBtn.addEventListener("click", checkUpdate);
   syncThemeModes();

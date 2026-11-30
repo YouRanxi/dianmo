@@ -2534,3 +2534,24 @@ body.embed #about-shortcuts { display: none; }
   outline-offset: 0;
   box-shadow: none !important;
 }
+
+/* the sheet title is the anchor of the whole dialog */
+.settings-title { font-size: 19px; font-weight: 650; letter-spacing: .01em; }
+
+/* download progress inside the update dialog */
+.dialog-progress {
+  height: 5px;
+  margin-top: 14px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.dialog-progress.is-hidden { display: none; }
+.dialog-progress i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width .18s linear;
+}

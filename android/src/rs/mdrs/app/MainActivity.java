@@ -117,6 +117,8 @@ public class MainActivity extends Activity {
     private static final int REQ_SAVE = 42;
     private static final int REQ_TREE = 43;
     private static final int REQ_INSTALL_PERMISSION = 44;
+    private static final int REQ_EXPORT = 45;
+    private String pendingExportText;
     private String pendingUpdateUrl;
     private String pendingUpdateVersion;
     private boolean webReady = false;
@@ -257,7 +259,18 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (requestCode == REQ_OPEN) {
+        if (requestCode == REQ_EXPORT) {
+            try {
+                writeUriText(uri, pendingExportText == null ? "" : pendingExportText);
+                Toast.makeText(this, "已导出", Toast.LENGTH_SHORT).show();
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__mdrsToast && window.__mdrsToast('已导出')", null);
+                }
+            } catch (Throwable t) {
+                Toast.makeText(this, "导出失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
+            pendingExportText = null;
+        } else if (requestCode == REQ_OPEN) {
             getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             loadPicked(uri);
         } else if (requestCode == REQ_TREE) {
@@ -794,6 +807,25 @@ public class MainActivity extends Activity {
             new Thread(new Runnable() {
                 @Override public void run() { downloadUpdate(url, name); }
             }).start();
+        }
+
+        @JavascriptInterface
+        public void exportText(final String text, final String name) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    pendingExportText = text;
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("text/html");
+                    intent.putExtra(Intent.EXTRA_TITLE, name == null || name.isEmpty() ? "export.html" : name);
+                    try {
+                        startActivityForResult(intent, REQ_EXPORT);
+                    } catch (Throwable t) {
+                        pendingExportText = null;
+                        Toast.makeText(MainActivity.this, "无法打开保存界面", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
         }
 
         @JavascriptInterface
