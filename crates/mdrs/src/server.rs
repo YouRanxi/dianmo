@@ -564,8 +564,18 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         ("GET", "/vendor/hljs.min.js") => (200, "application/javascript; charset=utf-8", HLJS_JS.to_string()),
         ("GET", "/api/boot") => {
             let s = lock_session(&session);
-            (200, "application/json", s.snapshot(None).to_string())
+            let mut payload = s.snapshot(None);
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("version".into(), serde_json::json!(crate::version::VERSION));
+                obj.insert("repo".into(), serde_json::json!(crate::version::REPO));
+            }
+            (200, "application/json", payload.to_string())
         }
+        ("GET", "/api/update") | ("POST", "/api/update") => (
+            200,
+            "application/json",
+            crate::update::check(),
+        ),
         ("POST", "/api/edit") => with_json(body, |v| {
             let text = v.get("text").and_then(Value::as_str).unwrap_or("");
             let active = active_of(&v);

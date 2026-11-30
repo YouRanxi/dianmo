@@ -1,4 +1,6 @@
 pub mod files;
+pub mod update;
+pub mod version;
 pub mod keymap;
 pub mod server;
 

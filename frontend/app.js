@@ -2420,6 +2420,7 @@
     if (filterEl) filterEl.value = "";
     var content = settingsEl.querySelector(".settings-content");
     if (content) content.scrollTop = 0;
+    showVersion();
     if (!state.keymapDefaults) loadKeymapDefaults();
     else renderKeymap();
   }
@@ -3177,6 +3178,65 @@
   });
   document.getElementById("btn-replace").addEventListener("click", replaceAll);
 
+  // ----- about / update -----
+
+  var versionEl = document.getElementById("about-version");
+  var updateResult = document.getElementById("update-result");
+  var checkUpdateBtn = document.getElementById("btn-check-update");
+
+  function showVersion() {
+    if (versionEl) versionEl.textContent = state.version || "开发版";
+  }
+
+  function renderUpdate(r) {
+    if (!updateResult) return;
+    if (!r || r.error) {
+      updateResult.textContent = (r && r.error) || "检查失败";
+      return;
+    }
+    if (r.hasUpdate) {
+      updateResult.textContent = "";
+      var link = document.createElement("a");
+      link.href = r.url || "https://github.com/YouRanxi/dianmo/releases";
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.textContent = "有新版本 " + r.latest + " →";
+      updateResult.appendChild(link);
+    } else {
+      updateResult.textContent = "已是最新（" + (r.latest || state.version) + "）";
+    }
+  }
+
+  function checkUpdate() {
+    if (!checkUpdateBtn) return;
+    checkUpdateBtn.disabled = true;
+    updateResult.textContent = "检查中…";
+    // Android has no curl: the shell does the request and calls back
+    if (nativeBridge && nativeBridge.checkUpdate) {
+      nativeBridge.checkUpdate();
+      return;
+    }
+    api("/api/update", {}).then(function (r) {
+      checkUpdateBtn.disabled = false;
+      renderUpdate(r);
+    }).catch(function () {
+      checkUpdateBtn.disabled = false;
+      updateResult.textContent = "检查失败";
+    });
+  }
+
+  window.__mdrsUpdateResult = function (json) {
+    if (checkUpdateBtn) checkUpdateBtn.disabled = false;
+    try {
+      renderUpdate(typeof json === "string" ? JSON.parse(json) : json);
+    } catch (e) {
+      if (updateResult) updateResult.textContent = "检查失败";
+    }
+  };
+
+  if (checkUpdateBtn) checkUpdateBtn.addEventListener("click", checkUpdate);
+  showVersion();
+
   document.getElementById("btn-settings").addEventListener("click", toggleSettings);
   document.getElementById("settings-close").addEventListener("click", closeSettings);
   settingsEl.addEventListener("mousedown", function (ev) {
@@ -3608,6 +3668,7 @@
     state.view = r.view;
     state.meta = r.state;
     if (r.token) state.token = r.token;
+    if (r.version) state.version = r.version;
     if (r.keymap) {
       state.keymap = r.keymap;
       rebuildKeyIndex();

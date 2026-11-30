@@ -6,6 +6,10 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+
+import java.io.ByteArrayOutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -145,6 +149,11 @@ public class MainActivity extends Activity {
             buildNativeUi();
             refreshDocument(false);
         }
+        long last = prefs().getLong("lastUpdateCheck", 0L);
+        if (System.currentTimeMillis() - last > 24L * 60 * 60 * 1000) {
+            prefs().edit().putLong("lastUpdateCheck", System.currentTimeMillis()).apply();
+            checkUpdateInBackground(false);
+        }
     }
 
     // ----- embedded WebView shell -----
@@ -267,6 +276,126 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
+    }
+
+    // ----- update check -----
+
+    private static final String REPO = "YouRanxi/dianmo";
+
+    private String appVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "0.0.0";
+        }
+    }
+
+    private static boolean isNewer(String a, String b) {
+        String[] x = a.split("[.-+]");
+        String[] y = b.split("[.-+]");
+        int n = Math.max(x.length, y.length);
+        for (int i = 0; i < n; i++) {
+            int xi = 0, yi = 0;
+            try { xi = i < x.length ? Integer.parseInt(x[i]) : 0; } catch (Throwable ignored) {}
+            try { yi = i < y.length ? Integer.parseInt(y[i]) : 0; } catch (Throwable ignored) {}
+            if (xi != yi) return xi > yi;
+        }
+        return false;
+    }
+
+    /** Blocking GitHub release lookup; called off the UI thread. */
+    private String fetchUpdateJson() {
+        String current = appVersion();
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("https://api.github.com/repos/" + REPO + "/releases/latest");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("User-Agent", "dianmo-android");
+            int code = conn.getResponseCode();
+            if (code != 200) {
+                return new org.json.JSONObject().put("current", current)
+                        .put("error", "HTTP " + code).toString();
+            }
+            java.io.InputStream in = conn.getInputStream();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            in.close();
+            org.json.JSONObject v = new org.json.JSONObject(new String(buf.toByteArray(), StandardCharsets.UTF_8));
+            String latest = v.optString("tag_name", "").replaceFirst("^v", "");
+            String apk = "";
+            org.json.JSONArray assets = v.optJSONArray("assets");
+            for (int i = 0; assets != null && i < assets.length(); i++) {
+                String u = assets.getJSONObject(i).optString("browser_download_url", "");
+                if (u.endsWith(".apk")) { apk = u; break; }
+            }
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("current", current);
+            out.put("latest", latest);
+            out.put("hasUpdate", isNewer(latest, current));
+            out.put("url", v.optString("html_url", ""));
+            out.put("apk", apk);
+            out.put("notes", v.optString("body", ""));
+            out.put("source", "github");
+            return out.toString();
+        } catch (Throwable t) {
+            try {
+                return new org.json.JSONObject().put("current", current)
+                        .put("error", t.getMessage() == null ? "网络不可用" : t.getMessage()).toString();
+            } catch (Exception ignored) {
+                return "{\"current\":\"" + current + "\"}";
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void checkUpdateInBackground(final boolean manual) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = fetchUpdateJson();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (manual && webView != null) {
+                            webView.evaluateJavascript("window.__mdrsUpdateResult && window.__mdrsUpdateResult("
+                                    + org.json.JSONObject.quote(json) + ")", null);
+                            return;
+                        }
+                        try {
+                            org.json.JSONObject j = new org.json.JSONObject(json);
+                            if (j.optBoolean("hasUpdate")) showUpdateDialog(j);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showUpdateDialog(org.json.JSONObject j) {
+        final String page = j.optString("url", "https://github.com/" + REPO + "/releases");
+        String notes = j.optString("notes", "");
+        if (notes.length() > 400) notes = notes.substring(0, 400) + "…";
+        new AlertDialog.Builder(this)
+                .setTitle("有新版本 " + j.optString("latest"))
+                .setMessage(notes.isEmpty() ? "当前版本 " + appVersion() : notes)
+                .setPositiveButton("打开下载页", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                })
+                .setNegativeButton("稍后", null)
+                .show();
     }
 
     // ----- folder access (SAF tree) -----
@@ -451,6 +580,11 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() { pickNote(); }
             });
+        }
+
+        @JavascriptInterface
+        public void checkUpdate() {
+            checkUpdateInBackground(true);
         }
 
         @JavascriptInterface

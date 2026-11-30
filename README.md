@@ -19,6 +19,20 @@ Rust 版保留了这个"分层"，但把重的那一半搬到 Rust：
 | 撤销 | JS undo 栈 | `history::History` 快照栈 |
 | 渲染增强 | MathJax、mermaid（第三方包打包进 lib.asar） | 未实现（见"未做"） |
 
+## 下载与更新
+
+| 平台 | 产物 | 说明 |
+|---|---|---|
+| Windows | `dianmo-windows-<版本>.exe` | 双击即起本地服务并打开浏览器 |
+| Android | `dianmo-android-<版本>.apk` | 纯 arm64；包名 `rs.mdrs.app` |
+
+产物都在 [Releases](https://github.com/YouRanxi/dianmo/releases) 里。
+
+**检查更新**：设置 → 关于 → 「检查更新」，比对 `api.github.com/repos/YouRanxi/dianmo/releases/latest`：
+
+- 桌面版由 Rust 侧调用 `curl` 请求（不引入 HTTP 依赖），也可以 `mdrs check-update` 直接在命令行看 JSON
+- Android 由原生 `HttpURLConnection` 完成（WebView 里没有 curl），启动时每天最多自动查一次，有新版弹窗并跳转下载页
+- 版本号只有一个来源：`crates/mdrs/src/version.rs`；Android 侧读 APK 的 `versionName`
 ## 目录
 
 ```

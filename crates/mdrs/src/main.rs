@@ -22,6 +22,7 @@ USAGE:
     mdrs outline FILE
     mdrs section FILE HEADING [--replace TEXT]
     mdrs --version
+    mdrs check-update                  print the GitHub release check as JSON
 "
 }
 
@@ -103,7 +104,11 @@ fn main() -> ExitCode {
     }
     match args[0].as_str() {
         "--version" | "-V" => {
-            println!("mdrs {}", env!("CARGO_PKG_VERSION"));
+            println!("dianmo {} (mdrs)", mdrs::version::VERSION);
+            ExitCode::SUCCESS
+        }
+        "check-update" => {
+            println!("{}", mdrs::update::check());
             ExitCode::SUCCESS
         }
         "serve" => run_serve(&args[1..]),

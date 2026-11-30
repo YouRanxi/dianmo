@@ -1,0 +1,118 @@
+//! Update check against the GitHub releases API.
+//!
+//! The desktop shell has no HTTP client of its own (the crate is dependency
+//! light on purpose), so this shells out to curl, which ships with Windows 10+,
+//! macOS and every mainstream Linux. A missing or failing curl degrades to an
+//! error message instead of breaking the editor.
+
+use std::process::Command;
+
+use serde_json::{json, Value};
+
+use crate::version;
+
+/// Returns the JSON payload for GET /api/update.
+pub fn check() -> String {
+    match fetch_latest() {
+        Ok(v) => v,
+        Err(e) => json!({
+            "current": version::VERSION,
+            "error": e,
+        })
+        .to_string(),
+    }
+}
+
+fn fetch_latest() -> Result<String, String> {
+    let url = format!(
+        "https://api.github.com/repos/{}/releases/latest",
+        version::REPO
+    );
+    let out = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "8",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-A",
+            "dianmo-updater",
+            &url,
+        ])
+        .output()
+        .map_err(|e| format!("无法运行 curl：{e}"))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err = err.trim();
+        return Err(if err.is_empty() {
+            "更新服务不可达".to_string()
+        } else {
+            format!("请求失败：{err}")
+        });
+    }
+
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("响应解析失败：{e}"))?;
+    let latest = v["tag_name"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_string();
+    let page = v["html_url"].as_str().unwrap_or("").to_string();
+
+    Ok(json!({
+        "current": version::VERSION,
+        "latest": latest,
+        "hasUpdate": is_newer(&latest, version::VERSION),
+        "url": page,
+        "apk": asset(&v, ".apk"),
+        "exe": asset(&v, ".exe"),
+        "notes": v["body"].as_str().unwrap_or(""),
+        "source": "github",
+    })
+    .to_string())
+}
+
+fn asset(v: &Value, suffix: &str) -> String {
+    v["assets"]
+        .as_array()
+        .and_then(|list| {
+            list.iter()
+                .filter_map(|a| a["browser_download_url"].as_str())
+                .find(|u| u.ends_with(suffix))
+        })
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Compare dotted versions: 0.7.10 is newer than 0.7.9.
+pub fn is_newer(a: &str, b: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.split(['.', '-', '+'])
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let (x, y) = (parse(a), parse(b));
+    for i in 0..x.len().max(y.len()) {
+        let xi = *x.get(i).unwrap_or(&0);
+        let yi = *y.get(i).unwrap_or(&0);
+        if xi != yi {
+            return xi > yi;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
+
+    #[test]
+    fn compares_dotted_versions() {
+        assert!(is_newer("0.7.2", "0.7.1"));
+        assert!(is_newer("0.8.0", "0.7.9"));
+        assert!(is_newer("0.7.10", "0.7.9"));
+        assert!(!is_newer("0.7.1", "0.7.1"));
+        assert!(!is_newer("0.6.9", "0.7.0"));
+    }
+}
