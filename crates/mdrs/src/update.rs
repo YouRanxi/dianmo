@@ -23,24 +23,54 @@ pub fn check() -> String {
     }
 }
 
-fn fetch_latest() -> Result<String, String> {
-    let url = format!(
-        "https://api.github.com/repos/{}/releases/latest",
-        version::REPO
-    );
-    let out = Command::new("curl")
+/// GitHub is unreliable from mainland China, so a failed request is retried
+/// through a public proxy. The proxy only forwards bytes; the JSON is the same.
+const MIRRORS: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];
+
+fn curl_json(url: &str) -> Result<std::process::Output, String> {
+    Command::new("curl")
         .args([
             "-fsSL",
             "--max-time",
-            "10",
+            "12",
             "-H",
             "Accept: application/vnd.github+json",
             "-A",
             "dianmo-updater",
-            &url,
+            url,
         ])
         .output()
-        .map_err(|e| format!("无法运行 curl：{e}"))?;
+        .map_err(|e| format!("无法运行 curl：{e}"))
+}
+
+fn fetch_latest() -> Result<String, String> {
+    let direct = format!(
+        "https://api.github.com/repos/{}/releases/latest",
+        version::REPO
+    );
+    let mut tried: Vec<String> = Vec::new();
+    let mut out = curl_json(&direct)?;
+    if !out.status.success() {
+        for mirror in MIRRORS {
+            let proxied = format!("{mirror}{direct}");
+            match curl_json(&proxied) {
+                Ok(o) if o.status.success() => {
+                    out = o;
+                    break;
+                }
+                Ok(_) => tried.push(mirror.to_string()),
+                Err(e) => tried.push(format!("{mirror} ({e})")),
+            }
+        }
+        if !out.status.success() {
+            let reason = if tried.is_empty() {
+                "GitHub 与国内镜像均不可达".to_string()
+            } else {
+                format!("GitHub 与镜像均不可达：{}", tried.join("、"))
+            };
+            return Err(reason);
+        }
+    }
 
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);

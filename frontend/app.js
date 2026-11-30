@@ -4188,6 +4188,40 @@
     });
   }
 
+  // links must not navigate the editor away on a phone
+  if (embedMode && nativeBridge && nativeBridge.openExternal) {
+    write.addEventListener("click", function (ev) {
+      var a = ev.target.closest && ev.target.closest('a[href^="http"]');
+      if (!a) return;
+      ev.preventDefault();
+      nativeBridge.openExternal(a.getAttribute("href"));
+    });
+  }
+
+  // swipe left on the drawer to close it
+  (function () {
+    var side = document.getElementById("sidebar");
+    if (!side) return;
+    var startX = 0, startY = 0, tracking = false;
+    side.addEventListener("touchstart", function (ev) {
+      if (!ev.touches || !ev.touches.length) return;
+      startX = ev.touches[0].clientX;
+      startY = ev.touches[0].clientY;
+      tracking = true;
+    }, { passive: true });
+    side.addEventListener("touchmove", function (ev) {
+      if (!tracking || !ev.touches || !ev.touches.length) return;
+      var dx = ev.touches[0].clientX - startX;
+      var dy = Math.abs(ev.touches[0].clientY - startY);
+      if (dx < -60 && dy < 50) {
+        tracking = false;
+        side.className = "is-hidden";
+        syncBackdrop();
+      }
+    }, { passive: true });
+    side.addEventListener("touchend", function () { tracking = false; }, { passive: true });
+  })();
+
   document.getElementById("btn-settings").addEventListener("click", toggleSettings);
   document.getElementById("settings-close").addEventListener("click", closeSettings);
   settingsEl.addEventListener("mousedown", function (ev) {

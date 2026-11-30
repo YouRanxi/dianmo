@@ -812,6 +812,24 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openExternal(final String url) {
+            if (url == null) return;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        // inside the WebView a link would replace the editor;
+                        // hand it to the real browser instead
+                        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                        view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(view);
+                    } catch (Throwable t) {
+                        Toast.makeText(MainActivity.this, "没有可打开该链接的应用", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void exportPdf() {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
