@@ -165,6 +165,7 @@
         <button class="snav" data-sect="editor" type="button">编辑</button>
         <button class="snav" data-sect="history" type="button">版本历史</button>
         <button class="snav" data-sect="clean" type="button">附件清理</button>
+        <button class="snav" data-sect="trash" type="button">回收站</button>
         <button class="snav" data-sect="about" type="button">关于</button>
       </nav>
       <section class="settings-content">
@@ -202,6 +203,13 @@
           <p class="about-line">扫描当前笔记同级 <code>assets/</code> 目录，清理未被任何笔记引用的孤儿截图与图片：</p>
           <button id="btn-clean-assets" class="mini" type="button">扫描并清理无用图片</button>
           <div id="clean-result" class="kmap-hint" style="margin-top:8px;"></div>
+        </div>
+        <div id="sect-trash" class="sect">
+          <p class="about-line">删除的笔记进到这里，可以恢复到当前打开的文件夹。</p>
+          <div class="kmap-tools">
+            <button id="btn-empty-trash" class="mini" type="button">清空回收站</button>
+          </div>
+          <div id="trash-list" class="kmap-list"></div>
         </div>
         <div id="sect-about" class="sect">
           <p class="about-line">点墨 — 文档引擎用 Rust 写的 Markdown 编辑器。</p>

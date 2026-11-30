@@ -1003,6 +1003,32 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
         }),
+        ("POST", "/api/fs/move") => with_json(body, |v| {
+            let path = v.get("path").and_then(Value::as_str).unwrap_or("");
+            let dir = v.get("dir").and_then(Value::as_str).unwrap_or("");
+            match crate::files::move_to(path, dir) {
+                Ok(next) => (200, "application/json", json!({ "path": next }).to_string()),
+                Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
+            }
+        }),
+        ("GET", "/api/trash") | ("POST", "/api/trash") => (
+            200,
+            "application/json",
+            json!({ "items": crate::files::list_trash() }).to_string(),
+        ),
+        ("POST", "/api/trash/restore") => with_json(body, |v| {
+            let path = v.get("path").and_then(Value::as_str).unwrap_or("");
+            let dir = v.get("dir").and_then(Value::as_str).unwrap_or("");
+            match crate::files::restore(path, dir) {
+                Ok(next) => (200, "application/json", json!({ "path": next }).to_string()),
+                Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
+            }
+        }),
+        ("POST", "/api/trash/empty") => (
+            200,
+            "application/json",
+            json!({ "removed": crate::files::empty_trash() }).to_string(),
+        ),
         ("POST", "/api/fs/find") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             let q = v.get("q").and_then(Value::as_str).unwrap_or("");

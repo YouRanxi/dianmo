@@ -2064,3 +2064,13 @@ body.embed .tabs { display: none; }
 
 .draft-banner.is-hidden { display: none; }
 .draft-banner span { flex: 1; }
+
+/* ---------- drag to move in the file tree ---------- */
+
+.tree-row.is-dragging { opacity: .45; }
+
+.tree-row.is-drop-target {
+  background: rgba(47, 111, 235, .18);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  border-radius: 5px;
+}

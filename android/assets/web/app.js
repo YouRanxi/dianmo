@@ -366,7 +366,11 @@
     state.view = view;
     state.table = null;
 
-    var anchor = state.active >= 0 ? state.active : 0;
+    // the server marks the active line in the payload; prefer it over local state
+    var anchor = (view.active !== null && view.active !== undefined)
+      ? view.active
+      : (state.active >= 0 ? state.active : 0);
+    if (view.active !== null && view.active !== undefined) state.active = view.active;
     var win = computeWindow(view, anchor);
     state.window = win;
 
@@ -670,7 +674,13 @@
       if (!r.view) return;
       paint(r.view);
       setCaret(domIndexOf(srcNo), col || 0, noScroll);
-      if (noScroll) scroller.scrollTop = savedTop;
+      if (noScroll) {
+        scroller.scrollTop = savedTop;
+      } else if (state.window) {
+        // the window was just rebuilt around the target: bring it into view
+        var row = lineRow(domIndexOf(srcNo));
+        if (row) row.scrollIntoView({ block: "center" });
+      }
     }).catch(function () {
       inFlight = false;
     });
@@ -2556,6 +2566,7 @@
       sects[j].className = "sect" + (sects[j].id === "sect-" + name ? " is-on" : "");
     }
     if (name === "history") loadSnapshots();
+    if (name === "trash") loadTrash();
   }
 
   function loadSnapshots() {
@@ -3124,6 +3135,7 @@
       var row = el("button", "tree-row", (expandedMap(d.path) ? "▾ " : "▸ ") + d.name);
       row.setAttribute("data-dir", d.path);
       row.setAttribute("type", "button");
+      row.setAttribute("draggable", "true");
       row.style.paddingLeft = 6 + depth * 12 + "px";
       filesRoot.appendChild(row);
       if (expandedMap(d.path)) {
@@ -3138,6 +3150,7 @@
       var row = el("button", "tree-row tree-file" + (current ? " is-current" : ""), f.name);
       row.setAttribute("data-file", f.path);
       row.setAttribute("type", "button");
+      row.setAttribute("draggable", "true");
       row.style.paddingLeft = 6 + depth * 12 + "px";
       row.title = f.path;
       var actions = el("span", "tree-actions");
@@ -3372,6 +3385,112 @@
     }
   });
   document.getElementById("btn-replace").addEventListener("click", replaceAll);
+
+  // ----- drag a file onto a folder to move it -----
+
+  var draggingPath = "";
+
+  if (filesRoot) {
+    filesRoot.addEventListener("dragstart", function (ev) {
+      var row = ev.target.closest && ev.target.closest(".tree-row");
+      if (!row) return;
+      var path = row.getAttribute("data-file") || row.getAttribute("data-dir") || row.title || "";
+      if (!path) return;
+      draggingPath = path;
+      try { ev.dataTransfer.setData("text/plain", path); } catch (e) {}
+      if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move";
+      row.classList.add("is-dragging");
+    });
+
+    filesRoot.addEventListener("dragover", function (ev) {
+      if (!draggingPath) return;
+      var row = ev.target.closest && ev.target.closest(".tree-row");
+      if (!row || row.classList.contains("tree-file")) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+      row.classList.add("is-drop-target");
+    });
+
+    filesRoot.addEventListener("dragleave", function (ev) {
+      var row = ev.target.closest && ev.target.closest(".tree-row");
+      if (row) row.classList.remove("is-drop-target");
+    });
+
+    filesRoot.addEventListener("drop", function (ev) {
+      var row = ev.target.closest && ev.target.closest(".tree-row");
+      if (row) row.classList.remove("is-drop-target");
+      if (!draggingPath || !row) return;
+      ev.preventDefault();
+      var targetDir = row.classList.contains("tree-file")
+        ? (row.title || "").replace(/[\\/][^\\/]*$/, "")
+        : (row.getAttribute("data-dir") || row.title || "");
+      var moving = draggingPath;
+      draggingPath = "";
+      if (!targetDir || !moving) return;
+      api("/api/fs/move", { path: moving, dir: targetDir }).then(function (r) {
+        if (r && r.error) { alert(r.error); return; }
+        refreshDir(targetDir);
+        if (state.folder && state.folder !== targetDir) refreshDir(state.folder);
+        if (r && r.path && state.meta && state.meta.path === moving) {
+          paintMeta(state.view, { path: r.path, dirty: state.meta.dirty });
+        }
+      });
+    });
+
+    filesRoot.addEventListener("dragend", function () {
+      draggingPath = "";
+      var marked = filesRoot.querySelectorAll(".is-dragging, .is-drop-target");
+      for (var i = 0; i < marked.length; i++) marked[i].classList.remove("is-dragging", "is-drop-target");
+    });
+  }
+
+  // ----- trash panel -----
+
+  function loadTrash() {
+    var box = document.getElementById("trash-list");
+    if (!box) return;
+    box.replaceChildren(el("div", "kmap-hint", "加载中…"));
+    api("/api/trash", {}).then(function (r) {
+      box.replaceChildren();
+      var list = (r && r.items) || [];
+      if (!list.length) {
+        box.appendChild(el("div", "kmap-hint", "回收站是空的"));
+        return;
+      }
+      list.forEach(function (item) {
+        var row = el("div", "kmap-row");
+        var when = item.time ? new Date(item.time * 1000).toLocaleString() : "";
+        row.appendChild(el("span", "kmap-label", item.name + "  ·  " + when));
+        var back = el("button", "mini", "恢复");
+        back.setAttribute("type", "button");
+        back.addEventListener("click", function () {
+          var dir = state.folder || "";
+          if (!dir) { alert("先在侧栏打开一个文件夹，恢复到这个目录"); return; }
+          api("/api/trash/restore", { path: item.path, dir: dir }).then(function (res) {
+            if (res && res.error) { alert(res.error); return; }
+            loadTrash();
+            refreshDir(dir);
+          });
+        });
+        row.appendChild(back);
+        box.appendChild(row);
+      });
+    });
+  }
+
+  var emptyBtn = document.getElementById("btn-empty-trash");
+  if (emptyBtn) {
+    emptyBtn.addEventListener("click", function () {
+      if (!window.confirm("永久删除回收站里的全部内容？")) return;
+      api("/api/trash/empty", {}).then(function (r) {
+        loadTrash();
+        if (r && typeof r.removed === "number") {
+          var hint = document.getElementById("trash-list");
+          if (hint) hint.insertBefore(el("div", "kmap-hint", "已清除 " + r.removed + " 项"), hint.firstChild);
+        }
+      });
+    });
+  }
 
   // ----- file tree: create / rename / delete -----
 

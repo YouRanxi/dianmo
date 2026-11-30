@@ -456,3 +456,132 @@ mod ops_tests {
         std::env::remove_var("DIANMO_HOME");
     }
 }
+/// Move (or rename across folders) one file/dir into the given directory.
+pub fn move_to(path: &str, dir: &str) -> Result<String, String> {
+    let src = PathBuf::from(path);
+    if !src.exists() {
+        return Err(format!("不存在: {}", path));
+    }
+    let dest_dir = PathBuf::from(dir);
+    if !dest_dir.is_dir() {
+        return Err(format!("不是文件夹: {}", dir));
+    }
+    // refuse to drop a folder into itself or its own subtree
+    let src_canon = std::fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
+    let dest_canon = std::fs::canonicalize(&dest_dir).unwrap_or_else(|_| dest_dir.clone());
+    if dest_canon.starts_with(&src_canon) {
+        return Err("不能移动到自身或其子目录".into());
+    }
+    let name = src
+        .file_name()
+        .ok_or_else(|| "无法确定名称".to_string())?
+        .to_string_lossy()
+        .to_string();
+    let target = dest_dir.join(&name);
+    if target.exists() {
+        return Err(format!("目标已存在: {}", target.display()));
+    }
+    if src.parent() == Some(dest_dir.as_path()) {
+        return Ok(src.display().to_string());
+    }
+    if std::fs::rename(&src, &target).is_err() {
+        if src.is_dir() {
+            return Err("跨磁盘移动文件夹暂不支持".to_string());
+        }
+        std::fs::copy(&src, &target).map_err(|e| e.to_string())?;
+        std::fs::remove_file(&src).map_err(|e| e.to_string())?;
+    }
+    Ok(target.display().to_string())
+}
+
+/// One trashed item: where it lives now, its original-looking name, when.
+#[derive(serde::Serialize)]
+pub struct TrashItem {
+    pub path: String,
+    pub name: String,
+    pub time: u64,
+    pub is_dir: bool,
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if src.is_dir() {
+            copy_dir(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn list_trash() -> Vec<TrashItem> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(trash_root()) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            // file_name keeps the extension; the prefix is the delete timestamp
+            let full = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let (stamp, name) = match full.split_once('-') {
+                Some((t, n)) => (t.parse::<u64>().unwrap_or(0), n.to_string()),
+                None => (0, full.to_string()),
+            };
+            let is_dir = path.is_dir();
+            out.push(TrashItem {
+                path: path.display().to_string(),
+                name: if is_dir { format!("{}/", name) } else { name },
+                time: stamp,
+                is_dir,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.time.cmp(&a.time));
+    out
+}
+
+/// Restore a trashed item into the given directory.
+pub fn restore(path: &str, dir: &str) -> Result<String, String> {
+    let src = PathBuf::from(path);
+    if !src.exists() {
+        return Err(format!("回收站里没有: {}", path));
+    }
+    let full = src.file_name().and_then(|s| s.to_str()).unwrap_or("item");
+    let name = full.split_once('-').map(|(_, n)| n).unwrap_or(full);
+    let dest = PathBuf::from(dir).join(name);
+    if dest.exists() {
+        return Err(format!("目标已存在: {}", dest.display()));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    if std::fs::rename(&src, &dest).is_err() {
+        // the trash lives on the system drive; notes may not: copy then remove
+        if src.is_dir() {
+            copy_dir(&src, &dest).map_err(|e| e.to_string())?;
+            std::fs::remove_dir_all(&src).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::copy(&src, &dest).map_err(|e| e.to_string())?;
+            std::fs::remove_file(&src).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(dest.display().to_string())
+}
+
+/// Permanently delete everything in the trash; returns how many items went.
+pub fn empty_trash() -> usize {
+    let mut n = 0;
+    if let Ok(rd) = std::fs::read_dir(trash_root()) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let ok = if path.is_dir() {
+                std::fs::remove_dir_all(&path).is_ok()
+            } else {
+                std::fs::remove_file(&path).is_ok()
+            };
+            if ok {
+                n += 1;
+            }
+        }
+    }
+    n
+}
