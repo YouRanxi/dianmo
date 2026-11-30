@@ -58,7 +58,8 @@ if ($Rust) {
 }
 
 Write-Host "== javac"
-& javac -source 8 -target 8 -encoding UTF-8 -Xlint:-options -nowarn -classpath $androidJar -d $classes (Join-Path $here "src\rs\mdrs\app\MainActivity.java")
+$javaSources = Get-ChildItem (Join-Path $here "src\rs\mdrs\app") -Filter *.java | ForEach-Object { $_.FullName }
+& javac -source 8 -target 8 -encoding UTF-8 -Xlint:-options -nowarn -classpath $androidJar -d $classes @javaSources
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "== d8"

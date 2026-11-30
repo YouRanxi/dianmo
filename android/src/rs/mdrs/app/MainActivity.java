@@ -116,6 +116,9 @@ public class MainActivity extends Activity {
     private static final int REQ_OPEN = 41;
     private static final int REQ_SAVE = 42;
     private static final int REQ_TREE = 43;
+    private static final int REQ_INSTALL_PERMISSION = 44;
+    private String pendingUpdateUrl;
+    private String pendingUpdateVersion;
     private Uri treeUri;
 
     @Override
@@ -378,24 +381,141 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void showUpdateDialog(org.json.JSONObject j) {
+    private void showUpdateDialog(final org.json.JSONObject j) {
         final String page = j.optString("url", "https://github.com/" + REPO + "/releases");
+        final String apkUrl = j.optString("apk", "");
+        final String latest = j.optString("latest");
         String notes = j.optString("notes", "");
         if (notes.length() > 400) notes = notes.substring(0, 400) + "…";
-        new AlertDialog.Builder(this)
-                .setTitle("有新版本 " + j.optString("latest"))
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("有新版本 " + latest)
                 .setMessage(notes.isEmpty() ? "当前版本 " + appVersion() : notes)
-                .setPositiveButton("打开下载页", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        try {
-                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)));
-                        } catch (Throwable ignored) {
+                .setNegativeButton("稍后", null);
+        if (!apkUrl.isEmpty()) {
+            b.setPositiveButton("下载并安装", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    downloadAndInstall(apkUrl, latest);
+                }
+            });
+            b.setNeutralButton("浏览器打开", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    openUrl(page);
+                }
+            });
+        } else {
+            b.setPositiveButton("打开下载页", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    openUrl(page);
+                }
+            });
+        }
+        b.show();
+    }
+
+    private void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /// Download the release APK into the app cache and hand it to the system
+    /// installer. Android still shows its own "install?" confirmation: silent
+    /// installs need device-owner or root, which this app does not ask for.
+    private void downloadAndInstall(final String url, final String version) {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            pendingUpdateUrl = url;
+            pendingUpdateVersion = version;
+            try {
+                Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+                Toast.makeText(this, "允许「安装未知应用」后会自动继续", Toast.LENGTH_LONG).show();
+            } catch (Throwable t) {
+                Toast.makeText(this, "请在系统设置中允许安装未知应用后重试", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
+        final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
+        pd.setTitle("正在下载 " + version);
+        pd.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
+        pd.setMax(100);
+        pd.setCancelable(false);
+        pd.show();
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.io.File apk = null;
+                try {
+                    java.io.File dir = new java.io.File(getCacheDir(), "updates");
+                    if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("无法创建缓存目录");
+                    apk = new java.io.File(dir, "dianmo-" + version + ".apk");
+                    HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(8000);
+                    conn.setReadTimeout(20000);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setRequestProperty("User-Agent", "dianmo-android");
+                    int total = conn.getContentLength();
+                    java.io.InputStream in = conn.getInputStream();
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(apk);
+                    byte[] buf = new byte[16384];
+                    long done = 0;
+                    int last = -1;
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (total > 0) {
+                            final int pct = (int) (done * 100 / total);
+                            if (pct != last) {
+                                last = pct;
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() { pd.setProgress(pct); }
+                                });
+                            }
                         }
                     }
-                })
-                .setNegativeButton("稍后", null)
-                .show();
+                    out.close();
+                    in.close();
+                    conn.disconnect();
+                } catch (Throwable t) {
+                    apk = null;
+                }
+                final java.io.File ready = apk;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        pd.dismiss();
+                        if (ready == null) {
+                            Toast.makeText(MainActivity.this, "下载失败，请检查网络后重试", Toast.LENGTH_LONG).show();
+                        } else {
+                            installApk(ready);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void installApk(java.io.File apk) {
+        try {
+            Uri uri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(UpdateProvider.AUTHORITY)
+                    .appendPath(apk.getName())
+                    .build();
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法启动安装器：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     // ----- folder access (SAF tree) -----
@@ -651,6 +771,19 @@ public class MainActivity extends Activity {
         webView = null;
         buildNativeUi();
         refreshDocument(false);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingUpdateUrl != null
+                && (android.os.Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
+            String url = pendingUpdateUrl;
+            String version = pendingUpdateVersion;
+            pendingUpdateUrl = null;
+            pendingUpdateVersion = null;
+            downloadAndInstall(url, version);
+        }
     }
 
     @Override
