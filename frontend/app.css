@@ -140,26 +140,146 @@ body {
 
 .outline { font-size: 13px; }
 
+.outline-empty {
+  padding: 18px 10px;
+  text-align: center;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.outline-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.outline-count {
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.outline-all {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: 500 11.5px var(--ui);
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.outline-all:hover { background: rgba(47, 111, 235, .1); }
+
+.outline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.outline-row {
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  padding-right: 4px;
+  transition: background .12s ease;
+}
+
+.outline-row:hover { background: rgba(127, 127, 127, .1); }
+
+.outline-row.is-active {
+  background: rgba(47, 111, 235, .11);
+}
+
+.outline-row.lv1 { padding-left: 2px; }
+.outline-row.lv2 { padding-left: 14px; }
+.outline-row.lv3 { padding-left: 26px; }
+.outline-row.lv4 { padding-left: 38px; }
+.outline-row.lv5 { padding-left: 48px; }
+.outline-row.lv6 { padding-left: 56px; }
+
+.outline-toggle {
+  flex: 0 0 22px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0;
+  transition: transform .15s ease, color .12s ease, background .12s ease;
+}
+.outline-toggle:hover { color: var(--fg); background: rgba(127, 127, 127, .12); }
+.outline-row.is-collapsed .outline-toggle svg { transform: rotate(-90deg); }
+
+.outline-dot {
+  flex: 0 0 22px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.outline-dot::after {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--line);
+}
+.outline-row.is-active .outline-dot::after { background: var(--accent); }
+
 .outline-item {
-  display: block;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   text-align: left;
   border: 0;
   background: transparent;
   color: var(--muted);
   font: inherit;
-  padding: 4px 8px;
+  padding: 5px 6px 5px 2px;
   border-radius: 5px;
   cursor: pointer;
+}
+
+.outline-text {
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.outline-item:hover { background: rgba(127,127,127,.12); color: var(--fg); }
-.outline-item.lv2 { padding-left: 20px; }
-.outline-item.lv3 { padding-left: 32px; }
-.outline-item.lv4, .outline-item.lv5, .outline-item.lv6 { padding-left: 44px; font-size: 12px; }
+.outline-lv {
+  flex: 0 0 auto;
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: .02em;
+  color: var(--faint);
+  opacity: .75;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(127, 127, 127, .08);
+}
+
+.outline-row.lv1 .outline-item { font-weight: 600; color: var(--fg); }
+.outline-row.lv2 .outline-item { font-weight: 500; }
+.outline-row.lv4 .outline-item,
+.outline-row.lv5 .outline-item,
+.outline-row.lv6 .outline-item { font-size: 12px; }
+
+.outline-row:hover .outline-item { color: var(--fg); }
+.outline-row.is-active .outline-item { color: var(--accent); font-weight: 600; }
+.outline-row.is-active .outline-lv {
+  color: var(--accent);
+  background: rgba(47, 111, 235, .14);
+  opacity: 1;
+}
 
 .search-box { padding: 4px; }
 
@@ -1895,14 +2015,15 @@ body[data-theme="dark"] {
   #status { padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); font-size: 11px; }
   #write { padding: 20px 16px 46vh; }
   #write { font-size: calc(16px * var(--read-scale, 1)); }
-  .md-h1 { font-size: 26px; }
-  .md-h2 { font-size: 21px; }
-  .md-h3 { font-size: 18px; }
+  .md-h1 { font-size: calc(26px * var(--read-scale, 1)); }
+  .md-h2 { font-size: calc(21px * var(--read-scale, 1)); }
+  .md-h3 { font-size: calc(18px * var(--read-scale, 1)); }
 
   .tab { min-height: 40px; }
   .tree-row,
   .outline-item,
   .result { min-height: 40px; }
+  .outline-toggle { flex: 0 0 32px; height: 36px; }
   .icon, .bar-btn { min-width: 40px; min-height: 40px; }
 
   .quick { padding: 0; align-items: flex-start; }
@@ -1910,7 +2031,7 @@ body[data-theme="dark"] {
   .settings { padding: 0; align-items: stretch; }
   .settings-card { width: 100%; height: 100dvh; max-height: none; border-radius: 0; }
   
-  .md-table-grid { font-size: 14px; }
+  .md-table-grid { font-size: calc(14px * var(--read-scale, 1)); }
 }
 
 /* touch devices have no hover, so the language chip must be visible by default */
@@ -2558,8 +2679,7 @@ body.embed #about-shortcuts { display: none; }
 
 /* Android WebView boosts font sizes on its own (font boosting), which silently
    overrides #write's font-size and made the reading-size setting look dead. */
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-body { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html, body, #write { -webkit-text-size-adjust: none; text-size-adjust: none; }
 
 /* the zoom readout is a value, not code: keep it in the UI font */
 #btn-zoom-reset { font-family: inherit; font-variant-numeric: tabular-nums; }

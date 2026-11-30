@@ -316,7 +316,10 @@
       }
       row.appendChild(span);
     }
-    if (!hasText) row.appendChild(document.createElement("br"));
+    if (!hasText) {
+      row.replaceChildren();
+      row.appendChild(document.createElement("br"));
+    }
     return row;
   }
 
@@ -550,15 +553,96 @@
     sourceBtn.title = on ? "退出源码模式 (Ctrl+/)" : "源码模式 (Ctrl+/)";
   }
 
+  var collapsedOutline = {};
+  var lastOutlineView = null;
+
+  function outlineHeadingKeys(outline) {
+    var counts = {};
+    var keys = [];
+    for (var i = 0; i < outline.length; i++) {
+      var h = outline[i];
+      var base = h.level + ":" + h.text;
+      var n = (counts[base] || 0) + 1;
+      counts[base] = n;
+      keys.push(base + "#" + n);
+    }
+    return keys;
+  }
+
   function renderOutline(view) {
     if (!view || !view.outline) return;
+    lastOutlineView = view;
+    var outline = view.outline;
     outlineEl.replaceChildren();
-    for (var i = 0; i < view.outline.length; i++) {
-      var h = view.outline[i];
-      var b = el("button", "outline-item lv" + h.level, h.text);
-      b.setAttribute("data-line", String(h.line));
-      outlineEl.appendChild(b);
+    if (!outline.length) {
+      outlineEl.appendChild(el("div", "outline-empty", "暂无标题"));
+      return;
     }
+
+    var keys = outlineHeadingKeys(outline);
+    var hasCollapsible = false;
+    var anyExpanded = false;
+    for (var k = 0; k < outline.length; k++) {
+      if (k + 1 < outline.length && outline[k + 1].level > outline[k].level) {
+        hasCollapsible = true;
+        if (!collapsedOutline[keys[k]]) anyExpanded = true;
+      }
+    }
+
+    if (hasCollapsible) {
+      var bar = el("div", "outline-bar");
+      var countLabel = el("span", "outline-count", outline.length + " 个标题");
+      var allBtn = el("button", "outline-all", anyExpanded ? "全部收起" : "全部展开");
+      allBtn.setAttribute("type", "button");
+      allBtn.setAttribute("data-action", anyExpanded ? "collapse" : "expand");
+      bar.appendChild(countLabel);
+      bar.appendChild(allBtn);
+      outlineEl.appendChild(bar);
+    }
+
+    var activeSrc = typeof state.active === "number" ? srcLine(state.active) : -1;
+    var activeIdx = -1;
+    for (var a = 0; a < outline.length; a++) {
+      if (outline[a].line <= activeSrc) activeIdx = a;
+    }
+
+    var list = el("div", "outline-list");
+    var collapseFloor = 99;
+    for (var i = 0; i < outline.length; i++) {
+      var h = outline[i];
+      if (h.level > collapseFloor) continue;
+      collapseFloor = 99;
+
+      var hasChildren = i + 1 < outline.length && outline[i + 1].level > h.level;
+      var isCollapsed = hasChildren && !!collapsedOutline[keys[i]];
+      if (isCollapsed) collapseFloor = h.level;
+
+      var row = el("div", "outline-row lv" + h.level + (i === activeIdx ? " is-active" : "") + (isCollapsed ? " is-collapsed" : ""));
+      row.setAttribute("data-line", String(h.line));
+      row.setAttribute("data-key", keys[i]);
+
+      if (hasChildren) {
+        var tog = el("button", "outline-toggle");
+        tog.setAttribute("type", "button");
+        tog.setAttribute("aria-label", isCollapsed ? "展开子标题" : "收起子标题");
+        tog.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6l3 3.5L11 6"/></svg>';
+        row.appendChild(tog);
+      } else {
+        var dot = el("span", "outline-dot");
+        row.appendChild(dot);
+      }
+
+      var b = el("button", "outline-item lv" + h.level);
+      b.setAttribute("type", "button");
+      b.setAttribute("data-line", String(h.line));
+      var badge = el("span", "outline-lv", "H" + h.level);
+      var txt = el("span", "outline-text", h.text);
+      b.appendChild(badge);
+      b.appendChild(txt);
+      row.appendChild(b);
+      list.appendChild(row);
+    }
+    outlineEl.appendChild(list);
   }
 
   // ----- caret -----
@@ -761,6 +845,10 @@
     var rng = document.createRange();
     if (target) {
       rng.setStart(target, offset);
+    } else if ((row.textContent || "").trim() === "") {
+      // Empty lines contain <br>; placing the caret before <br> (offset 0)
+      // avoids Blink/Android WebView rendering the caret at the far right.
+      rng.setStart(row, 0);
     } else {
       rng.selectNodeContents(row);
       rng.collapse(false);
@@ -1628,14 +1716,24 @@
   /// the pointer is actually over and keep the caret inside it.
   function lineRowAtPoint(y) {
     var rows = write.children;
+    var best = null;
+    var bestDist = Infinity;
     for (var i = 0; i < rows.length; i++) {
       var node = rows[i];
       if (!node.getBoundingClientRect) continue;
       if (node.getAttribute && node.getAttribute("data-spacer")) continue;
       var r = node.getBoundingClientRect();
-      if (y >= r.top && y <= r.bottom) return node;
+      if (y >= r.top && y <= r.bottom) {
+        var isEmpty = (node.textContent || "").trim() === "";
+        var dist = Math.abs(y - (r.top + r.bottom) / 2);
+        if (isEmpty) return node;
+        if (dist < bestDist) {
+          best = node;
+          bestDist = dist;
+        }
+      }
     }
-    return null;
+    return best;
   }
 
   var pointerY = -1;
@@ -1654,33 +1752,49 @@
     notePointerY(ev.touches[0].clientY);
   }, { passive: true, capture: true });
 
+  function isCaretAtEmptyRowStart(sel, row) {
+    return sel.isCollapsed && sel.anchorNode === row && sel.anchorOffset === 0;
+  }
+
   document.addEventListener("touchend", function () {
     setTimeout(keepCaretOnTouchedLine, 0);
+    setTimeout(keepCaretOnTouchedLine, 80);
     setTimeout(function () { pointerY = -1; }, 400);
   }, true);
 
   /// After the caret settles, put it back on the line the finger actually hit
-  /// when a render block (hr / table / code card) swallowed the tap.
+  /// when a render block (hr / table / code card) swallowed the tap, or when
+  /// Blink placed the caret after <br> on an empty line.
   function keepCaretOnTouchedLine() {
-    if (pointerY < 0 || state.table) return;
-    var row = lineRowAtPoint(pointerY);
-    if (!row || (row.textContent || "").trim() !== "") return;
+    if (state.table) return;
     var sel = getSelection();
     if (!sel.rangeCount) return;
+    if (pointerY >= 0) {
+      var row = lineRowAtPoint(pointerY);
+      if (row && (row.textContent || "").trim() === "") {
+        if (!isCaretAtEmptyRowStart(sel, row)) {
+          setCaret(Array.prototype.indexOf.call(write.children, row), 0, true);
+        }
+        return;
+      }
+    }
+    // Even without a recent pointerY, normalize any caret that landed after <br>
+    // on an empty .md-line.
     var node = sel.anchorNode;
     var holder = node && node.nodeType === 3 ? node.parentElement : node;
-    if (holder && holder.closest && holder.closest(".md-line") === row) return;
-    var idx = Array.prototype.indexOf.call(write.children, row);
-    setCaret(idx, 0);
+    var curRow = holder && holder.closest ? holder.closest(".md-line") : null;
+    if (curRow && write.contains(curRow) && (curRow.textContent || "").trim() === "" && !isCaretAtEmptyRowStart(sel, curRow)) {
+      setCaret(Array.prototype.indexOf.call(write.children, curRow), 0, true);
+    }
   }
 
   document.addEventListener("selectionchange", function () {
-    if (pointerY < 0) return;
     setTimeout(keepCaretOnTouchedLine, 0);
   });
 
   document.addEventListener("pointerup", function () {
     setTimeout(keepCaretOnTouchedLine, 0);
+    setTimeout(keepCaretOnTouchedLine, 80);
     setTimeout(function () { pointerY = -1; }, 400);
   }, true);
 
@@ -3504,6 +3618,34 @@
   // ----- wiring -----
 
   outlineEl.addEventListener("click", function (ev) {
+    var allBtn = ev.target.closest(".outline-all");
+    if (allBtn && lastOutlineView && lastOutlineView.outline) {
+      var action = allBtn.getAttribute("data-action");
+      var keys = outlineHeadingKeys(lastOutlineView.outline);
+      if (action === "collapse") {
+        for (var i = 0; i < lastOutlineView.outline.length; i++) {
+          if (i + 1 < lastOutlineView.outline.length && lastOutlineView.outline[i + 1].level > lastOutlineView.outline[i].level) {
+            collapsedOutline[keys[i]] = true;
+          }
+        }
+      } else {
+        collapsedOutline = {};
+      }
+      renderOutline(lastOutlineView);
+      return;
+    }
+    var tog = ev.target.closest(".outline-toggle");
+    if (tog) {
+      ev.stopPropagation();
+      var row = tog.closest(".outline-row");
+      var key = row && row.getAttribute("data-key");
+      if (key) {
+        if (collapsedOutline[key]) delete collapsedOutline[key];
+        else collapsedOutline[key] = true;
+        if (lastOutlineView) renderOutline(lastOutlineView);
+      }
+      return;
+    }
     var btn = ev.target.closest(".outline-item");
     if (!btn) return;
     closeSidebarOnMobile();
@@ -4119,13 +4261,26 @@
   // ----- platform preferences: reading size, spellcheck, mobile quick bar -----
 
   var readScale = 1;
+  var currentZoom = 17;
+
+  function applyEffectiveFontSize() {
+    var base = (embedMode || window.innerWidth <= 768) ? 16 : currentZoom;
+    var px = Math.round(base * readScale * 100) / 100;
+    write.style.fontSize = px + "px";
+  }
 
   function applyReadScale(v) {
+    // Map legacy presets (0.9 / 1.1 / 1.2) to the updated steps if no exact match.
+    var legacy = { "0.9": 0.85, "1.1": 1.15, "1.2": 1.3 };
+    if (!document.querySelector('#font-scale [data-scale="' + v + '"]') && legacy[String(v)]) {
+      v = legacy[String(v)];
+    }
     readScale = v;
     document.documentElement.style.setProperty("--read-scale", String(v));
+    applyEffectiveFontSize();
     var btns = document.querySelectorAll("#font-scale [data-scale]");
     for (var i = 0; i < btns.length; i++) {
-      var on = Number(btns[i].getAttribute("data-scale")) === v;
+      var on = Math.abs(Number(btns[i].getAttribute("data-scale")) - v) < 0.001;
       btns[i].className = "mini" + (on ? " is-on" : "");
     }
     try { localStorage.setItem("mdrs.readScale", String(v)); } catch (e) {}
@@ -4133,6 +4288,7 @@
 
   function applySpellcheck(on) {
     write.setAttribute("spellcheck", on ? "true" : "false");
+    write.setAttribute("autocorrect", on ? "on" : "off");
     write.spellcheck = !!on;
     var cb = document.getElementById("opt-spell");
     if (cb) cb.checked = !!on;
@@ -4564,10 +4720,9 @@
     });
   }
 
-  var currentZoom = 17;
   function setZoom(px) {
     currentZoom = Math.max(12, Math.min(28, px));
-    write.style.fontSize = currentZoom + "px";
+    applyEffectiveFontSize();
     var zBtn = document.getElementById("btn-zoom-reset");
     if (zBtn) zBtn.textContent = Math.round((currentZoom / 17) * 100) + "%";
     try { localStorage.setItem("mdrs.zoom", String(currentZoom)); } catch (e) {}

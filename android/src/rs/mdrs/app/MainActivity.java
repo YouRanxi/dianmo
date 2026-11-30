@@ -909,6 +909,7 @@ public class MainActivity extends Activity {
             s.setAllowFileAccess(false);
             s.setSupportZoom(false);
             s.setBuiltInZoomControls(false);
+            s.setTextZoom(100);
             webView.setBackgroundColor(bgPrimary);
             // allows adb-driven verification (chrome://inspect); harmless in a
             // non-debuggable build because the flag only opens a local socket
