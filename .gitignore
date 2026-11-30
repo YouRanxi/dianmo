@@ -1,0 +1,14 @@
+# build output
+target/
+dist/
+android/build/
+
+# android signing artifacts
+*.idsig
+*.jks
+
+# editor / os
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/mdcore", "crates/mdrs"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+# ship build: one codegen unit + fat LTO lets the linker drop everything the
+# server/CLI never reach; strip removes symbols we do not need at runtime.
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+strip = true

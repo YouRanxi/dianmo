@@ -1,0 +1,5 @@
+{
+ "A": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"><rect width=\"512\" height=\"512\" rx=\"116\" fill=\"#12151C\"/><circle cx=\"150\" cy=\"190\" r=\"34\" fill=\"#57C7BE\"/><rect x=\"216\" y=\"170\" width=\"196\" height=\"40\" rx=\"20\" fill=\"#F2F4F8\"/><rect x=\"96\" y=\"268\" width=\"320\" height=\"40\" rx=\"20\" fill=\"#F2F4F8\" opacity=\".9\"/><rect x=\"96\" y=\"366\" width=\"150\" height=\"40\" rx=\"20\" fill=\"#F2F4F8\" opacity=\".5\"/></svg>",
+ "B": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"><rect width=\"512\" height=\"512\" rx=\"116\" fill=\"#12151C\"/><rect x=\"243\" y=\"116\" width=\"22\" height=\"196\" rx=\"11\" fill=\"#F2F4F8\"/><path d=\"M254 336c34 38 58 66 58 92a58 58 0 1 1-116 0c0-26 24-54 58-92z\" fill=\"#57C7BE\"/></svg>",
+ "C": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 512 512\"><rect width=\"512\" height=\"512\" rx=\"116\" fill=\"#12151C\"/><path d=\"M156 102h132l74 74v212a26 26 0 0 1-26 26H156a26 26 0 0 1-26-26V128a26 26 0 0 1 26-26z\" fill=\"#F2F4F8\"/><path d=\"M288 102v74h74z\" fill=\"#C7D0DC\"/><circle cx=\"256\" cy=\"308\" r=\"30\" fill=\"#57C7BE\"/></svg>"
+}

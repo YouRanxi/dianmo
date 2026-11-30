@@ -1,0 +1,20 @@
+[package]
+name = "mdrs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "mdrs: a WYSIWYG markdown editor built on the Rust mdcore engine"
+
+[lib]
+name = "mdrs"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "mdrs"
+path = "src/main.rs"
+
+[dependencies]
+mdcore = { path = "../mdcore" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

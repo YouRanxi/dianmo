@@ -1,0 +1,421 @@
+//! mdcore: the Rust document engine behind mdrs.
+//!
+//! Responsibilities (the parts an Electron renderer would otherwise carry):
+//!   * document text + line index          (document)
+//!   * block classification                 (block)
+//!   * inline span scanning                 (inline)
+//!   * instant-render view payload          (render)
+//!   * outline, statistics, search          (outline, stats, search)
+//!   * HTML export                          (export)
+//!   * undo / redo                          (history)
+//!
+//! The front end only paints the view payload and reports caret coordinates;
+//! it holds no document state of its own.
+
+pub mod block;
+pub mod document;
+pub mod export;
+pub mod history;
+pub mod inline;
+pub mod outline;
+pub mod render;
+pub mod search;
+pub mod stats;
+pub mod table;
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+pub use document::Doc;
+pub use outline::Heading;
+pub use render::{LineView, Run, View};
+pub use stats::Stats;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EngineState {
+    pub path: Option<String>,
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub version: u64,
+    pub crlf: bool,
+}
+
+#[derive(Debug)]
+pub struct Engine {
+    doc: Doc,
+    hist: history::History,
+    path: Option<PathBuf>,
+    saved_hash: u64,
+    version: u64,
+}
+
+fn digest(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+impl Engine {
+    pub fn new(text: &str) -> Self {
+        Engine {
+            doc: Doc::new(text),
+            hist: history::History::new(200),
+            path: None,
+            saved_hash: digest(text),
+            version: 0,
+        }
+    }
+
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let text = std::fs::read_to_string(&path)?;
+        let mut e = Engine::new(&text);
+        e.saved_hash = digest(e.doc.text());
+        e.path = Some(path);
+        Ok(e)
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn text(&self) -> &str {
+        self.doc.text()
+    }
+
+    pub fn doc(&self) -> &Doc {
+        &self.doc
+    }
+
+    /// Replace the document text from an edit, recording history first.
+    pub fn apply(&mut self, text: &str) {
+        if text == self.doc.text() {
+            return;
+        }
+        self.hist.record(self.doc.text());
+        self.doc.replace(text);
+        self.version += 1;
+    }
+
+    /// Replay an undo; returns the restored text when something changed.
+    pub fn undo(&mut self) -> Option<String> {
+        let current = self.doc.text().to_string();
+        let prev = self.hist.undo(&current)?;
+        self.doc.replace(&prev);
+        self.version += 1;
+        Some(prev)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        let current = self.doc.text().to_string();
+        let next = self.hist.redo(&current)?;
+        self.doc.replace(&next);
+        self.version += 1;
+        Some(next)
+    }
+
+    pub fn dirty(&self) -> bool {
+        digest(self.doc.text()) != self.saved_hash
+    }
+
+    /// Save to the given path, or to the document path when omitted.
+    pub fn save(&mut self, path: Option<&Path>) -> io::Result<PathBuf> {
+        let target = match path {
+            Some(p) => p.to_path_buf(),
+            None => self
+                .path
+                .clone()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "no path for document"))?,
+        };
+        if let Some(dir) = target.parent() {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir)?;
+            }
+        }
+        std::fs::write(&target, self.doc.to_disk_string())?;
+        self.saved_hash = digest(self.doc.text());
+        self.path = Some(target.clone());
+        Ok(target)
+    }
+
+    pub fn state(&self) -> EngineState {
+        let (cu, cr) = self.hist.depth();
+        EngineState {
+            path: self.path.as_ref().map(|p| p.display().to_string()),
+            dirty: self.dirty(),
+            can_undo: cu > 0,
+            can_redo: cr > 0,
+            version: self.version,
+            crlf: self.doc.uses_crlf(),
+        }
+    }
+
+    pub fn view(&self, active: Option<usize>) -> View {
+        render::build(&self.doc, active)
+    }
+
+    /// Verbatim source view (the </> toggle).
+    pub fn source_view(&self, active: Option<usize>) -> View {
+        render::build_source(&self.doc, active)
+    }
+
+    pub fn html(&self) -> String {
+        export::to_html(self.doc.text(), &export::ExportOptions::default())
+    }
+
+    /// Bounds and kind of the block containing a line.
+    pub fn block_at(&self, line: usize) -> Option<(usize, usize, &'static str)> {
+        let lines = self.doc.lines();
+        let blocks = block::parse_blocks(&lines);
+        blocks
+            .iter()
+            .find(|b| (b.start..=b.end).contains(&line))
+            .map(|b| (b.start, b.end, render::kind_name(&b.kind)))
+    }
+
+    /// Parse the table block containing a line.
+    pub fn table_at(&self, line: usize) -> Option<(table::Table, usize, usize)> {
+        let lines = self.doc.lines();
+        let blocks = block::parse_blocks(&lines);
+        let b = blocks.iter().find(|b| (b.start..=b.end).contains(&line))?;
+        if !matches!(b.kind, block::BlockKind::Table) {
+            return None;
+        }
+        let end = b.end.min(lines.len().saturating_sub(1));
+        let slice: Vec<&str> = lines[b.start..=end].to_vec();
+        let t = table::parse(&slice)?;
+        Some((t, b.start, b.end))
+    }
+
+    /// Replace a block's lines with new ones (used by structured table edits).
+    pub fn replace_block(&mut self, start: usize, end: usize, new_lines: &[String]) {
+        let text = self.doc.text().to_string();
+        let mut lines: Vec<String> = text.split('\n').map(|s| s.to_string()).collect();
+        let end = end.min(lines.len().saturating_sub(1));
+        if start > end {
+            return;
+        }
+        lines.splice(start..=end, new_lines.iter().cloned());
+        self.apply(&lines.join("
+"));
+    }
+
+    pub fn search(&self, q: &str, opts: search::Options) -> Result<Vec<search::Hit>, String> {
+        search::search(self.doc.text(), q, &opts, 500)
+    }
+
+    pub fn replace(&mut self, q: &str, with: &str, opts: search::Options) -> Result<usize, String> {
+        let (next, n) = search::replace_all(self.doc.text(), q, with, &opts)?;
+        if n > 0 {
+            self.apply(&next);
+        }
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "\
+---
+title: demo
+---
+
+# Heading one
+
+Some **bold** and `code` plus a [link](https://example.com).
+
+- item
+- [x] done
+
+> quote line
+
+| a | b |
+|---|---|
+| 1 | 2 |
+
+```rust
+fn main() {}
+```
+
+$$
+x^2
+$$
+
+---
+
+tail
+";
+
+    #[test]
+    fn blocks_are_classified() {
+        let doc = Doc::new(SAMPLE);
+        let lines = doc.lines();
+        let blocks = block::parse_blocks(&lines);
+        let kinds: Vec<&block::BlockKind> = blocks.iter().map(|b| &b.kind).collect();
+        assert!(matches!(kinds[0], block::BlockKind::FrontMatter));
+        assert!(kinds.iter().any(|k| matches!(k, block::BlockKind::Heading(1))));
+        assert!(kinds.iter().any(|k| matches!(k, block::BlockKind::Fence { .. })));
+        assert!(kinds.iter().any(|k| matches!(k, block::BlockKind::Table)));
+        assert!(kinds.iter().any(|k| matches!(k, block::BlockKind::Task { checked: true })));
+        assert!(kinds.iter().any(|k| matches!(k, block::BlockKind::Math)));
+        assert!(kinds.iter().any(|k| matches!(k, block::BlockKind::Rule)));
+    }
+
+    #[test]
+    fn view_preserves_every_character() {
+        let doc = Doc::new(SAMPLE);
+        let view = render::build(&doc, Some(6));
+        let rebuilt: String = view
+            .lines
+            .iter()
+            .map(|l| l.runs.iter().map(|r| r.t.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(rebuilt, doc.text());
+    }
+
+    #[test]
+    fn outline_skips_markup() {
+        let doc = Doc::new(SAMPLE);
+        let view = render::build(&doc, None);
+        assert_eq!(view.outline[0].text, "Heading one");
+        assert_eq!(view.outline[0].level, 1);
+    }
+
+    #[test]
+    fn markers_hidden_off_active_line() {
+        let doc = Doc::new("# Title");
+        let view = render::build(&doc, Some(1));
+        // block prefixes carry the extra md-prefix class so the UI can keep them
+        // visible while hiding inline (per-caret) markers
+        let markers: Vec<&str> = view.lines[0]
+            .runs
+            .iter()
+            .filter(|r| r.c.contains("md-marker") && r.c.contains("md-prefix"))
+            .map(|r| r.t.as_str())
+            .collect();
+        assert_eq!(markers, vec!["# "]);
+    }
+
+    #[test]
+    fn stats_count_cjk_as_words() {
+        let doc = Doc::new("hello world \u{4f60}\u{597d}");
+        let s = stats::compute(&doc);
+        assert_eq!(s.cjk, 2);
+        assert_eq!(s.words, 4);
+    }
+
+    #[test]
+    fn engine_undo_redo() {
+        let mut e = Engine::new("one");
+        e.apply("one two");
+        assert!(e.dirty());
+        assert_eq!(e.undo().as_deref(), Some("one"));
+        assert_eq!(e.redo().as_deref(), Some("one two"));
+    }
+
+    #[test]
+    fn search_is_case_insensitive_by_default() {
+        let e = Engine::new("Alpha\nalpha beta");
+        let hits = e.search("alpha", search::Options::default()).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[1].line, 1);
+        assert_eq!(hits[1].col, 0);
+    }
+
+    #[test]
+    fn replace_all_counts() {
+        let mut e = Engine::new("a a a");
+        let n = e.replace("a", "b", search::Options::default()).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(e.text(), "b b b");
+    }
+
+    #[test]
+    fn utf8_and_tabs_never_panic_the_view() {
+        // Regression: "- x 快…" sliced three *bytes* of the list content and
+        // panicked; a tab-indented heading used column width as a byte offset.
+        let text = "- x 快速列表\n- 中文项\n\t# 制表符标题\n\n> 引用里也有中文\n";
+        let doc = Doc::new(text);
+        let view = render::build(&doc, Some(2));
+        let rebuilt: String = view
+            .lines
+            .iter()
+            .map(|l| l.runs.iter().map(|r| r.t.as_str()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(rebuilt, doc.text());
+        assert_eq!(view.outline.len(), 1);
+    }
+
+    #[test]
+    fn export_is_standalone() {
+        let e = Engine::new("# T\n\n- a\n");
+        let html = e.html();
+        assert!(html.contains("<h1>T</h1>"));
+        assert!(html.contains("<li>a</li>"));
+    }
+
+    #[test]
+    fn export_escapes_raw_html_and_javascript_urls() {
+        let e = Engine::new("<script>alert(1)</script>\n\n[x](javascript:alert(1))\n");
+        let html = e.html();
+        assert!(!html.contains("<script>"), "{}", html);
+        assert!(html.contains("&lt;script&gt;"), "{}", html);
+        assert!(!html.contains("javascript:alert"), "{}", html);
+    }
+
+    #[test]
+    fn escaped_asterisks_do_not_close_emphasis_early() {
+        let k = inline::scan_line("**a \\* b**");
+        assert!(k.iter().any(|sp| sp.kind == inline::SpanKind::Strong && sp.start == 2 && sp.end == 8), "{:?}", k);
+    }
+
+    #[test]
+    fn single_line_math_and_unclosed_fence_render_properly() {
+        let doc = Doc::new("$$ E = mc^2 $$\n\n```rust\nlet x = 1;\n```python\n");
+        let view = render::build(&doc, None);
+        assert_eq!(view.render_blocks.len(), 2);
+        assert_eq!(view.render_blocks[0].kind, "math");
+        assert_eq!(view.render_blocks[0].text, "E = mc^2");
+        assert_eq!(view.render_blocks[1].kind, "fence");
+        // Trailing ```python has an info string so it is not a closing fence
+        assert!(view.render_blocks[1].text.contains("```python"), "{}", view.render_blocks[1].text);
+    }
+
+    #[test]
+    fn search_col_uses_utf16_units_for_dom_compatibility() {
+        let e = Engine::new("🚀 rocket");
+        let hits = e.search("rocket", search::Options::default()).unwrap();
+        assert_eq!(hits.len(), 1);
+        // '🚀' is 2 UTF-16 code units + 1 space = col 3
+        assert_eq!(hits[0].col, 3);
+    }
+
+    #[test]
+    fn nested_list_and_quote_indentation_is_included_in_marker() {
+        let doc = Doc::new("    - nested item\n  1) ordered\n> > deep quote\n");
+        let view = render::build(&doc, None);
+        assert!(view.lines[0].runs[0].c.contains("md-prefix"));
+        assert_eq!(view.lines[0].runs[0].t, "    - ");
+        assert!(view.lines[1].runs[0].c.contains("md-prefix"));
+        assert_eq!(view.lines[1].runs[0].t, "  1) ");
+        assert!(view.lines[2].runs[0].c.contains("md-prefix"));
+        assert_eq!(view.lines[2].runs[0].t, "> > ");
+    }
+
+    #[test]
+    fn wikilink_and_callout_runs_are_classified() {
+        let doc = Doc::new("> [!NOTE]\n> see [[Target Note]]\n");
+        let view = render::build(&doc, None);
+        assert!(view.lines[0].runs.iter().any(|r| r.c == "md-callout-tag" && r.t == "[!NOTE]"));
+        assert!(view.lines[1].runs.iter().any(|r| r.c == "md-wiki" && r.t == "Target Note"));
+    }
+}

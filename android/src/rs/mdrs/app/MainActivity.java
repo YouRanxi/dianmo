@@ -1,0 +1,1739 @@
+package rs.mdrs.app;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextWatcher;
+import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StrikethroughSpan;
+import android.text.style.StyleSpan;
+import android.text.style.TypefaceSpan;
+import android.text.style.UnderlineSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TableLayout;
+import android.widget.TableRow;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+
+public class MainActivity extends Activity {
+    static {
+        System.loadLibrary("mdrs");
+    }
+
+    public static native String nativeParse(String markdown, int activeLine);
+    public static native String nativeDefaultDoc();
+    public static native String nativeApi(String method, String path, String body);
+    public static native String nativeOpen(String path);
+    public static native String nativeOpenText(String text);
+
+    // Theme palette
+    private boolean darkMode = true;
+    private int bgPrimary;
+    private int bgSecondary;
+    private int bgCode;
+    private int fgPrimary;
+    private int fgMuted;
+    private int borderCol;
+    private int accentCol;
+    private int markBgCol;
+
+    // Document state
+    private String currentText = "";
+    private String currentFileName = "欢迎笔记.md";
+    private final ArrayList<String> undoStack = new ArrayList<>();
+    private final ArrayList<String> redoStack = new ArrayList<>();
+    private boolean sourceMode = false;
+    private int editingBlockIndex = -1;
+    private JSONObject lastViewJson = null;
+
+    // Native views
+    private LinearLayout rootLayout;
+    private LinearLayout topBar;
+    private TextView titleLabel;
+    private ScrollView docScroller;
+    private LinearLayout blockContainer;
+    private EditText rawSourceEditor;
+    private HorizontalScrollView formatScroll;
+    private LinearLayout statusBar;
+    private TextView statsLabel;
+    private TextView modeBtn;
+    private TextView themeBtn;
+    private WebView webView;
+    private Uri currentDocUri;
+    private String currentDocName = "";
+    private static final int REQ_OPEN = 41;
+    private static final int REQ_SAVE = 42;
+    private static final int REQ_TREE = 43;
+    private Uri treeUri;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+
+        int nightFlags = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        darkMode = (nightFlags == Configuration.UI_MODE_NIGHT_YES);
+        applyThemeColors();
+
+        File notesDir = getNotesDir();
+        File defaultFile = new File(notesDir, currentFileName);
+        if (!defaultFile.exists()) {
+            writeFileText(defaultFile, nativeDefaultDoc());
+        }
+        currentText = readFileText(defaultFile);
+        if (currentText.isEmpty()) {
+            currentText = nativeDefaultDoc();
+        }
+
+        // The phone build renders the same HTML editor the desktop uses; the
+        // parsing stays in Rust behind nativeApi(). The native View UI remains
+        // as a fallback if the WebView cannot start.
+        try {
+            nativeOpen(defaultFile.getAbsolutePath());
+        } catch (Throwable ignored) {
+        }
+        if (!buildWebUi()) {
+            buildNativeUi();
+            refreshDocument(false);
+        }
+    }
+
+    // ----- embedded WebView shell -----
+
+    private String readAsset(String name) {
+        try (java.io.InputStream in = getAssets().open(name)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String mimeOf(String path) {
+        if (path.endsWith(".css")) return "text/css";
+        if (path.endsWith(".js")) return "application/javascript";
+        if (path.endsWith(".woff2")) return "font/woff2";
+        if (path.endsWith(".woff")) return "font/woff";
+        if (path.endsWith(".html")) return "text/html";
+        if (path.endsWith(".svg")) return "image/svg+xml";
+        return "application/octet-stream";
+    }
+
+    static String jsonEscape(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
+    }
+
+    private String readUriText(Uri uri) throws java.io.IOException {
+        try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private void writeUriText(Uri uri, String text) throws java.io.IOException {
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /** Load a document the user picked through SAF into the Rust session. */
+    private void loadPicked(Uri uri) {
+        try {
+            String text = readUriText(uri);
+            currentDocUri = uri;
+            currentDocName = uri.getLastPathSegment() == null ? "note.md" : uri.getLastPathSegment();
+            nativeOpenText(text);
+            if (webView != null) {
+                webView.evaluateJavascript("window.__mdrsPicked && window.__mdrsPicked()", null);
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this, "打开失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void pickNote() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/markdown", "text/plain", "text/x-markdown"});
+        try {
+            startActivityForResult(i, REQ_OPEN);
+        } catch (Throwable t) {
+            Toast.makeText(this, "找不到文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void pickSaveAs() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/markdown");
+        i.putExtra(Intent.EXTRA_TITLE, currentDocName.isEmpty() ? "note.md" : currentDocName);
+        try {
+            startActivityForResult(i, REQ_SAVE);
+        } catch (Throwable t) {
+            Toast.makeText(this, "找不到保存对话框", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (requestCode == REQ_OPEN) {
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            loadPicked(uri);
+        } else if (requestCode == REQ_TREE) {
+            try {
+                getContentResolver().takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (Throwable ignored) {
+            }
+            treeUri = uri;
+            prefs().edit().putString("treeUri", uri.toString()).apply();
+            if (webView != null) {
+                webView.evaluateJavascript("window.__mdrsTreeReady && window.__mdrsTreeReady()", null);
+            }
+        } else if (requestCode == REQ_SAVE) {
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            currentDocUri = uri;
+            currentDocName = uri.getLastPathSegment() == null ? "note.md" : uri.getLastPathSegment();
+            String text = "";
+            try {
+                org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
+                text = boot.optString("text", "");
+            } catch (Exception ignored) {
+            }
+            try {
+                writeUriText(uri, text);
+                Toast.makeText(this, "已保存到 " + currentDocName, Toast.LENGTH_SHORT).show();
+            } catch (Throwable t) {
+                Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    // ----- folder access (SAF tree) -----
+
+    private android.content.SharedPreferences prefs() {
+        return getSharedPreferences("mdrs", MODE_PRIVATE);
+    }
+
+    private String treeRoot() {
+        if (treeUri == null) {
+            String saved = prefs().getString("treeUri", "");
+            if (!saved.isEmpty()) treeUri = Uri.parse(saved);
+        }
+        return treeUri == null ? "" : treeUri.toString();
+    }
+
+    private void pickFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(i, REQ_TREE);
+        } catch (Throwable t) {
+            Toast.makeText(this, "找不到文件夹选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static boolean isMarkdownName(String name) {
+        String n = name.toLowerCase();
+        return n.endsWith(".md") || n.endsWith(".markdown") || n.endsWith(".mdown") || n.endsWith(".txt");
+    }
+
+    private static String mimeOfName(String name, boolean isDir) {
+        return isDir ? "dir" : (name.toLowerCase().endsWith(".md") ? "md" : "txt");
+    }
+
+    /** Children of a tree document, shaped like the desktop /api/fs/list reply. */
+    private String listDirJson(String path) {
+        String tree = treeRoot();
+        if (tree.isEmpty()) return "{\"dirs\":[],\"files\":[],\"error\":\"还没有选择文件夹\"}";
+        Uri treeDoc = Uri.parse(tree);
+        String docId;
+        try {
+            docId = (path == null || path.isEmpty())
+                    ? DocumentsContract.getTreeDocumentId(treeDoc)
+                    : DocumentsContract.getDocumentId(Uri.parse(path));
+        } catch (Throwable t) {
+            return "{\"dirs\":[],\"files\":[],\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, docId);
+        java.util.List<org.json.JSONObject> dirs = new java.util.ArrayList<>();
+        java.util.List<org.json.JSONObject> files = new java.util.ArrayList<>();
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(children, new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                    DocumentsContract.Document.COLUMN_SIZE
+            }, null, null, null);
+            while (c != null && c.moveToNext()) {
+                String id = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                if (name == null || name.startsWith(".")) continue;
+                if (!isDir && !isMarkdownName(name)) continue;
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("name", name);
+                o.put("path", DocumentsContract.buildDocumentUriUsingTree(treeDoc, id).toString());
+                o.put("is_dir", isDir);
+                o.put("size", c.isNull(4) ? 0 : c.getLong(4));
+                o.put("modified", c.isNull(3) ? 0 : c.getLong(3) / 1000);
+                (isDir ? dirs : files).add(o);
+            }
+        } catch (Throwable t) {
+            return "{\"dirs\":[],\"files\":[],\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        } finally {
+            if (c != null) c.close();
+        }
+        sortByName(dirs);
+        sortByName(files);
+        org.json.JSONObject out = new org.json.JSONObject();
+        try {
+            out.put("path", path == null ? "" : path);
+            out.put("dirs", new org.json.JSONArray(dirs));
+            out.put("files", new org.json.JSONArray(files));
+        } catch (Exception ignored) {
+        }
+        return out.toString();
+    }
+
+    private static void sortByName(java.util.List<org.json.JSONObject> list) {
+        java.util.Collections.sort(list, new java.util.Comparator<org.json.JSONObject>() {
+            @Override
+            public int compare(org.json.JSONObject a, org.json.JSONObject b) {
+                return a.optString("name").compareToIgnoreCase(b.optString("name"));
+            }
+        });
+    }
+
+    /** Depth-first markdown search under the picked folder (bounded). */
+    private String findJson(String root) {
+        String tree = treeRoot();
+        if (tree.isEmpty()) return "{\"files\":[]}";
+        org.json.JSONArray found = new org.json.JSONArray();
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+        stack.push(root == null || root.isEmpty() ? "" : root);
+        int seen = 0;
+        while (!stack.isEmpty() && seen < 400 && found.length() < 200) {
+            String dir = stack.pop();
+            try {
+                org.json.JSONObject listing = new org.json.JSONObject(listDirJson(dir));
+                org.json.JSONArray dirs = listing.optJSONArray("dirs");
+                org.json.JSONArray files = listing.optJSONArray("files");
+                for (int i = 0; files != null && i < files.length(); i++) {
+                    found.put(files.getJSONObject(i));
+                    seen++;
+                }
+                for (int i = 0; dirs != null && i < dirs.length(); i++) {
+                    stack.push(dirs.getJSONObject(i).optString("path"));
+                    seen++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return "{\"files\":" + found.toString() + "}";
+    }
+
+    public class ApiBridge {
+        @JavascriptInterface
+        public String api(String method, String path, String body) {
+            try {
+                String docPath = "";
+                if (body != null && !body.isEmpty()) {
+                    try {
+                        docPath = new org.json.JSONObject(body).optString("path", "");
+                    } catch (Exception ignored) {
+                    }
+                }
+                if ("/api/open".equals(path) && docPath.startsWith("content://")) {
+                    loadPicked(Uri.parse(docPath));
+                    return nativeApi("GET", "/api/boot", "");
+                }
+                if ("/api/boot".equals(path) || "/api/view".equals(path)) {
+                    // the engine has no filesystem path on Android; the SAF URI is
+                    // the document identity the front end should show
+                    org.json.JSONObject reply = new org.json.JSONObject(nativeApi(method, path, body == null ? "" : body));
+                    if (currentDocUri != null && reply.optJSONObject("state") != null) {
+                        reply.getJSONObject("state").put("path", currentDocUri.toString());
+                    }
+                    return reply.toString();
+                }
+                if ("/api/save".equals(path)) {
+                    if (currentDocUri == null) {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { pickSaveAs(); }
+                        });
+                        return "{\"pending\":true}";
+                    }
+                    org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
+                    writeUriText(currentDocUri, boot.optString("text", ""));
+                    boot.put("saved", currentDocName);
+                    return boot.toString();
+                }
+                if (path.startsWith("/api/fs/list")) {
+                    return listDirJson(docPath);
+                }
+                if (path.startsWith("/api/fs/find")) {
+                    return findJson(docPath);
+                }
+                return nativeApi(method, path, body == null ? "" : body);
+            } catch (Throwable t) {
+                return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public void pickFile() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { pickNote(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void setTheme(final boolean dark, final String statusBg) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { applySystemBars(dark, statusBg); }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickFolder() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { pickFolder(); }
+            });
+        }
+
+        @JavascriptInterface
+        public String treeRoot() {
+            return MainActivity.this.treeRoot();
+        }
+    }
+
+    private boolean buildWebUi() {
+        try {
+            String html = readAsset("web/index.html");
+            if (html == null) return false;
+            webView = new WebView(this);
+            WebSettings s = webView.getSettings();
+            s.setJavaScriptEnabled(true);
+            s.setDomStorageEnabled(true);
+            s.setAllowFileAccess(false);
+            s.setSupportZoom(false);
+            s.setBuiltInZoomControls(false);
+            webView.setBackgroundColor(bgPrimary);
+            webView.addJavascriptInterface(new ApiBridge(), "mdrs");
+            webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    String path = request.getUrl().getPath();
+                    if (path == null || path.equals("/") || path.startsWith("/api/")) return null;
+                    try {
+                        java.io.InputStream in = getAssets().open("web" + path);
+                        return new WebResourceResponse(mimeOf(path), null, in);
+                    } catch (Exception e) {
+                        return null;
+                    }
+                }
+
+                @Override
+                public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                    if (request.isForMainFrame()) fallbackToNative("页面加载失败");
+                }
+            });
+            webView.loadDataWithBaseURL("https://mdrs.local/", html, "text/html", "utf-8", null);
+            setContentView(webView);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void fallbackToNative(String why) {
+        Toast.makeText(this, "已切回原生视图：" + why, Toast.LENGTH_LONG).show();
+        webView = null;
+        buildNativeUi();
+        refreshDocument(false);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (sourceMode && rawSourceEditor != null) {
+            String t = rawSourceEditor.getText().toString();
+            if (!t.equals(currentText)) {
+                currentText = t;
+                saveCurrentNote();
+            }
+        }
+    }
+
+    private File getNotesDir() {
+        File dir = new File(getFilesDir(), "notes");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private void applyThemeColors() {
+        if (darkMode) {
+            bgPrimary = Color.parseColor("#16181D");
+            bgSecondary = Color.parseColor("#1F232B");
+            bgCode = Color.parseColor("#21252E");
+            fgPrimary = Color.parseColor("#E5E9F0");
+            fgMuted = Color.parseColor("#939AA4");
+            borderCol = Color.parseColor("#2E3440");
+            accentCol = Color.parseColor("#5E9EFF");
+            markBgCol = Color.parseColor("#5A4B1C");
+        } else {
+            bgPrimary = Color.parseColor("#FFFFFF");
+            bgSecondary = Color.parseColor("#F5F7FA");
+            bgCode = Color.parseColor("#F3F5F8");
+            fgPrimary = Color.parseColor("#1F2328");
+            fgMuted = Color.parseColor("#656D76");
+            borderCol = Color.parseColor("#D8DEE4");
+            accentCol = Color.parseColor("#2F6FEB");
+            markBgCol = Color.parseColor("#FFF2B2");
+        }
+        applySystemBars(darkMode, darkMode ? "#1C1F26" : "#F6F7F9");
+    }
+
+    /// Paint the system bars from the *page* theme. The page owns its own theme
+    /// (system / light / dark), so deriving these colours from the system night
+    /// mode left a light strip across a dark document.
+    private void applySystemBars(boolean dark, String statusBg) {
+        int status = bgSecondary;
+        if (statusBg != null && statusBg.startsWith("#")) {
+            try {
+                status = Color.parseColor(statusBg);
+            } catch (Throwable ignored) {
+            }
+        }
+        int pageBg = Color.parseColor(dark ? "#16181D" : "#FFFFFF");
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            getWindow().setStatusBarColor(status);
+            getWindow().setNavigationBarColor(pageBg);
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                flags = dark
+                        ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+                        : (flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                flags = dark
+                        ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+                        : (flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            }
+            decor.setSystemUiVisibility(flags);
+        }
+        if (webView != null) webView.setBackgroundColor(pageBg);
+    }
+
+    private int dp(float v) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    }
+
+    private GradientDrawable roundRect(int fill, int stroke, float radiusDp) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(fill);
+        gd.setCornerRadius(dp(radiusDp));
+        if (stroke != 0) gd.setStroke(dp(1), stroke);
+        return gd;
+    }
+
+    private void buildNativeUi() {
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
+        rootLayout.setBackgroundColor(bgPrimary);
+        rootLayout.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // 1. Clean Native Top App Bar: [☰ 笔记/大纲]   Title   [↶] [↷] [⋯]
+        topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(bgSecondary);
+        topBar.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        TextView menuBtn = makeIconBtn("☰", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showNavSheet(); }
+        });
+        topBar.addView(menuBtn);
+
+        titleLabel = new TextView(this);
+        titleLabel.setText(currentFileName.replace(".md", ""));
+        titleLabel.setTextColor(fgPrimary);
+        titleLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        titleLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        titleLabel.setSingleLine(true);
+        titleLabel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showFilesDialog(); }
+        });
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.leftMargin = dp(12);
+        titleLp.rightMargin = dp(8);
+        topBar.addView(titleLabel, titleLp);
+
+        TextView undoBtn = makeIconBtn("↶", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { performUndo(); }
+        });
+        topBar.addView(undoBtn);
+
+        TextView redoBtn = makeIconBtn("↷", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { performRedo(); }
+        });
+        LinearLayout.LayoutParams rdLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rdLp.leftMargin = dp(6);
+        topBar.addView(redoBtn, rdLp);
+
+        themeBtn = makeIconBtn("⋯", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showMoreMenu(); }
+        });
+        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        thLp.leftMargin = dp(6);
+        topBar.addView(themeBtn, thLp);
+
+        rootLayout.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View topDivider = new View(this);
+        topDivider.setBackgroundColor(borderCol);
+        rootLayout.addView(topDivider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        // 2. Main Document Area (Native Block ScrollView + Source EditText)
+        FrameLayout centerFrame = new FrameLayout(this);
+        docScroller = new ScrollView(this);
+        docScroller.setFillViewport(true);
+
+        blockContainer = new LinearLayout(this);
+        blockContainer.setOrientation(LinearLayout.VERTICAL);
+        blockContainer.setPadding(dp(18), dp(16), dp(18), dp(80));
+        docScroller.addView(blockContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        rawSourceEditor = new EditText(this);
+        rawSourceEditor.setVisibility(View.GONE);
+        rawSourceEditor.setGravity(Gravity.TOP | Gravity.START);
+        rawSourceEditor.setBackgroundColor(bgPrimary);
+        rawSourceEditor.setTextColor(fgPrimary);
+        rawSourceEditor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        rawSourceEditor.setTypeface(Typeface.MONOSPACE);
+        rawSourceEditor.setPadding(dp(16), dp(16), dp(16), dp(80));
+        rawSourceEditor.setLineSpacing(dp(4), 1.15f);
+
+        centerFrame.addView(docScroller, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        centerFrame.addView(rawSourceEditor, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        rootLayout.addView(centerFrame, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // 3. Native Quick Markdown Formatting Toolbar (above keyboard)
+        View fmtDivider = new View(this);
+        fmtDivider.setBackgroundColor(borderCol);
+        rootLayout.addView(fmtDivider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        formatScroll = new HorizontalScrollView(this);
+        formatScroll.setHorizontalScrollBarEnabled(false);
+        formatScroll.setBackgroundColor(bgSecondary);
+        LinearLayout fmtRow = new LinearLayout(this);
+        fmtRow.setOrientation(LinearLayout.HORIZONTAL);
+        fmtRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+        String[][] quickOps = new String[][]{
+                {"+ 段落", "ADD_P"},
+                {"H1", "H1"},
+                {"H2", "H2"},
+                {"H3", "H3"},
+                {"粗体", "BOLD"},
+                {"斜体", "ITALIC"},
+                {"高亮", "MARK"},
+                {"任务 [ ]", "TASK"},
+                {"列表 •", "BULLET"},
+                {"引用 >", "QUOTE"},
+                {"提示框", "CALLOUT"},
+                {"代码块", "CODE"},
+                {"3×3 表格", "TABLE"},
+                {"分隔线", "HR"}
+        };
+        for (int i = 0; i < quickOps.length; i++) {
+            final String code = quickOps[i][1];
+            TextView chip = makeActionChip(quickOps[i][0], new View.OnClickListener() {
+                @Override
+                public void onClick(View v) { applyQuickInsert(code); }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.leftMargin = dp(6);
+            fmtRow.addView(chip, lp);
+        }
+        formatScroll.addView(fmtRow);
+        rootLayout.addView(formatScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 4. Native Bottom Status Bar
+        View botDivider = new View(this);
+        botDivider.setBackgroundColor(borderCol);
+        rootLayout.addView(botDivider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        statusBar = new LinearLayout(this);
+        statusBar.setOrientation(LinearLayout.HORIZONTAL);
+        statusBar.setGravity(Gravity.CENTER_VERTICAL);
+        statusBar.setBackgroundColor(bgSecondary);
+        statusBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        modeBtn = makeActionChip(sourceMode ? "即时渲染" : "</> 源码", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { toggleSourceMode(); }
+        });
+        statusBar.addView(modeBtn);
+
+        statsLabel = new TextView(this);
+        statsLabel.setTextColor(fgMuted);
+        statsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        statsLabel.setGravity(Gravity.END);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        statusBar.addView(statsLabel, stLp);
+
+        rootLayout.addView(statusBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        setContentView(rootLayout);
+    }
+
+    private TextView makeActionChip(String label, View.OnClickListener listener) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(fgPrimary);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setMinHeight(dp(40));
+        tv.setPadding(dp(15), dp(9), dp(15), dp(9));
+        tv.setBackground(roundRect(bgCode, borderCol, 10));
+        tv.setOnClickListener(listener);
+        return tv;
+    }
+
+    private TextView makeIconBtn(String icon, View.OnClickListener listener) {
+        TextView tv = new TextView(this);
+        tv.setText(icon);
+        tv.setTextColor(fgPrimary);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        tv.setGravity(Gravity.CENTER);
+        // 44dp is the smallest comfortable touch target (Material: 48dp).
+        tv.setMinWidth(dp(44));
+        tv.setMinHeight(dp(44));
+        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+        tv.setBackground(roundRect(bgCode, borderCol, 8));
+        tv.setOnClickListener(listener);
+        return tv;
+    }
+
+    private void showNavSheet() {
+        String[] opts = new String[]{
+                "📁  本地笔记库（打开 / 新建）",
+                "📑  文档大纲跳转",
+                "➕  新建一篇 Markdown 笔记"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("导航")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) showFilesDialog();
+                        else if (which == 1) showOutlineDialog();
+                        else if (which == 2) promptCreateNote();
+                    }
+                })
+                .show();
+    }
+
+    private void showMoreMenu() {
+        String[] opts = new String[]{
+                sourceMode ? "👁  切换为「即时渲染」视图" : "📝  切换为「Markdown 源码」视图",
+                darkMode ? "☀  切换为「亮色主题」" : "🌙  切换为「暗色主题」",
+                "📋  复制全文 Markdown 到剪贴板"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("更多操作")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            toggleSourceMode();
+                        } else if (which == 1) {
+                            darkMode = !darkMode;
+                            applyThemeColors();
+                            buildNativeUi();
+                            refreshDocument(false);
+                        } else if (which == 2) {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(ClipData.newPlainText("markdown", currentText));
+                                Toast.makeText(MainActivity.this, "全文已复制", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void commitNewText(String nextText, boolean recordHistory) {
+        if (nextText.equals(currentText)) return;
+        if (recordHistory) {
+            undoStack.add(currentText);
+            if (undoStack.size() > 100) undoStack.remove(0);
+            redoStack.clear();
+        }
+        currentText = nextText;
+        saveCurrentNote();
+        refreshDocument(false);
+    }
+
+    private void performUndo() {
+        if (sourceMode) {
+            currentText = rawSourceEditor.getText().toString();
+        }
+        if (undoStack.isEmpty()) {
+            Toast.makeText(this, "没有可撤销的操作", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        redoStack.add(currentText);
+        currentText = undoStack.remove(undoStack.size() - 1);
+        editingBlockIndex = -1;
+        saveCurrentNote();
+        refreshDocument(true);
+    }
+
+    private void performRedo() {
+        if (redoStack.isEmpty()) {
+            Toast.makeText(this, "没有可重做的操作", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        undoStack.add(currentText);
+        currentText = redoStack.remove(redoStack.size() - 1);
+        editingBlockIndex = -1;
+        saveCurrentNote();
+        refreshDocument(true);
+    }
+
+    private void toggleSourceMode() {
+        if (sourceMode) {
+            String edited = rawSourceEditor.getText().toString();
+            sourceMode = false;
+            rawSourceEditor.setVisibility(View.GONE);
+            docScroller.setVisibility(View.VISIBLE);
+            modeBtn.setText("</> 源码");
+            commitNewText(edited, true);
+            hideKeyboard(rawSourceEditor);
+        } else {
+            editingBlockIndex = -1;
+            sourceMode = true;
+            docScroller.setVisibility(View.GONE);
+            rawSourceEditor.setVisibility(View.VISIBLE);
+            rawSourceEditor.setText(currentText);
+            modeBtn.setText("即时渲染");
+        }
+    }
+
+    private void applyQuickInsert(String op) {
+        String snippet = "";
+        if ("ADD_P".equals(op)) snippet = "\n新段落文字\n";
+        else if ("H1".equals(op)) snippet = "\n# 一级标题\n";
+        else if ("H2".equals(op)) snippet = "\n## 二级标题\n";
+        else if ("H3".equals(op)) snippet = "\n### 三级标题\n";
+        else if ("BOLD".equals(op)) snippet = " **粗体** ";
+        else if ("ITALIC".equals(op)) snippet = " *斜体* ";
+        else if ("MARK".equals(op)) snippet = " ==高亮== ";
+        else if ("TASK".equals(op)) snippet = "\n- [ ] 新待办任务";
+        else if ("BULLET".equals(op)) snippet = "\n- 列表项";
+        else if ("QUOTE".equals(op)) snippet = "\n> 引用文字";
+        else if ("CALLOUT".equals(op)) snippet = "\n> [!NOTE]\n> 提示内容";
+        else if ("CODE".equals(op)) snippet = "\n```rust\nfn example() {}\n```\n";
+        else if ("TABLE".equals(op)) snippet = "\n| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |\n";
+        else if ("HR".equals(op)) snippet = "\n---\n";
+
+        if (sourceMode) {
+            int start = Math.max(0, rawSourceEditor.getSelectionStart());
+            rawSourceEditor.getText().insert(start, snippet);
+            currentText = rawSourceEditor.getText().toString();
+            saveCurrentNote();
+        } else {
+            String next = currentText.endsWith("\n") ? currentText + snippet.trim() + "\n" : currentText + "\n" + snippet.trim() + "\n";
+            commitNewText(next, true);
+            docScroller.post(new Runnable() {
+                @Override
+                public void run() { docScroller.fullScroll(View.FOCUS_DOWN); }
+            });
+        }
+    }
+
+    // ----- Native rendering backed by Rust mdcore JNI -----
+
+    private void refreshDocument(boolean syncRawEditor) {
+        titleLabel.setText(currentFileName);
+        if (syncRawEditor && sourceMode) {
+            rawSourceEditor.setText(currentText);
+        }
+        try {
+            String jsonStr = nativeParse(currentText, -1);
+            JSONObject root = new JSONObject(jsonStr);
+            JSONObject view = root.getJSONObject("view");
+            lastViewJson = view;
+
+            JSONObject stats = view.getJSONObject("stats");
+            int words = stats.optInt("words", 0);
+            int chars = stats.optInt("chars", 0);
+            int linesCount = stats.optInt("lines", 0);
+            int mins = stats.optInt("minutes", 0);
+            statsLabel.setText(words + " 词 · " + chars + " 字 · " + linesCount + " 行 · " + mins + " 分钟");
+
+            renderNativeBlocks(view);
+        } catch (Exception e) {
+            Toast.makeText(this, "解析错误: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void renderNativeBlocks(JSONObject view) throws Exception {
+        blockContainer.removeAllViews();
+        final String[] rawLines = currentText.split("\n", -1);
+        JSONArray linesArr = view.getJSONArray("lines");
+        JSONArray blocksArr = view.getJSONArray("blocks");
+        JSONArray tablesArr = view.optJSONArray("tables");
+
+        for (int bi = 0; bi < blocksArr.length(); bi++) {
+            final int blockIdx = bi;
+            JSONObject blk = blocksArr.getJSONObject(bi);
+            final int start = blk.getInt("start");
+            final int end = blk.getInt("end");
+            String kind = blk.getString("kind");
+            String lang = blk.optString("lang", "");
+
+            if ("blank".equals(kind)) {
+                View spacer = new View(this);
+                blockContainer.addView(spacer, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
+                continue;
+            }
+
+            // If this block is currently tapped for inline editing, show a native EditText card
+            if (editingBlockIndex == blockIdx) {
+                blockContainer.addView(buildInlineBlockEditor(rawLines, start, end));
+                continue;
+            }
+
+            View renderedView;
+            if ("heading".equals(kind)) {
+                renderedView = buildHeadingView(linesArr.getJSONObject(start), rawLines[start]);
+            } else if ("bullet".equals(kind) || "ordered".equals(kind)) {
+                renderedView = buildListView(linesArr.getJSONObject(start), rawLines[start], "ordered".equals(kind));
+            } else if ("task".equals(kind)) {
+                renderedView = buildTaskView(linesArr.getJSONObject(start), rawLines, start);
+            } else if ("quote".equals(kind)) {
+                renderedView = buildQuoteView(linesArr.getJSONObject(start), rawLines[start]);
+            } else if ("fence".equals(kind) || "math".equals(kind)) {
+                renderedView = buildCodeOrMathCard(rawLines, start, end, kind, lang);
+            } else if ("table".equals(kind)) {
+                JSONObject tableObj = findTableAt(tablesArr, start);
+                renderedView = tableObj != null
+                        ? buildNativeTableView(tableObj, rawLines, start, end)
+                        : buildParagraphView(linesArr.getJSONObject(start));
+            } else if ("rule".equals(kind)) {
+                renderedView = buildRuleView();
+            } else if ("toc".equals(kind)) {
+                renderedView = buildTocCard(view.optJSONArray("outline"));
+            } else {
+                renderedView = buildParagraphView(linesArr.getJSONObject(start));
+            }
+
+            // Tap any block (except interactive table/checkbox/toc) to edit its markdown in-place
+            if (!"table".equals(kind) && !"toc".equals(kind)) {
+                renderedView.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        editingBlockIndex = blockIdx;
+                        try {
+                            renderNativeBlocks(lastViewJson);
+                        } catch (Exception ignored) {}
+                    }
+                });
+            }
+
+            blockContainer.addView(renderedView);
+        }
+
+        // Extra bottom tap zone to append a new paragraph easily
+        TextView addZone = new TextView(this);
+        addZone.setText("点击此处继续输入或使用底部工具栏插入块…");
+        addZone.setTextColor(fgMuted);
+        addZone.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        addZone.setPadding(dp(4), dp(24), dp(4), dp(24));
+        addZone.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                applyQuickInsert("ADD_P");
+            }
+        });
+        blockContainer.addView(addZone);
+    }
+
+    private View buildInlineBlockEditor(final String[] rawLines, final int start, final int end) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(bgSecondary, accentCol, 8));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = dp(4);
+        cardLp.bottomMargin = dp(4);
+        card.setLayoutParams(cardLp);
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i <= end && i < rawLines.length; i++) {
+            if (i > start) sb.append("\n");
+            sb.append(rawLines[i]);
+        }
+
+        final EditText editor = new EditText(this);
+        editor.setText(sb.toString());
+        editor.setTextColor(fgPrimary);
+        editor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        editor.setBackgroundColor(Color.TRANSPARENT);
+        editor.setPadding(0, dp(2), 0, dp(8));
+        editor.setSelection(editor.getText().length());
+        card.addView(editor);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.END);
+
+        TextView cancelBtn = makeActionChip("取消", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                editingBlockIndex = -1;
+                hideKeyboard(editor);
+                refreshDocument(false);
+            }
+        });
+        actions.addView(cancelBtn);
+
+        TextView delBtn = makeActionChip("删除此块", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                editingBlockIndex = -1;
+                hideKeyboard(editor);
+                replaceLineRange(rawLines, start, end, null);
+            }
+        });
+        LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        delLp.leftMargin = dp(8);
+        actions.addView(delBtn, delLp);
+
+        TextView doneBtn = makeActionChip("完成 ✓", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                editingBlockIndex = -1;
+                hideKeyboard(editor);
+                replaceLineRange(rawLines, start, end, editor.getText().toString());
+            }
+        });
+        doneBtn.setBackground(roundRect(accentCol, accentCol, 6));
+        doneBtn.setTextColor(Color.WHITE);
+        LinearLayout.LayoutParams doneLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        doneLp.leftMargin = dp(8);
+        actions.addView(doneBtn, doneLp);
+
+        card.addView(actions);
+        editor.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        editor.setSelectAllOnFocus(false);
+        editor.requestFocus();
+        // Tapping a block near the bottom used to open the keyboard over the editor.
+        card.post(new Runnable() {
+            @Override
+            public void run() {
+                if (docScroller != null) {
+                    docScroller.smoothScrollTo(0, Math.max(0, card.getTop() - dp(16)));
+                }
+            }
+        });
+        return card;
+    }
+
+    private void replaceLineRange(String[] rawLines, int start, int end, String replacement) {
+        StringBuilder out = new StringBuilder();
+        boolean first = true;
+        for (int i = 0; i < start && i < rawLines.length; i++) {
+            if (!first) out.append("\n");
+            out.append(rawLines[i]);
+            first = false;
+        }
+        if (replacement != null) {
+            if (!first) out.append("\n");
+            out.append(replacement);
+            first = false;
+        }
+        for (int i = end + 1; i < rawLines.length; i++) {
+            if (!first) out.append("\n");
+            out.append(rawLines[i]);
+            first = false;
+        }
+        commitNewText(out.toString(), true);
+    }
+
+    private View buildHeadingView(JSONObject lineObj, String raw) throws Exception {
+        int level = 1;
+        String trimmed = raw.trim();
+        while (level <= 6 && level < trimmed.length() && trimmed.charAt(level) == '#') level++;
+        float[] sizes = new float[]{24f, 24f, 20f, 18f, 16.5f, 15.5f, 15f};
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(0, dp(level <= 2 ? 14 : 10), 0, dp(4));
+
+        TextView tv = new TextView(this);
+        tv.setText(buildSpannableFromRuns(lineObj.getJSONArray("runs"), true));
+        tv.setTextColor(fgPrimary);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizes[Math.min(level, 6)]);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTextIsSelectable(true);
+        wrap.addView(tv);
+
+        if (level <= 2) {
+            View line = new View(this);
+            line.setBackgroundColor(borderCol);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            lp.topMargin = dp(6);
+            wrap.addView(line, lp);
+        }
+        return wrap;
+    }
+
+    private View buildParagraphView(JSONObject lineObj) throws Exception {
+        TextView tv = new TextView(this);
+        tv.setText(buildSpannableFromRuns(lineObj.getJSONArray("runs"), true));
+        tv.setTextColor(fgPrimary);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
+        tv.setLineSpacing(dp(3), 1.35f);
+        tv.setPadding(0, dp(5), 0, dp(5));
+        tv.setTextIsSelectable(true);
+        return tv;
+    }
+
+    private View buildListView(JSONObject lineObj, String raw, boolean ordered) throws Exception {
+        int spaces = 0;
+        while (spaces < raw.length() && (raw.charAt(spaces) == ' ' || raw.charAt(spaces) == '\t')) {
+            spaces += (raw.charAt(spaces) == '\t') ? 4 : 1;
+        }
+        int level = Math.min(4, spaces / 2);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.TOP);
+        row.setPadding(dp(level * 18), dp(4), 0, dp(4));
+
+        TextView badge = new TextView(this);
+        if (ordered) {
+            String t = raw.trim();
+            int dot = t.indexOf('.');
+            if (dot < 0) dot = t.indexOf(')');
+            String num = dot > 0 ? t.substring(0, dot + 1) : "1.";
+            badge.setText(num);
+            badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        } else {
+            String[] bullets = new String[]{"●", "○", "▪", "–", "–"};
+            badge.setText(bullets[level]);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        }
+        badge.setTextColor(accentCol);
+        badge.setPadding(0, dp(2), dp(8), 0);
+        row.addView(badge);
+
+        TextView body = new TextView(this);
+        body.setText(buildSpannableFromRuns(lineObj.getJSONArray("runs"), true));
+        body.setTextColor(fgPrimary);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        body.setLineSpacing(dp(3), 1.15f);
+        row.addView(body, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    private View buildTaskView(JSONObject lineObj, final String[] rawLines, final int lineIdx) throws Exception {
+        final String raw = rawLines[lineIdx];
+        int spaces = 0;
+        while (spaces < raw.length() && (raw.charAt(spaces) == ' ' || raw.charAt(spaces) == '\t')) {
+            spaces += (raw.charAt(spaces) == '\t') ? 4 : 1;
+        }
+        int level = Math.min(4, spaces / 2);
+        final boolean checked = raw.toLowerCase().contains("[x]");
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(level * 18), dp(2), 0, dp(2));
+
+        CheckBox cb = new CheckBox(this);
+        cb.setChecked(checked);
+        cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                String updated = isChecked
+                        ? raw.replaceFirst("\\[[ xX]\\]", "[x]")
+                        : raw.replaceFirst("\\[[ xX]\\]", "[ ]");
+                replaceLineRange(rawLines, lineIdx, lineIdx, updated);
+            }
+        });
+        row.addView(cb);
+
+        TextView body = new TextView(this);
+        SpannableStringBuilder ssb = buildSpannableFromRuns(lineObj.getJSONArray("runs"), true);
+        if (checked && ssb.length() > 0) {
+            ssb.setSpan(new StrikethroughSpan(), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        body.setText(ssb);
+        body.setTextColor(checked ? fgMuted : fgPrimary);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        row.addView(body, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    private View buildQuoteView(JSONObject lineObj, String raw) throws Exception {
+        int barCol = accentCol;
+        int fillCol = bgSecondary;
+        String upper = raw.toUpperCase();
+        if (upper.contains("[!TIP]")) barCol = Color.parseColor("#1A7F37");
+        else if (upper.contains("[!WARNING]")) barCol = Color.parseColor("#BF8700");
+        else if (upper.contains("[!CAUTION]")) barCol = Color.parseColor("#CF222E");
+        else if (upper.contains("[!IMPORTANT]")) barCol = Color.parseColor("#8250DF");
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.HORIZONTAL);
+        wrap.setBackground(roundRect(fillCol, 0, 6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(2);
+        lp.bottomMargin = dp(2);
+        wrap.setLayoutParams(lp);
+
+        View leftStripe = new View(this);
+        leftStripe.setBackgroundColor(barCol);
+        wrap.addView(leftStripe, new LinearLayout.LayoutParams(dp(4), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        TextView tv = new TextView(this);
+        tv.setText(buildSpannableFromRuns(lineObj.getJSONArray("runs"), true));
+        tv.setTextColor(fgPrimary);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        tv.setPadding(dp(12), dp(8), dp(12), dp(8));
+        wrap.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return wrap;
+    }
+
+    private View buildCodeOrMathCard(String[] rawLines, int start, int end, String kind, String lang) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(bgCode, borderCol, 8));
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        lp.bottomMargin = dp(6);
+        card.setLayoutParams(lp);
+
+        StringBuilder body = new StringBuilder();
+        for (int i = start + 1; i <= end && i < rawLines.length; i++) {
+            String line = rawLines[i];
+            if (i == end && (line.trim().startsWith("```") || line.trim().startsWith("~~~") || line.trim().equals("$$"))) {
+                break;
+            }
+            if (body.length() > 0) body.append("\n");
+            body.append(line);
+        }
+        final String codeText = body.toString();
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView badge = new TextView(this);
+        badge.setText("math".equals(kind) ? "LaTeX 公式" : (lang.isEmpty() ? "代码" : lang.toUpperCase()));
+        badge.setTextColor(accentCol);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        header.addView(badge, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView copyBtn = new TextView(this);
+        copyBtn.setText("复制");
+        copyBtn.setTextColor(fgMuted);
+        copyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        copyBtn.setPadding(dp(8), dp(2), dp(8), dp(2));
+        copyBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("code", codeText));
+                    Toast.makeText(MainActivity.this, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        header.addView(copyBtn);
+        card.addView(header);
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        TextView codeTv = new TextView(this);
+        codeTv.setText(codeText);
+        codeTv.setTextColor(fgPrimary);
+        codeTv.setTypeface(Typeface.MONOSPACE);
+        codeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        codeTv.setPadding(0, dp(6), 0, dp(2));
+        codeTv.setLineSpacing(dp(3), 1.15f);
+        hsv.addView(codeTv);
+        card.addView(hsv);
+        return card;
+    }
+
+    private JSONObject findTableAt(JSONArray tables, int start) throws Exception {
+        if (tables == null) return null;
+        for (int i = 0; i < tables.length(); i++) {
+            JSONObject t = tables.getJSONObject(i);
+            if (t.getInt("start") == start) return t;
+        }
+        return null;
+    }
+
+    private View buildNativeTableView(JSONObject tableObj, final String[] rawLines, final int start, final int end) throws Exception {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(8);
+        outer.setLayoutParams(lp);
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        TableLayout table = new TableLayout(this);
+        table.setBackground(roundRect(bgPrimary, borderCol, 6));
+
+        JSONArray header = tableObj.getJSONArray("header");
+        TableRow headRow = new TableRow(this);
+        headRow.setBackgroundColor(bgSecondary);
+        for (int c = 0; c < header.length(); c++) {
+            JSONObject cellObj = header.getJSONObject(c);
+            TextView th = new TextView(this);
+            th.setText(buildSpannableFromRuns(cellObj.getJSONArray("runs"), true));
+            th.setTextColor(fgPrimary);
+            th.setTypeface(Typeface.DEFAULT_BOLD);
+            th.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            th.setPadding(dp(14), dp(10), dp(14), dp(10));
+            th.setBackground(roundRect(bgSecondary, borderCol, 0));
+            headRow.addView(th);
+        }
+        table.addView(headRow);
+
+        JSONArray rows = tableObj.getJSONArray("rows");
+        for (int r = 0; r < rows.length(); r++) {
+            JSONArray rowCells = rows.getJSONArray(r);
+            TableRow tr = new TableRow(this);
+            for (int c = 0; c < rowCells.length(); c++) {
+                JSONObject cellObj = rowCells.getJSONObject(c);
+                TextView td = new TextView(this);
+                td.setText(buildSpannableFromRuns(cellObj.getJSONArray("runs"), true));
+                td.setTextColor(fgPrimary);
+                td.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                td.setPadding(dp(14), dp(9), dp(14), dp(9));
+                td.setBackground(roundRect(bgPrimary, borderCol, 0));
+                tr.addView(td);
+            }
+            table.addView(tr);
+        }
+
+        hsv.addView(table);
+        outer.addView(hsv);
+
+        // Quick table row/edit action bar under the table
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setPadding(0, dp(4), 0, 0);
+
+        final int colsCount = header.length();
+        TextView addRowBtn = makeActionChip("+ 行", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                StringBuilder newRow = new StringBuilder("|");
+                for (int c = 0; c < colsCount; c++) newRow.append(" 内容 |");
+                StringBuilder replaced = new StringBuilder();
+                for (int i = start; i <= end && i < rawLines.length; i++) {
+                    replaced.append(rawLines[i]).append("\n");
+                }
+                replaced.append(newRow.toString());
+                replaceLineRange(rawLines, start, end, replaced.toString());
+            }
+        });
+        bar.addView(addRowBtn);
+
+        TextView delRowBtn = makeActionChip("− 行", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (end - start <= 2) return;
+                StringBuilder replaced = new StringBuilder();
+                for (int i = start; i < end && i < rawLines.length; i++) {
+                    if (i > start) replaced.append("\n");
+                    replaced.append(rawLines[i]);
+                }
+                replaceLineRange(rawLines, start, end, replaced.toString());
+            }
+        });
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.leftMargin = dp(6);
+        bar.addView(delRowBtn, dlp);
+
+        TextView editTableBtn = makeActionChip("编辑表格源码", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showTableEditDialog(rawLines, start, end);
+            }
+        });
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elp.leftMargin = dp(6);
+        bar.addView(editTableBtn, elp);
+
+        outer.addView(bar);
+        return outer;
+    }
+
+    private void showTableEditDialog(final String[] rawLines, final int start, final int end) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i <= end && i < rawLines.length; i++) {
+            if (i > start) sb.append("\n");
+            sb.append(rawLines[i]);
+        }
+        final EditText input = new EditText(this);
+        input.setText(sb.toString());
+        input.setTypeface(Typeface.MONOSPACE);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+        new AlertDialog.Builder(this)
+                .setTitle("编辑表格")
+                .setView(input)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        replaceLineRange(rawLines, start, end, input.getText().toString());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private View buildRuleView() {
+        View hr = new View(this);
+        hr.setBackgroundColor(borderCol);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        lp.topMargin = dp(14);
+        lp.bottomMargin = dp(14);
+        hr.setLayoutParams(lp);
+        return hr;
+    }
+
+    private View buildTocCard(JSONArray outline) throws Exception {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(bgSecondary, borderCol, 8));
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        TextView title = new TextView(this);
+        title.setText("目录");
+        title.setTextColor(fgMuted);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(title);
+
+        if (outline != null) {
+            for (int i = 0; i < outline.length(); i++) {
+                JSONObject h = outline.getJSONObject(i);
+                int lv = h.getInt("level");
+                TextView item = new TextView(this);
+                item.setText(h.getString("text"));
+                item.setTextColor(accentCol);
+                item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                item.setPadding(dp((lv - 1) * 14), dp(4), 0, dp(4));
+                card.addView(item);
+            }
+        }
+        return card;
+    }
+
+    private SpannableStringBuilder buildSpannableFromRuns(JSONArray runs, boolean hideMarkers) throws Exception {
+        SpannableStringBuilder ssb = new SpannableStringBuilder();
+        for (int i = 0; i < runs.length(); i++) {
+            JSONObject r = runs.getJSONObject(i);
+            String cls = r.getString("c");
+            String txt = r.getString("t");
+            if (hideMarkers && ("md-marker".equals(cls) || "md-checkbox".equals(cls) || "md-url".equals(cls))) {
+                continue;
+            }
+            int start = ssb.length();
+            ssb.append(txt);
+            int end = ssb.length();
+            if (start == end) continue;
+
+            if ("md-strong".equals(cls)) {
+                ssb.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if ("md-em".equals(cls) || "md-math".equals(cls)) {
+                ssb.setSpan(new StyleSpan(Typeface.ITALIC), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if ("md-del".equals(cls)) {
+                ssb.setSpan(new StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new ForegroundColorSpan(fgMuted), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if ("md-mark".equals(cls)) {
+                ssb.setSpan(new BackgroundColorSpan(markBgCol), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if ("md-code".equals(cls)) {
+                ssb.setSpan(new TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new BackgroundColorSpan(bgCode), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new RelativeSizeSpan(0.92f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if ("md-link".equals(cls) || "md-wiki".equals(cls)) {
+                ssb.setSpan(new ForegroundColorSpan(accentCol), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if ("md-callout-tag".equals(cls)) {
+                ssb.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new ForegroundColorSpan(accentCol), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        return ssb;
+    }
+
+    // ----- Native Outline & File Manager Dialogs -----
+
+    private void showOutlineDialog() {
+        try {
+            if (lastViewJson == null) return;
+            JSONArray outline = lastViewJson.optJSONArray("outline");
+            if (outline == null || outline.length() == 0) {
+                Toast.makeText(this, "当前文档没有标题", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            final String[] labels = new String[outline.length()];
+            final int[] lines = new int[outline.length()];
+            for (int i = 0; i < outline.length(); i++) {
+                JSONObject h = outline.getJSONObject(i);
+                int lv = h.getInt("level");
+                StringBuilder prefix = new StringBuilder();
+                for (int k = 1; k < lv; k++) prefix.append("    ");
+                labels[i] = prefix.toString() + "H" + lv + " · " + h.getString("text");
+                lines[i] = h.getInt("line");
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("文档大纲")
+                    .setItems(labels, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            int targetLine = lines[which];
+                            int childIdx = Math.min(targetLine, blockContainer.getChildCount() - 1);
+                            View child = blockContainer.getChildAt(Math.max(0, childIdx));
+                            if (child != null) {
+                                docScroller.smoothScrollTo(0, child.getTop());
+                            }
+                        }
+                    })
+                    .show();
+        } catch (Exception ignored) {}
+    }
+
+    private void showFilesDialog() {
+        final File dir = getNotesDir();
+        File[] list = dir.listFiles();
+        final ArrayList<File> mdFiles = new ArrayList<>();
+        if (list != null) {
+            for (File f : list) {
+                if (f.isFile() && f.getName().endsWith(".md")) mdFiles.add(f);
+            }
+        }
+        String[] items = new String[mdFiles.size() + 1];
+        items[0] = "＋ 新建 Markdown 笔记…";
+        for (int i = 0; i < mdFiles.size(); i++) {
+            items[i + 1] = "📄 " + mdFiles.get(i).getName();
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("本地笔记库")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            promptCreateNote();
+                        } else {
+                            File chosen = mdFiles.get(which - 1);
+                            currentFileName = chosen.getName();
+                            currentText = readFileText(chosen);
+                            undoStack.clear();
+                            redoStack.clear();
+                            editingBlockIndex = -1;
+                            refreshDocument(true);
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void promptCreateNote() {
+        final EditText input = new EditText(this);
+        input.setHint("输入笔记名称（如：读书笔记）");
+        input.setPadding(dp(16), dp(12), dp(16), dp(12));
+        new AlertDialog.Builder(this)
+                .setTitle("新建笔记")
+                .setView(input)
+                .setPositiveButton("创建", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String name = input.getText().toString().trim();
+                        if (name.isEmpty()) name = "新笔记";
+                        if (!name.endsWith(".md")) name += ".md";
+                        currentFileName = name;
+                        currentText = "# " + name.replace(".md", "") + "\n\n开始编写你的笔记…\n";
+                        undoStack.clear();
+                        redoStack.clear();
+                        editingBlockIndex = -1;
+                        saveCurrentNote();
+                        refreshDocument(true);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void saveCurrentNote() {
+        File f = new File(getNotesDir(), currentFileName);
+        writeFileText(f, currentText);
+    }
+
+    private String readFileText(File f) {
+        try {
+            FileInputStream fis = new FileInputStream(f);
+            byte[] data = new byte[(int) f.length()];
+            int read = fis.read(data);
+            fis.close();
+            return read > 0 ? new String(data, 0, read, StandardCharsets.UTF_8) : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void writeFileText(File f, String text) {
+        try {
+            FileOutputStream fos = new FileOutputStream(f);
+            fos.write(text.getBytes(StandardCharsets.UTF_8));
+            fos.close();
+        } catch (Exception ignored) {}
+    }
+
+    private void hideKeyboard(View v) {
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null && v != null) {
+            imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null) {
+            webView.evaluateJavascript("(window.__mdrsBack && window.__mdrsBack()) ? '1' : '0'", new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String value) {
+                    if (!"\"1\"".equals(value)) finish();
+                }
+            });
+            return;
+        }
+        if (editingBlockIndex >= 0) {
+            editingBlockIndex = -1;
+            refreshDocument(false);
+            return;
+        }
+        if (sourceMode) {
+            toggleSourceMode();
+            return;
+        }
+        super.onBackPressed();
+    }
+}
