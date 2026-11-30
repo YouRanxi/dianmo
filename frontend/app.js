@@ -4368,14 +4368,18 @@
     });
   }
 
-  // links must not navigate the editor away on a phone
+  // Any http link — in the document or in the settings sheet — must leave for
+  // the real browser; inside the WebView it would replace the editor.
   if (embedMode && nativeBridge && nativeBridge.openExternal) {
-    write.addEventListener("click", function (ev) {
-      var a = ev.target.closest && ev.target.closest('a[href^="http"]');
+    document.addEventListener("click", function (ev) {
+      var a = ev.target.closest && ev.target.closest('a[href]');
       if (!a) return;
+      var href = a.getAttribute("href") || "";
+      if (!/^https?:\/\//i.test(href)) return;
       ev.preventDefault();
-      nativeBridge.openExternal(a.getAttribute("href"));
-    });
+      ev.stopPropagation();
+      nativeBridge.openExternal(href);
+    }, true);
   }
 
   // swipe left on the drawer to close it

@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.8.5 — 设置里的链接交给系统浏览器
+
+- 之前只有正文里的链接会交给浏览器，**设置页的 GitHub 链接没被覆盖**，点它等于在 WebView 里开新窗口（被静默丢弃，看起来像没反应）。现在改成文档级委托，任何 `http(s)` 链接都走 `openExternal`
+- WebView 侧再加一层 `shouldOverrideUrlLoading` 兜底，漏网的链接也不会把编辑器导航走
+- `openExternal` 的实现从桥接类提到 Activity（`launchExternal`），两条路径共用同一套 http/https 校验
+
 ## 1.8.4 — 下载走镜像 + 校验完整性
 
 - **下载地址带镜像**：检查更新的返回里新增 `apkMirrors` / `exeMirrors`（`gh-proxy.com`、`ghfast.top`），一并返回 `apkSha256` / `exeSha256`

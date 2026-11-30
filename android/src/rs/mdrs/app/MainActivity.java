@@ -829,24 +829,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void openExternal(final String url) {
-            if (url == null) return;
-            // a markdown link must never hand file://, intent:// or content:// to
-            // the system: only the two web schemes are allowed through
-            String lower = url.toLowerCase(java.util.Locale.ROOT);
-            if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
-            runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    try {
-                        // inside the WebView a link would replace the editor;
-                        // hand it to the real browser instead
-                        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                        view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        startActivity(view);
-                    } catch (Throwable t) {
-                        Toast.makeText(MainActivity.this, "没有可打开该链接的应用", Toast.LENGTH_SHORT).show();
-                    }
-                }
-            });
+            launchExternal(url);
         }
 
         @JavascriptInterface
@@ -938,6 +921,17 @@ public class MainActivity extends Activity {
             }
             webView.addJavascriptInterface(new ApiBridge(), "mdrs");
             webView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    // safety net: anything the page did not hand over itself
+                    String url = request.getUrl() == null ? "" : request.getUrl().toString();
+                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                        launchExternal(url);
+                        return true;
+                    }
+                    return false;
+                }
+
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                     String path = request.getUrl().getPath();
@@ -2206,6 +2200,25 @@ public class MainActivity extends Activity {
         }
         super.onBackPressed();
     }
+    /// Hands an http(s) link to the system browser. A markdown link must never
+    /// reach file://, intent:// or content://, so the scheme is checked here.
+    private void launchExternal(final String url) {
+        if (url == null) return;
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(view);
+                } catch (Throwable t) {
+                    Toast.makeText(MainActivity.this, "没有可打开该链接的应用", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+    }
+
     /// Tries each candidate URL in order and keeps the first download whose
     /// SHA-256 matches; a truncated file would otherwise only fail at install
     /// time looking like a "signature" problem.
