@@ -979,6 +979,30 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
         }),
+        ("POST", "/api/fs/new") => with_json(body, |v| {
+            let dir = v.get("dir").and_then(Value::as_str).unwrap_or("");
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+            let is_dir = v.get("kind").and_then(Value::as_str) == Some("dir");
+            match crate::files::create(dir, name, is_dir) {
+                Ok(path) => (200, "application/json", json!({ "path": path }).to_string()),
+                Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
+            }
+        }),
+        ("POST", "/api/fs/rename") => with_json(body, |v| {
+            let path = v.get("path").and_then(Value::as_str).unwrap_or("");
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+            match crate::files::rename(path, name) {
+                Ok(next) => (200, "application/json", json!({ "path": next }).to_string()),
+                Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
+            }
+        }),
+        ("POST", "/api/fs/delete") => with_json(body, |v| {
+            let path = v.get("path").and_then(Value::as_str).unwrap_or("");
+            match crate::files::delete(path) {
+                Ok(trash) => (200, "application/json", json!({ "trash": trash }).to_string()),
+                Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
+            }
+        }),
         ("POST", "/api/fs/find") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             let q = v.get("q").and_then(Value::as_str).unwrap_or("");

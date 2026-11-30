@@ -97,12 +97,18 @@ pub fn prune(doc: &str, keep: usize) {
     }
 }
 
+/// Tests that point DIANMO_HOME at a temp dir must not run concurrently:
+/// the variable is process-global.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn snapshots_roundtrip_and_prune() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::temp_dir().join(format!("dianmo-hist-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         std::env::set_var("DIANMO_HOME", &home);

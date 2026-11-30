@@ -61,6 +61,7 @@
   var waiting = false;
 
   var connEl = document.getElementById("conn");
+  window.__mdrsPerf = { lastPaint: 0, lines: 0 };
   var sideBackdrop = document.getElementById("side-backdrop");
   function syncBackdrop() {
     if (!sideBackdrop) return;
@@ -316,14 +317,69 @@
     return s;
   }
 
+  // ----- large-document windowing -----
+  //
+  // Above VIRTUAL_LINES the editor renders only a window of rows and reserves
+  // the rest with two spacer divs, so a 20k-line file costs ~400 nodes instead
+  // of 20k. Text integrity is preserved because readText() rebuilds the lines
+  // outside the window from the view payload (they cannot have been edited:
+  // only rendered rows take input).
+
+  var VIRTUAL_LINES = 3000;
+  var WINDOW_SIZE = 400;
+
+  function blockAtLine(view, idx) {
+    var blocks = view.blocks || [];
+    for (var i = 0; i < blocks.length; i++) {
+      if (idx >= blocks[i].start && idx <= blocks[i].end) return blocks[i];
+    }
+    return null;
+  }
+
+  function computeWindow(view, anchor) {
+    var total = view.lines.length;
+    if (total <= VIRTUAL_LINES) return null;
+    var span = Math.min(WINDOW_SIZE, total);
+    var at = Math.max(0, Math.min(anchor || 0, total - 1));
+    var start = Math.max(0, at - Math.floor(span * 0.4));
+    var end = Math.min(total, start + span);
+    start = Math.max(0, end - span);
+    var a = blockAtLine(view, start);
+    if (a) start = Math.min(start, a.start);
+    var b = blockAtLine(view, end - 1);
+    if (b) end = Math.min(total, Math.max(end, b.end + 1));
+    return { start: start, end: end, total: total };
+  }
+
+  function spacer(height) {
+    var d = document.createElement("div");
+    d.className = "md-spacer";
+    d.setAttribute("data-spacer", "1");
+    d.setAttribute("contenteditable", "false");
+    d.style.height = Math.max(0, Math.round(height)) + "px";
+    return d;
+  }
+
   function paint(view) {
     if (!view || !view.lines) return;
+    var t0 = performance.now();
     state.view = view;
     state.table = null;
+
+    var anchor = state.active >= 0 ? state.active : 0;
+    var win = computeWindow(view, anchor);
+    state.window = win;
+
+    var from = win ? win.start : 0;
+    var to = win ? win.end : view.lines.length;
     var nextCache = {};
     var outSig = outlineSignature(view.outline);
-    var frag = document.createDocumentFragment();
-    for (var i = 0; i < view.lines.length; i++) {
+    var desired = [];
+
+    if (win && win.start > 0) {
+      desired.push(spacer(win.start * (state.rowHeight || 30)));
+    }
+    for (var i = from; i < to; i++) {
       var line = view.lines[i];
       var sig = lineSignature(line) + (line.cls.indexOf("md-toc") >= 0 ? "\u0004" + outSig : "");
       var cached = lineDomCache[line.n];
@@ -334,18 +390,70 @@
         row = buildLineRow(line, view.outline);
       }
       nextCache[line.n] = { sig: sig, node: row };
-      frag.appendChild(row);
+      desired.push(row);
+    }
+    if (win && win.end < win.total) {
+      desired.push(spacer((win.total - win.end) * (state.rowHeight || 30)));
     }
     lineDomCache = nextCache;
-    var top = scroller.scrollTop;
-    write.replaceChildren(frag);
-    scroller.scrollTop = top;
+
+    var cur = write.firstChild;
+    for (var k = 0; k < desired.length; k++) {
+      if (cur === desired[k]) {
+        cur = cur.nextSibling;
+        continue;
+      }
+      write.insertBefore(desired[k], cur || null);
+    }
+    while (cur) {
+      var next = cur.nextSibling;
+      write.removeChild(cur);
+      cur = next;
+    }
+
+    var p1 = performance.now();
     decoratorPassQuotes();
+    var p2 = performance.now();
     decorateTables(view);
     decorateRichBlocks(view);
+    var p3 = performance.now();
     rebuildLineMap();
+    var p4 = performance.now();
     applyFenceHighlight(view);
     setTimeout(refreshInlineMarkers, 0);
+    var p5 = performance.now();
+
+    if (win) measureRowHeight();
+
+    if (window.__mdrsPerf) {
+      window.__mdrsPerf.lastPaint = Math.round((p5 - t0) * 10) / 10;
+      window.__mdrsPerf.lines = view.lines.length;
+      window.__mdrsPerf.window = win;
+      window.__mdrsPerf.phases = {
+        build: Math.round((p1 - t0) * 10) / 10,
+        quotes: Math.round((p2 - p1) * 10) / 10,
+        decor: Math.round((p3 - p2) * 10) / 10,
+        map: Math.round((p4 - p3) * 10) / 10,
+        fence: Math.round((p5 - p4) * 10) / 10
+      };
+    }
+  }
+
+  /// Estimate one row's height from the rendered window, so spacers match.
+  function measureRowHeight() {
+    var rows = 0;
+    var height = 0;
+    for (var i = 0; i < write.children.length; i++) {
+      var ch = write.children[i];
+      if (ch.getAttribute && ch.getAttribute("data-spacer")) continue;
+      rows += 1;
+      height += ch.offsetHeight || 0;
+      if (rows >= 40) break;
+    }
+    if (rows > 0 && height > 0) {
+      var avg = height / rows;
+      if (Math.abs(avg - (state.rowHeight || 0)) > 0.5) state.rowHeight = avg;
+    }
   }
 
   /// Propagate data-callout from a `> [!TYPE]` header line to consecutive quote lines.
@@ -485,7 +593,9 @@
   }
 
   function lineRow(n) {
-    return write.children[n] || null;
+    var win = state.window;
+    if (!win) return write.children[n] || null;
+    return write.children[(win.start > 0 ? 1 : 0) + n] || null;
   }
 
   // A table block renders as ONE child but spans several source lines, so DOM
@@ -494,10 +604,13 @@
 
   function rebuildLineMap() {
     var map = [];
-    var src = 0;
+    var src = state.window ? state.window.start : 0;
+    var domIndex = 0;
     for (var i = 0; i < write.children.length; i++) {
-      map.push(src);
       var child = write.children[i];
+      if (child.getAttribute && child.getAttribute("data-spacer")) continue;
+      map.push(src);
+      domIndex += 1;
       var isShell = child.classList && (child.classList.contains("md-table-shell") || child.classList.contains("md-render"));
       if (isShell && child.getAttribute("data-end") !== null) {
         var end = parseInt(child.getAttribute("data-end"), 10);
@@ -550,6 +663,8 @@
     var savedTop = scroller.scrollTop;
     clearTimeout(selectionTimer);
     inFlight = true;
+    // the window is computed from state.active, so aim it before painting
+    state.active = srcNo;
     api("/api/view", { active: srcNo }).then(function (r) {
       inFlight = false;
       if (!r.view) return;
@@ -560,6 +675,47 @@
       inFlight = false;
     });
   }
+
+  // ----- scroll-driven re-windowing for large documents -----
+
+  var windowScrollTimer = 0;
+  var windowingBusy = false;
+
+  function sourceLineAtScroll() {
+    var win = state.window;
+    if (!win) return null;
+    var rowH = state.rowHeight || 30;
+    var offset = scroller.scrollTop - (win.start > 0 ? win.start * rowH : 0);
+    var rel = Math.floor(offset / rowH);
+    return Math.max(0, Math.min(win.total - 1, win.start + rel));
+  }
+
+  function maybeRewindow() {
+    var win = state.window;
+    if (!win || windowingBusy) return;
+    var near = sourceLineAtScroll();
+    if (near === null) return;
+    var margin = 60;
+    if (near > win.start + margin && near < win.end - margin) return;
+    windowingBusy = true;
+    var anchor = Math.max(0, Math.min(win.total - 1, near));
+    api("/api/view", { active: anchor }).then(function (r) {
+      windowingBusy = false;
+      if (!r || !r.view) return;
+      var keep = scroller.scrollTop;
+      state.active = anchor;
+      paint(r.view);
+      scroller.scrollTop = keep;
+    }).catch(function () {
+      windowingBusy = false;
+    });
+  }
+
+  scroller.addEventListener("scroll", function () {
+    if (!state.window) return;
+    clearTimeout(windowScrollTimer);
+    windowScrollTimer = setTimeout(maybeRewindow, 90);
+  }, { passive: true });
 
   function setCaret(line, col, noScroll) {
     var row = lineRow(line);
@@ -599,8 +755,19 @@
 
   function readText() {
     var out = [];
+    var view = state.view;
+    var win = state.window;
+    var pending = 0;
+    if (win && view) {
+      // lines above the window were never rendered: take them from the payload
+      for (var h = 0; h < win.start && h < view.lines.length; h++) {
+        out.push(view.lines[h].runs.map(function (r) { return r.t; }).join(""));
+        pending = h + 1;
+      }
+    }
     for (var i = 0; i < write.children.length; i++) {
       var child = write.children[i];
+      if (child.getAttribute && child.getAttribute("data-spacer")) continue;
       if (child.classList && child.classList.contains("md-table-shell")) {
         var key = child.getAttribute("data-start");
         var cached = (state.tableLines && state.tableLines[key]) || [];
@@ -614,6 +781,12 @@
         continue;
       }
       out.push(rowText(child));
+    }
+    if (win && view) {
+      // and the lines below it likewise
+      for (var t = win.end; t < view.lines.length; t++) {
+        out.push(view.lines[t].runs.map(function (r) { return r.t; }).join(""));
+      }
     }
     return out.join("\n");
   }
@@ -3199,6 +3372,93 @@
     }
   });
   document.getElementById("btn-replace").addEventListener("click", replaceAll);
+
+  // ----- file tree: create / rename / delete -----
+
+  var treeMenu = document.getElementById("tree-menu");
+
+  function hideTreeMenu() {
+    if (treeMenu) treeMenu.className = "ctx-menu is-hidden";
+  }
+
+  function refreshDir(dir) {
+    delete state.treeCache[dir];
+    return loadDir(dir).then(renderTree);
+  }
+
+  function parentOf(path) {
+    return String(path || "").replace(/[\\/][^\\/]*$/, "");
+  }
+
+  function showTreeMenu(x, y, row) {
+    if (!treeMenu) return;
+    // rows carry the path either in data-* or (after the tree rewrite) in title
+    var pathAttr = row ? (row.getAttribute("data-dir") || row.getAttribute("data-file") || row.title || "") : "";
+    var isDirRow = !!row && !row.classList.contains("tree-file");
+    var fileAttr = isDirRow ? "" : pathAttr;
+    var targetDir = isDirRow ? pathAttr : (fileAttr ? parentOf(fileAttr) : state.folder);
+    if (!targetDir) return;
+
+    var items = [];
+    items.push(["新建笔记", function () {
+      var name = window.prompt("新笔记名称", "未命名");
+      if (!name) return;
+      api("/api/fs/new", { dir: targetDir, name: name, kind: "file" }).then(function (r) {
+        if (r && r.error) { alert(r.error); return; }
+        refreshDir(targetDir);
+      });
+    }]);
+    items.push(["新建文件夹", function () {
+      var name = window.prompt("文件夹名称", "新建文件夹");
+      if (!name) return;
+      api("/api/fs/new", { dir: targetDir, name: name, kind: "dir" }).then(function (r) {
+        if (r && r.error) { alert(r.error); return; }
+        refreshDir(targetDir);
+      });
+    }]);
+    if (fileAttr) {
+      var leaf = fileAttr.split(/[\\/]/).pop();
+      items.push(["重命名", function () {
+        var name = window.prompt("重命名为", leaf);
+        if (!name) return;
+        api("/api/fs/rename", { path: fileAttr, name: name }).then(function (r) {
+          if (r && r.error) { alert(r.error); return; }
+          refreshDir(parentOf(fileAttr));
+        });
+      }]);
+      items.push(["删除到回收站", function () {
+        if (!window.confirm("删除「" + leaf + "」？会移到应用回收站，可手动找回。")) return;
+        api("/api/fs/delete", { path: fileAttr }).then(function (r) {
+          if (r && r.error) { alert(r.error); return; }
+          refreshDir(parentOf(fileAttr));
+        });
+      }]);
+    }
+
+    treeMenu.replaceChildren();
+    items.forEach(function (item) {
+      var btn = el("button", "ctx-item", item[0]);
+      btn.setAttribute("type", "button");
+      btn.addEventListener("click", function () {
+        hideTreeMenu();
+        item[1]();
+      });
+      treeMenu.appendChild(btn);
+    });
+    treeMenu.className = "ctx-menu";
+    treeMenu.style.left = Math.min(x, Math.max(8, window.innerWidth - 190)) + "px";
+    treeMenu.style.top = Math.min(y, Math.max(8, window.innerHeight - 200)) + "px";
+  }
+
+  if (filesRoot) {
+    filesRoot.addEventListener("contextmenu", function (ev) {
+      ev.preventDefault();
+      showTreeMenu(ev.clientX, ev.clientY, ev.target.closest && ev.target.closest(".tree-row"));
+    });
+  }
+  document.addEventListener("click", function (ev) {
+    if (treeMenu && !treeMenu.contains(ev.target)) hideTreeMenu();
+  });
 
   // ----- document tabs -----
 

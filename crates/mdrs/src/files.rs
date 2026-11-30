@@ -332,3 +332,127 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+// ----- create / rename / delete (desktop file tree) -----
+
+fn valid_name(name: &str) -> Result<(), String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("名称不能为空".into());
+    }
+    if n == "." || n == ".." || n.contains('/') || n.contains('\\') {
+        return Err("名称里不能带路径分隔符".into());
+    }
+    Ok(())
+}
+
+/// Create an empty markdown file or a folder inside the given directory.
+pub fn create(dir: &str, name: &str, is_dir: bool) -> Result<String, String> {
+    valid_name(name)?;
+    let base = PathBuf::from(dir);
+    if !base.is_dir() {
+        return Err(format!("不是文件夹: {}", dir));
+    }
+    let mut target = base.join(name.trim());
+    if !is_dir && target.extension().is_none() {
+        target.set_extension("md");
+    }
+    if target.exists() {
+        return Err(format!("已存在: {}", target.display()));
+    }
+    if is_dir {
+        std::fs::create_dir(&target).map_err(|e| e.to_string())?;
+    } else {
+        std::fs::write(&target, "").map_err(|e| e.to_string())?;
+    }
+    Ok(target.display().to_string())
+}
+
+/// Rename in place; returns the new path.
+pub fn rename(path: &str, name: &str) -> Result<String, String> {
+    valid_name(name)?;
+    let src = PathBuf::from(path);
+    if !src.exists() {
+        return Err(format!("不存在: {}", path));
+    }
+    let parent = src.parent().ok_or_else(|| "无法确定父目录".to_string())?;
+    let mut target = parent.join(name.trim());
+    if !target.exists() && src.extension().is_some() && target.extension().is_none() {
+        if let Some(ext) = src.extension() {
+            target.set_extension(ext);
+        }
+    }
+    if target.exists() && target != src {
+        return Err(format!("已存在: {}", target.display()));
+    }
+    std::fs::rename(&src, &target).map_err(|e| e.to_string())?;
+    Ok(target.display().to_string())
+}
+
+fn trash_root() -> PathBuf {
+    let mut root = crate::history::root();
+    root.pop();
+    root.push("trash");
+    root
+}
+
+/// Move to the app trash instead of unlinking, so a mis-click is recoverable.
+pub fn delete(path: &str) -> Result<String, String> {
+    let src = PathBuf::from(path);
+    if !src.exists() {
+        return Err(format!("不存在: {}", path));
+    }
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "item".into());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let trash = trash_root();
+    std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
+    let target = trash.join(format!("{}-{}", stamp, name));
+    if std::fs::rename(&src, &target).is_err() {
+        // different volume: copy then remove (files only)
+        if src.is_dir() {
+            return Err("跨磁盘删除文件夹暂不支持".to_string());
+        }
+        std::fs::copy(&src, &target).map_err(|e| e.to_string())?;
+        std::fs::remove_file(&src).map_err(|e| e.to_string())?;
+    }
+    Ok(target.display().to_string())
+}
+
+#[cfg(test)]
+mod ops_tests {
+    use super::*;
+
+    #[test]
+    fn create_rename_and_trash() {
+        let _guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("dianmo-ops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("DIANMO_HOME", &home);
+
+        let dir = home.join("notes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dirs = dir.display().to_string();
+
+        let made = create(&dirs, "test-note", false).unwrap();
+        assert!(made.ends_with("test-note.md"));
+        assert!(std::path::Path::new(&made).exists());
+
+        let renamed = rename(&made, "renamed").unwrap();
+        assert!(renamed.ends_with("renamed.md"));
+        assert!(!std::path::Path::new(&made).exists());
+
+        let trashed = delete(&renamed).unwrap();
+        assert!(!std::path::Path::new(&renamed).exists());
+        assert!(std::path::Path::new(&trashed).exists());
+
+        assert!(create(&dirs, "../escape", false).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::remove_var("DIANMO_HOME");
+    }
+}
