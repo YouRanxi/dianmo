@@ -170,11 +170,14 @@
     connEl.textContent = label || "";
   }
 
-  function api(path, body) {
+  function api(path, body, opts) {
     // A dead engine can leave the request hanging on a stale keep-alive socket,
-    // which would make the status bar look frozen. Bound every call.
+    // which would make the status bar look frozen. Bound every call — but the
+    // cap is for the *local* engine; requests that go out to the internet (the
+    // update check) need a much longer budget.
+    var budget = (opts && opts.timeout) || 2500;
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 2500) : 0;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, budget) : 0;
     var done = function () { if (timer) clearTimeout(timer); };
     var headers = { "Content-Type": "application/json" };
     if (state.token) headers["X-Mdrs-Token"] = state.token;
@@ -3781,12 +3784,12 @@
       nativeBridge.checkUpdate();
       return;
     }
-    api("/api/update", {}).then(function (r) {
+    api("/api/update", {}, { timeout: 25000 }).then(function (r) {
       checkUpdateBtn.disabled = false;
       renderUpdate(r);
     }).catch(function () {
       checkUpdateBtn.disabled = false;
-      updateResult.textContent = "检查失败";
+      updateResult.textContent = "检查失败：无法连接更新服务（检查网络或代理）";
     });
   }
 

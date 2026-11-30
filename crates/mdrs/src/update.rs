@@ -32,7 +32,7 @@ fn fetch_latest() -> Result<String, String> {
         .args([
             "-fsSL",
             "--max-time",
-            "8",
+            "10",
             "-H",
             "Accept: application/vnd.github+json",
             "-A",
@@ -44,8 +44,19 @@ fn fetch_latest() -> Result<String, String> {
 
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let err = err.trim();
-        return Err(if err.is_empty() {
+        let err = err.trim().to_string();
+        // curl exit codes we can explain better than the raw message
+        let friendly = match out.status.code() {
+            Some(28) => "请求超时：GitHub 响应太慢，请稍后重试",
+            Some(22) => "还没有发布版本（或 Release 被删除）",
+            Some(6) => "无法解析 github.com，请检查网络",
+            Some(7) => "连不上 github.com，请检查网络或代理",
+            Some(35) => "TLS 握手失败，可能是代理拦截",
+            _ => "",
+        };
+        return Err(if !friendly.is_empty() {
+            friendly.to_string()
+        } else if err.is_empty() {
             "更新服务不可达".to_string()
         } else {
             format!("请求失败：{err}")
