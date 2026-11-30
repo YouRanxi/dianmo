@@ -3327,8 +3327,18 @@
   var quickActive = 0;
 
   function baseName(p) {
-    var parts = String(p).split(/[\\/]/);
-    return parts[parts.length - 1] || p;
+    var s = String(p || "");
+    if (s.indexOf("content://") === 0) {
+      try { s = decodeURIComponent(s); } catch (e) {}
+      var colon = s.lastIndexOf(":");
+      if (colon >= 0) {
+        s = s.slice(colon + 1);
+        var cparts = s.split(/[\\/]/).filter(Boolean);
+        return cparts.length ? cparts[cparts.length - 1] : "根目录";
+      }
+    }
+    var parts = s.split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : String(p || "");
   }
 
   function rememberFolder(dir) {

@@ -643,6 +643,18 @@ public class MainActivity extends Activity {
         return isDir ? "dir" : (name.toLowerCase().endsWith(".md") ? "md" : "txt");
     }
 
+    private String docIdForPath(Uri treeDoc, String tree, String path) {
+        if (path == null || path.isEmpty() || path.equals(tree)) {
+            return DocumentsContract.getTreeDocumentId(treeDoc);
+        }
+        Uri u = Uri.parse(path);
+        try {
+            return DocumentsContract.getDocumentId(u);
+        } catch (IllegalArgumentException e) {
+            return DocumentsContract.getTreeDocumentId(u);
+        }
+    }
+
     /** Children of a tree document, shaped like the desktop /api/fs/list reply. */
     private String listDirJson(String path) {
         String tree = treeRoot();
@@ -650,9 +662,7 @@ public class MainActivity extends Activity {
         Uri treeDoc = Uri.parse(tree);
         String docId;
         try {
-            docId = (path == null || path.isEmpty())
-                    ? DocumentsContract.getTreeDocumentId(treeDoc)
-                    : DocumentsContract.getDocumentId(Uri.parse(path));
+            docId = docIdForPath(treeDoc, tree, path);
         } catch (Throwable t) {
             return "{\"dirs\":[],\"files\":[],\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
         }
@@ -737,14 +747,75 @@ public class MainActivity extends Activity {
         return "{\"files\":" + found.toString() + "}";
     }
 
+    private String createTreeItemJson(String dirPath, String name, boolean isDir) {
+        String tree = treeRoot();
+        if (tree.isEmpty()) return "{\"error\":\"还没有选择文件夹\"}";
+        String clean = name == null ? "" : name.trim();
+        if (clean.isEmpty() || clean.contains("/") || clean.contains("\\") || "..".equals(clean) || ".".equals(clean)) {
+            return "{\"error\":\"名称无效\"}";
+        }
+        if (!isDir && !isMarkdownName(clean)) clean = clean + ".md";
+        try {
+            Uri treeDoc = Uri.parse(tree);
+            String parentId = docIdForPath(treeDoc, tree, dirPath);
+            Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeDoc, parentId);
+            String mime = isDir ? DocumentsContract.Document.MIME_TYPE_DIR : "text/markdown";
+            Uri created = DocumentsContract.createDocument(getContentResolver(), parentUri, mime, clean);
+            if (created == null) return "{\"error\":\"创建失败\"}";
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("path", created.toString());
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private String renameTreeItemJson(String targetPath, String newName) {
+        String clean = newName == null ? "" : newName.trim();
+        if (targetPath == null || targetPath.isEmpty() || clean.isEmpty() || clean.contains("/") || clean.contains("\\") || ".".equals(clean) || "..".equals(clean)) {
+            return "{\"error\":\"名称或路径无效\"}";
+        }
+        try {
+            Uri uri = Uri.parse(targetPath);
+            Uri renamed = DocumentsContract.renameDocument(getContentResolver(), uri, clean);
+            if (renamed == null) return "{\"error\":\"重命名失败\"}";
+            if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
+                currentDocUri = renamed;
+                currentDocName = clean;
+            }
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("path", renamed.toString());
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private String deleteTreeItemJson(String targetPath) {
+        if (targetPath == null || targetPath.isEmpty()) return "{\"error\":\"路径无效\"}";
+        try {
+            boolean ok = DocumentsContract.deleteDocument(getContentResolver(), Uri.parse(targetPath));
+            if (!ok) return "{\"error\":\"删除失败\"}";
+            if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
+                currentDocUri = null;
+                currentDocName = "";
+            }
+            return "{\"ok\":true}";
+        } catch (Throwable t) {
+            return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
     public class ApiBridge {
         @JavascriptInterface
         public String api(String method, String path, String body) {
             try {
+                org.json.JSONObject bodyJson = null;
                 String docPath = "";
                 if (body != null && !body.isEmpty()) {
                     try {
-                        docPath = new org.json.JSONObject(body).optString("path", "");
+                        bodyJson = new org.json.JSONObject(body);
+                        docPath = bodyJson.optString("path", "");
                     } catch (Exception ignored) {
                     }
                 }
@@ -784,6 +855,19 @@ public class MainActivity extends Activity {
                 }
                 if (path.startsWith("/api/fs/find")) {
                     return findJson(docPath);
+                }
+                if ("/api/fs/create".equals(path) || "/api/fs/new".equals(path)) {
+                    String dir = bodyJson != null ? bodyJson.optString("dir", "") : "";
+                    String name = bodyJson != null ? bodyJson.optString("name", "") : "";
+                    boolean isDir = bodyJson != null && "dir".equals(bodyJson.optString("kind", ""));
+                    return createTreeItemJson(dir, name, isDir);
+                }
+                if ("/api/fs/rename".equals(path)) {
+                    String name = bodyJson != null ? bodyJson.optString("name", "") : "";
+                    return renameTreeItemJson(docPath, name);
+                }
+                if ("/api/fs/delete".equals(path)) {
+                    return deleteTreeItemJson(docPath);
                 }
                 return nativeApi(method, path, body == null ? "" : body);
             } catch (Throwable t) {
