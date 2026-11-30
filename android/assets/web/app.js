@@ -1638,17 +1638,36 @@
     return null;
   }
 
-  document.addEventListener("mouseup", function (ev) {
-    if (!write.contains(ev.target)) return;
-    if (state.table) return;
-    var row = lineRowAtPoint(ev.clientY);
+  var pointerY = -1;
+
+  document.addEventListener("pointerdown", function (ev) {
+    if (!write.contains(ev.target)) { pointerY = -1; return; }
+    pointerY = ev.clientY;
+  }, true);
+
+  /// After the caret settles, put it back on the line the finger actually hit
+  /// when a render block (hr / table / code card) swallowed the tap.
+  function keepCaretOnTouchedLine() {
+    if (pointerY < 0 || state.table) return;
+    var row = lineRowAtPoint(pointerY);
     if (!row || (row.textContent || "").trim() !== "") return;
     var sel = getSelection();
+    if (!sel.rangeCount) return;
     var node = sel.anchorNode;
     var holder = node && node.nodeType === 3 ? node.parentElement : node;
     if (holder && holder.closest && holder.closest(".md-line") === row) return;
     var idx = Array.prototype.indexOf.call(write.children, row);
     setCaret(idx, 0);
+  }
+
+  document.addEventListener("selectionchange", function () {
+    if (pointerY < 0) return;
+    setTimeout(keepCaretOnTouchedLine, 0);
+  });
+
+  document.addEventListener("pointerup", function () {
+    setTimeout(keepCaretOnTouchedLine, 0);
+    setTimeout(function () { pointerY = -1; }, 400);
   }, true);
 
   var pendingJump = null;
