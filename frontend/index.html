@@ -93,10 +93,6 @@
       <button id="btn-settings" class="icon svg-icon" title="设置 (Ctrl+,)">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
       </button>
-      <button id="btn-theme" class="bar-btn" title="外观模式：跟随系统 / 亮色 / 暗色">
-        <svg id="theme-icon" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.2"/><path d="M5.5 13.5h5M8 11v2.5"/></svg>
-        <span id="theme-label">系统</span>
-      </button>
     </header>
     <div id="tabs" class="tabs" role="tablist"></div>
     <div id="draft-banner" class="draft-banner is-hidden">
@@ -108,13 +104,13 @@
       <div id="write" contenteditable="true" spellcheck="false" autocapitalize="off" autocomplete="off"></div>
     </div>
     <div id="mobile-bar" class="mobile-bar" aria-hidden="true">
-      <button type="button" data-cmd="h1" title="一级标题">H1</button>
+      <button type="button" data-cmd="h1" id="qbar-heading" title="标题：再点一次升级，到 H5 后回到正文">H1</button>
       <button type="button" data-cmd="bold" title="粗体">B</button>
       <button type="button" data-cmd="italic" title="斜体">I</button>
       <button type="button" data-cmd="inlineCode" title="行内代码">&#96;</button>
       <button type="button" data-cmd="quote" title="引用">&#8250;</button>
       <button type="button" data-cmd="bullet" title="无序列表">&#8226;</button>
-      <button type="button" data-cmd="link" title="链接">&#128279;</button>
+      <button type="button" data-cmd="link" title="链接" aria-label="链接"><svg viewBox="0 0 16 16"><path d="M6.6 9.4a2.6 2.6 0 0 0 3.7 0l1.9-1.9a2.6 2.6 0 1 0-3.7-3.7l-.8.8"/><path d="M9.4 6.6a2.6 2.6 0 0 0-3.7 0L3.8 8.5a2.6 2.6 0 1 0 3.7 3.7l.8-.8"/></svg></button>
       <button type="button" data-cmd="undo" title="撤销">&#8630;</button>
       <button type="button" data-cmd="redo" title="重做">&#8631;</button>
     </div>
@@ -122,7 +118,6 @@
       <div class="status-group">
         <button id="btn-source" class="status-btn" type="button" title="源码模式 (Ctrl+/)">
           <svg viewBox="0 0 16 16"><path d="M5.5 5 2.5 8l3 3M10.5 5l3 3-3 3M9 3.8 7 12.2"/></svg>
-          <span>源码</span>
         </button>
         <button id="btn-focus" class="status-btn icon-only" type="button" title="专注模式 (F8)：仅高亮当前段落">
           <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M1.8 8c1.6-3.2 3.8-4.8 6.2-4.8s4.6 1.6 6.2 4.8c-1.6 3.2-3.8 4.8-6.2 4.8S3.4 11.2 1.8 8Z"/></svg>
@@ -185,6 +180,20 @@
             </div>
           </div>
           <div class="set-note">桌面端默认开启拼写检查，手机端默认关闭。</div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">外观</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-lab">主题</div>
+              <div class="seg" id="theme-modes">
+                <button type="button" data-theme="system" class="is-on">跟随系统</button>
+                <button type="button" data-theme="light">浅色</button>
+                <button type="button" data-theme="dark">深色</button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="set-group">

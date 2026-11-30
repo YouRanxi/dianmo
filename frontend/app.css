@@ -2493,3 +2493,25 @@ body.embed #about-shortcuts { display: none; }
   text-align: center;
 }
 .toast.is-hidden { display: none; }
+
+/* ---------- chrome polish ---------- */
+
+/* the browser focus ring reads as a stray blue box on a touch screen */
+#bar button:focus,
+#bar button:focus-visible,
+#status button:focus,
+#status button:focus-visible,
+#mobile-bar button:focus,
+#mobile-bar button:focus-visible { outline: none; box-shadow: none; }
+
+#status .zoom-val, #status .zoom-value, #status [id*='zoom'] { font-weight: 600; }
+
+/* table toolbar: one flat row of icons */
+.md-table-tools-top { gap: 10px; }
+.md-table-tools .tbtn { padding: 5px 6px; }
+.md-table-tools .tgroup { gap: 2px; padding: 0 6px; }
+.md-table-tools .tgroup + .tgroup { border-left: 1px solid var(--line); }
+.md-table-tools-left { display: none; }
+
+/* the percentage is a value, not a label: give it weight */
+#btn-zoom-reset { font-weight: 600; letter-spacing: .01em; }

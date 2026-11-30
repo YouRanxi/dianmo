@@ -746,6 +746,7 @@
     var row = lineRow(line);
     if (!row) return;
     setTimeout(refreshInlineMarkers, 0);
+    setTimeout(applyTypewriter, 0);
     var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, null);
     var remaining = Math.max(0, col);
     var target = null;
@@ -2186,8 +2187,12 @@
       var topTools = el("div", "md-table-tools md-table-tools-top");
       var topGroups = [
         [
-          { act: "col-add", text: "+ 列", title: "在右侧插入一列" },
-          { act: "col-del", text: "− 列", title: "删除当前列" }
+          { act: "col-add", title: "在右侧插入一列" },
+          { act: "col-del", title: "删除当前列" }
+        ],
+        [
+          { act: "row-add", title: "在下方插入一行" },
+          { act: "row-del", title: "删除当前行" }
         ],
         [
           { act: "merge-up", title: "向上合并单元格 (^)" },
@@ -2209,13 +2214,7 @@
       }
       shell.appendChild(topTools);
 
-      // Left rail: Row tools stacked vertically (top-to-bottom)
-      var leftTools = el("div", "md-table-tools md-table-tools-left");
-      var rowGroup = el("div", "tgroup tgroup-vertical");
-      rowGroup.appendChild(makeBtn({ act: "row-add", text: "+ 行", title: "在下方插入一行" }));
-      rowGroup.appendChild(makeBtn({ act: "row-del", text: "− 行", title: "删除当前行" }));
-      leftTools.appendChild(rowGroup);
-      shell.appendChild(leftTools);
+
     }
 
     var grid = buildGrid(model);
@@ -3421,6 +3420,19 @@
     try { localStorage.setItem("mdrs.focus", state.focus ? "1" : "0"); } catch (e) {}
   }
 
+  /// Typewriter mode used to only add bottom padding, which changed nothing
+  /// visible. It now keeps the caret's line near the vertical centre.
+  function applyTypewriter() {
+    if (!state.typewriter) return;
+    var row = write.querySelector(".md-line.is-active");
+    if (!row) return;
+    var box = scroller.getBoundingClientRect();
+    var rect = row.getBoundingClientRect();
+    var want = box.top + box.height * 0.42;
+    var delta = rect.top - want;
+    if (Math.abs(delta) > 20) scroller.scrollTop += delta;
+  }
+
   function toggleTypewriterMode() {
     state.typewriter = !state.typewriter;
     setModeClass("typewriter", state.typewriter);
@@ -3982,6 +3994,25 @@
   };
 
   if (checkUpdateBtn) checkUpdateBtn.addEventListener("click", checkUpdate);
+  syncThemeModes();
+
+  // ----- theme picker lives in settings now -----
+  var themeModes = document.getElementById("theme-modes");
+  if (themeModes) {
+    themeModes.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("button[data-theme]");
+      if (!btn) return;
+      applyThemeMode(btn.getAttribute("data-theme"));
+    });
+  }
+
+  function syncThemeModes() {
+    if (!themeModes) return;
+    var kids = themeModes.querySelectorAll("button[data-theme]");
+    for (var i = 0; i < kids.length; i++) {
+      kids[i].className = kids[i].getAttribute("data-theme") === themeMode ? "is-on" : "";
+    }
+  }
   showVersion();
 
   // ----- platform preferences: reading size, spellcheck, mobile quick bar -----
@@ -4051,12 +4082,21 @@
   }
 
   // Mobile quick bar: keep the caret where it is (preventDefault on mousedown)
+  var qbarHeading = 1;
   var mobileBar = document.getElementById("mobile-bar");
   if (mobileBar) {
     mobileBar.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
     mobileBar.addEventListener("click", function (ev) {
       var btn = ev.target.closest("button[data-cmd]");
       if (!btn) return;
+      if (btn.id === "qbar-heading") {
+        // one button walks the heading levels, so a phone needs no keyboard
+        var next = (qbarHeading % 5) + 1;
+        runCommand("h" + next);
+        qbarHeading = next === 1 && qbarHeading === 5 ? 0 : next;
+        btn.textContent = "H" + (next > 0 ? next : 1);
+        return;
+      }
       runCommand(btn.getAttribute("data-cmd"));
     });
   }
@@ -4453,6 +4493,7 @@
     var btn = document.getElementById("btn-theme");
     if (btn) btn.title = "当前外观：" + THEME_LABELS[mode] + "（点击切换 跟随系统 / 亮色 / 暗色）";
     try { localStorage.setItem("mdrs.theme", mode); } catch (e) {}
+    if (typeof syncThemeModes === "function") syncThemeModes();
     syncNativeChrome(isDark);
   }
 
