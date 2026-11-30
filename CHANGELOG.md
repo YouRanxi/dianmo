@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.4.5 — 修复点文件夹闪退
+
+- **闪退根因**：`ApiBridge.pickFolder()` 内部写的是 `pickFolder()`，而桥接类自己也有同名方法，于是解析成了**自己**——`runOnUiThread` 里再调自己，无限递归 → `StackOverflowError`。改成 `MainActivity.this.pickFolder()`
+- 手机端「文件」面板的提示去掉了 `Ctrl+P`（手机没有键盘），改为提示点上方「文件夹」
+
 ## 1.4.4 — 手机界面修正
 
 - **设置页重做**：蓝色胶囊换成下划线页签，全宽面板，标题与正文分层，触控目标 42–46px

@@ -803,8 +803,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void pickFolder() {
+            // must be qualified: the bridge has its own pickFolder(), so an
+            // unqualified call recursed into itself and blew the stack
             runOnUiThread(new Runnable() {
-                @Override public void run() { pickFolder(); }
+                @Override public void run() { MainActivity.this.pickFolder(); }
             });
         }
 

@@ -3132,7 +3132,9 @@
           filesRoot.appendChild(row);
         });
       } else {
-        filesRoot.appendChild(el("div", "files-empty", "还没有打开文件夹，可以点上方「打开文件夹」，或用 Ctrl+P 搜索"));
+        filesRoot.appendChild(el("div", "files-empty", embedMode
+          ? "还没有打开文件夹，点上方「文件夹」选一个目录"
+          : "还没有打开文件夹，可以点上方「打开文件夹」，或用 Ctrl+P 搜索"));
       }
       return;
     }
