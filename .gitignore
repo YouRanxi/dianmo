@@ -16,3 +16,6 @@ Thumbs.db
 # atomic-save backups
 *.bak
 *.tmp
+
+# adb verification screenshots
+shots/
