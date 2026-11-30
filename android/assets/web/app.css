@@ -1103,35 +1103,14 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 
 .settings-body { flex: 1; display: flex; min-height: 0; }
 
-.settings-nav {
-  width: 150px;
-  flex: 0 0 150px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 8px;
-  background: var(--bg-soft);
-  border-right: 1px solid var(--line);
-}
+.settings-body { display: flex; flex-direction: column; min-height: 0; }
 
-.snav {
-  text-align: left;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: 12.5px var(--ui);
-  padding: 7px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-}
 
-.snav:hover { background: rgba(127, 127, 127, .12); color: var(--fg); }
-.snav.is-on { background: var(--bg); color: var(--fg); font-weight: 600; }
 
-.settings-content { flex: 1; min-width: 0; overflow: auto; padding: 10px 14px 20px; }
 
-.sect { display: none; }
-.sect.is-on { display: block; }
+
+.sect { display: block; }
+
 
 .about-line { font: 12.5px/1.8 var(--ui); color: var(--muted); }
 .about-line code { font: 11.5px var(--mono); background: var(--code-bg); padding: .1em .3em; border-radius: 4px; }
@@ -1930,7 +1909,7 @@ body[data-theme="dark"] {
   .quick-card { width: 100%; max-height: 100dvh; border-radius: 0; border: 0; }
   .settings { padding: 0; align-items: stretch; }
   .settings-card { width: 100%; height: 100dvh; max-height: none; border-radius: 0; }
-  .settings-nav { width: 104px; }
+  
   .md-table-grid { font-size: 14px; }
 }
 
@@ -2138,80 +2117,171 @@ body.embed #conn {
 body.embed #conn.is-on { color: #e5484d; }
 body.embed #conn.is-on::after { content: '●'; font-size: 11px; }
 
-/* settings: a phone sheet — flat section strip, full-width panels */
+/* ---------- settings: one page of grouped cards ---------- */
 
-body.embed .settings-card {
-  width: 100%;
-  height: 100dvh;
+.settings-body { flex-direction: column; }
+
+.set-page.is-hidden,
+.set-scroll.is-hidden { display: none; }
+
+.set-back { font-size: 22px; line-height: 1; padding-bottom: 2px; }
+.set-back.is-hidden { display: none; }
+
+/* a detail page owns the whole sheet, so its list scrolls with the page.
+   The ids are needed: the card-scoped rule above is equally specific. */
+#history-list,
+#trash-list {
   max-height: none;
-  border-radius: 0;
-  border: 0;
-  background: var(--bg);
+  overflow: visible;
 }
 
-body.embed .settings-head {
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--line);
-}
-body.embed .settings-title { font-size: 15px; letter-spacing: .02em; }
-
-body.embed .settings-body { flex-direction: column; }
-
-/* section strip: underline tabs, not filled pills */
-body.embed .settings-nav {
-  flex: 0 0 auto;
-  flex-direction: row;
-  align-items: stretch;
+.set-nav {
   width: 100%;
-  height: auto;
-  min-height: 46px;
-  gap: 0;
-  padding: 0 8px;
-  overflow-x: auto;
-  background: var(--bg);
-  border-right: 0;
-  border-bottom: 1px solid var(--line);
-  scrollbar-width: none;
-}
-body.embed .settings-nav::-webkit-scrollbar { display: none; }
-
-body.embed .snav {
-  flex: 0 0 auto;
-  min-height: 46px;
-  padding: 0 13px;
   border: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
+  background: transparent;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+.set-nav + .set-nav { border-top: 1px solid var(--line); }
+.set-chev { color: var(--muted); margin-left: 6px; font-size: 15px; }
+
+.set-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 16px 40px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.set-group { margin: 18px 0 0; }
+
+.set-glabel {
+  font-size: 12px;
+  letter-spacing: .08em;
+  color: var(--muted);
+  margin: 0 6px 8px;
+  text-transform: uppercase;
+}
+
+.set-card {
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.set-row,
+.set-block {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  min-height: 54px;
+}
+.set-block { display: block; }
+
+/* long lists stay inside the card instead of pushing the page */
+.set-block .kmap-list {
+  max-height: 264px;
+  overflow-y: auto;
+  margin-top: 10px;
+  padding-right: 2px;
+}
+.set-block .kmap-row { min-height: 42px; }
+.set-block .kmap-label { line-height: 1.45; font-size: 13.5px; }
+.set-row + .set-row { border-top: 1px solid var(--line); }
+
+.set-lab { font-size: 15.5px; }
+.set-sub {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+  margin-top: 3px;
+}
+.set-val { font-size: 14px; color: var(--muted); }
+.set-link { color: var(--accent); text-decoration: none; }
+
+.set-note {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.6;
+  margin: 8px 6px 0;
+}
+
+/* iOS-style switch, built from a checkbox so the wiring stays unchanged */
+.set-sw {
+  flex: 0 0 auto;
+  width: 48px;
+  height: 29px;
+  position: relative;
+  display: inline-block;
+}
+.set-sw input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; }
+.set-sw i {
+  position: absolute;
+  inset: 0;
+  border-radius: 15px;
+  background: var(--line);
+  transition: background .16s;
+}
+.set-sw i::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+  transition: transform .16s;
+}
+.set-sw input:checked + i { background: var(--accent); }
+.set-sw input:checked + i::after { transform: translateX(19px); }
+
+.set-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 15.5px;
+  font-weight: 500;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+/* segmented control for 正文大小 */
+.set-row .seg {
+  display: flex;
+  gap: 2px;
+  background: var(--line);
+  border-radius: 9px;
+  padding: 2px;
+}
+.set-row .seg button {
+  min-width: 36px;
+  border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 13.5px;
-  white-space: nowrap;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
 }
-body.embed .snav.is-on {
-  background: transparent;
+.set-row .seg button.is-on {
+  background: var(--bg);
   color: var(--fg);
   font-weight: 600;
-  border-bottom-color: var(--accent);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .12);
 }
 
-body.embed .settings-content {
-  padding: 18px 18px calc(28px + env(safe-area-inset-bottom));
+@media (max-width: 768px) {
+  .set-scroll { padding: 4px 14px 34px; }
+  .set-row, .set-block { padding: 13px 15px; }
 }
-body.embed .about-line {
-  font-size: 14px;
-  line-height: 1.7;
-  margin: 0 0 10px;
-  color: var(--muted);
-}
-body.embed .sect .about-line:first-child { color: var(--fg); }
-body.embed .kmap-row { min-height: 46px; align-items: center; }
-body.embed .mini {
-  min-height: 42px;
-  padding: 0 18px;
-  border-radius: 10px;
-  font-size: 14px;
-}
-body.embed .seg { gap: 10px; }
 
 /* ---------- crash-recovery draft banner ---------- */
 
@@ -2315,32 +2385,14 @@ body.embed .settings-card {
 
 body.embed .settings-body { flex-direction: column; }
 
-body.embed .settings-nav {
-  flex: 0 0 auto;
-  flex-direction: row;
-  align-items: center;
-  width: 100%;
-  height: auto;
-  min-height: 54px;
-  gap: 6px;
-  padding: 8px 10px;
-  overflow-x: auto;
-  border-right: 0;
-  border-bottom: 1px solid var(--line);
-  scrollbar-width: none;
-}
-body.embed .settings-nav::-webkit-scrollbar { display: none; }
 
 
-body.embed .settings-content { padding: 14px 16px calc(20px + env(safe-area-inset-bottom)); }
+
 body.embed .about-line { font-size: 14px; line-height: 1.65; }
 body.embed .kmap-row { min-height: 44px; }
 body.embed .mini { min-height: 40px; padding: 0 14px; }
 
 /* no keyboard on a phone: the shortcut editor and its wording are hidden */
-body.embed #snav-keymap,
-body.embed #sect-keymap,
-body.embed #about-shortcuts { display: none !important; }
 
 /* the engine dot earns its place only when something is wrong */
 body.embed #conn { display: none; }
@@ -2361,3 +2413,83 @@ body.embed #bar #btn-open { display: flex; }
 
 /* the unsaved marker lives in the title on a phone */
 body.embed #dirty { display: none; }
+
+/* no keyboard on a phone: the shortcut editor has nothing to bind */
+body.embed #group-keymap { display: none; }
+
+/* no keyboard on a phone */
+body.embed #about-shortcuts { display: none; }
+
+/* ---------- modal + toast ---------- */
+
+.dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(16, 18, 22, .42);
+}
+.dialog.is-hidden { display: none; }
+
+.dialog-card {
+  width: min(360px, 100%);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 20px 18px 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .3);
+}
+
+.dialog-title { font-size: 16.5px; font-weight: 600; }
+.dialog-body { margin-top: 10px; }
+.dialog-text {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--muted);
+  white-space: pre-wrap;
+  max-height: 42vh;
+  overflow-y: auto;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.dialog-btn {
+  min-height: 40px;
+  padding: 0 18px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  color: var(--fg);
+  font-size: 14.5px;
+  cursor: pointer;
+}
+.dialog-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 500;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 70;
+  max-width: 80vw;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(28, 31, 35, .92);
+  color: #fff;
+  font-size: 13.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+.toast.is-hidden { display: none; }

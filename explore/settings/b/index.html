@@ -1,0 +1,65 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--fg:#1c1f23;--muted:#5b6472;--faint:#9aa1ab;--bg:#fff;--line:#eceef1;--accent:#2f6feb}
+*{box-sizing:border-box}html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}
+</style>
+<title>B 原生列表</title>
+<style>
+.head{padding:20px 20px 10px}
+.title{font-size:22px;font-weight:700}
+.list{padding:6px 0 24px}
+.item{display:flex;align-items:center;gap:16px;padding:16px 20px;min-height:72px}
+.item+.item{border-top:1px solid var(--line)}
+.ico{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:17px;color:#fff;flex:0 0 auto}
+.i1{background:#2f6feb}.i2{background:#7c5cff}.i3{background:#c9762b}.i4{background:#12b76a}.i5{background:#8792a2}
+.txt{flex:1;min-width:0}
+.lab{font-size:16px}
+.sub{font-size:12.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chev{color:#c3c8d0;font-size:18px}
+.divider{height:8px;background:#f4f5f7;margin:6px 0}
+
+/* 二级页：编辑 */
+.page{background:#fff;border-top:8px solid #f4f5f7}
+.phead{display:flex;align-items:center;gap:12px;padding:16px 20px 8px}
+.back{font-size:19px;color:#5b6472}
+.ptitle{font-size:20px;font-weight:700}
+.sect{margin:18px 20px}
+.sect .lab{font-size:13px;color:var(--muted);letter-spacing:.04em;margin-bottom:10px}
+.choices{display:flex;gap:8px}
+.ch{flex:1;text-align:center;padding:12px 0;border-radius:11px;background:#f4f5f7;font-size:14px;color:#5b6472}
+.ch.on{background:#e7efff;color:var(--accent);font-weight:600;box-shadow:inset 0 0 0 1.5px var(--accent)}
+.toggleRow{display:flex;justify-content:space-between;align-items:center;padding:14px 0}
+.track{width:46px;height:28px;border-radius:14px;background:#e5e7eb;position:relative}
+.track i{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.hint{font-size:12.5px;color:var(--muted);line-height:1.6;margin-top:6px}
+</style></head><body>
+<div class="head"><div class="title">设置</div></div>
+<div class="list">
+  <div class="item"><div class="ico i1">Aa</div><div class="txt"><div class="lab">编辑</div><div class="sub">正文大小 · 拼写检查</div></div><div class="chev">›</div></div>
+  <div class="item"><div class="ico i2">↺</div><div class="txt"><div class="lab">版本历史</div><div class="sub">已保存 25 个快照</div></div><div class="chev">›</div></div>
+  <div class="item"><div class="ico i3">🗑</div><div class="txt"><div class="lab">回收站</div><div class="sub">2 项，可恢复到当前文件夹</div></div><div class="chev">›</div></div>
+  <div class="item"><div class="ico i4">✦</div><div class="txt"><div class="lab">附件清理</div><div class="sub">找出没有被引用的图片</div></div><div class="chev">›</div></div>
+  <div class="divider"></div>
+  <div class="item"><div class="ico i5">i</div><div class="txt"><div class="lab">关于</div><div class="sub">版本 1.4.5 · 检查更新</div></div><div class="chev">›</div></div>
+</div>
+
+<div class="page">
+  <div class="phead"><span class="back">‹</span><span class="ptitle">编辑</span></div>
+  <div class="sect">
+    <div class="lab">正文大小</div>
+    <div class="choices"><div class="ch">小</div><div class="ch on">标准</div><div class="ch">大</div><div class="ch">特大</div></div>
+  </div>
+  <div class="sect">
+    <div class="toggleRow"><div><div class="lab" style="color:var(--fg);font-size:15px">拼写检查</div>
+      <div class="hint">中文输入法容易误报，手机端默认关闭</div></div>
+      <div class="track"><i></i></div></div>
+  </div>
+  <div class="sect">
+    <div class="toggleRow"><div><div class="lab" style="color:var(--fg);font-size:15px">导出保留原始 HTML</div>
+      <div class="hint">关闭时 &lt;div&gt;、&lt;br&gt; 会转义成可见文本</div></div>
+      <div class="track"><i></i></div></div>
+  </div>
+</div>
+</body></html>

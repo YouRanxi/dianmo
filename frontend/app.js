@@ -2571,18 +2571,69 @@
   var settingsEl = document.getElementById("settings");
   var settingsOpen = false;
 
-  function settingsSection(name) {
-    var navs = document.querySelectorAll(".snav");
-    for (var i = 0; i < navs.length; i++) {
-      navs[i].className = "snav" + (navs[i].getAttribute("data-sect") === name ? " is-on" : "");
-    }
-    var sects = document.querySelectorAll(".sect");
-    for (var j = 0; j < sects.length; j++) {
-      sects[j].className = "sect" + (sects[j].id === "sect-" + name ? " is-on" : "");
-    }
+  // Settings is a two-level sheet: the root page lists grouped rows, and rows
+  // that carry "›" open a detail page inside the same dialog.
+  var SET_PAGES = ["history", "trash", "clean", "keymap"];
+  var setPageNow = "";
+
+  function resetSetScroll(id) {
+    var node = document.getElementById(id);
+    if (node) node.scrollTop = 0;
+  }
+
+  function openSetPage(name, title) {
+    resetSetScroll("set-page-" + name);
+    var rootEl = document.getElementById("set-root");
+    if (rootEl) rootEl.classList.add("is-hidden");
+    SET_PAGES.forEach(function (p) {
+      var node = document.getElementById("set-page-" + p);
+      if (node) node.classList.toggle("is-hidden", p !== name);
+    });
+    setPageNow = name;
+    var titleEl = document.getElementById("settings-title");
+    if (titleEl) titleEl.textContent = title || "设置";
+    var back = document.getElementById("set-back");
+    if (back) back.classList.remove("is-hidden");
     if (name === "history") loadSnapshots();
     if (name === "trash") loadTrash();
   }
+
+  function closeSetPage() {
+    resetSetScroll("set-root");
+    SET_PAGES.forEach(function (p) {
+      var node = document.getElementById("set-page-" + p);
+      if (node) node.classList.add("is-hidden");
+    });
+    var rootEl = document.getElementById("set-root");
+    if (rootEl) rootEl.classList.remove("is-hidden");
+    setPageNow = "";
+    var titleEl = document.getElementById("settings-title");
+    if (titleEl) titleEl.textContent = "设置";
+    var back = document.getElementById("set-back");
+    if (back) back.classList.add("is-hidden");
+    refreshSetCounts();
+  }
+
+  function settingsSection() {
+    closeSetPage();
+  }
+
+  /// The root page shows a one-line summary next to each row.
+  function refreshSetCounts() {
+    api("/api/snapshots", {}).then(function (r) {
+      var el = document.getElementById("val-history");
+      if (!el) return;
+      var n = (r && r.snapshots ? r.snapshots.length : 0);
+      el.textContent = n ? n + " 个快照" : "还没有快照";
+    }).catch(function () {});
+    api("/api/trash", {}).then(function (r) {
+      var el = document.getElementById("val-trash");
+      if (!el) return;
+      var n = (r && r.items ? r.items.length : 0);
+      el.textContent = n ? n + " 项" : "空";
+    }).catch(function () {});
+  }
+
 
   function loadSnapshots() {
     var box = document.getElementById("history-list");
@@ -2621,7 +2672,8 @@
     settingsOpen = true;
     settingsEl.className = "settings";
     settingsEl.setAttribute("aria-hidden", "false");
-    settingsSection(state.defaultSect || "keymap");
+    closeSetPage();
+    refreshSetCounts();
     var filterEl = document.getElementById("kmap-filter");
     if (filterEl) filterEl.value = "";
     var content = settingsEl.querySelector(".settings-content");
@@ -2634,6 +2686,8 @@
 
   function closeSettings() {
     if (!settingsOpen) return;
+    // a detail page closes back to the root first
+    if (setPageNow) { closeSetPage(); return; }
     settingsOpen = false;
     if (recordingCmd) recordingCmd = null;
     settingsEl.className = "settings is-hidden";
@@ -3766,7 +3820,6 @@
   // ----- about / update -----
 
   var versionEl = document.getElementById("about-version");
-  var updateResult = document.getElementById("update-result");
   var checkUpdateBtn = document.getElementById("btn-check-update");
 
   function showVersion() {
@@ -3786,40 +3839,136 @@
     });
   }
 
+  // ----- a small modal used for the update flow -----
+
+  var dialogEl = document.getElementById("dialog");
+
+  function hideDialog() {
+    if (dialogEl) dialogEl.className = "dialog is-hidden";
+  }
+
+  window.hideDialog = hideDialog;
+
+  function showDialog(opts) {
+    if (!dialogEl) return;
+    var titleEl = document.getElementById("dialog-title");
+    var bodyEl = document.getElementById("dialog-body");
+    var actEl = document.getElementById("dialog-actions");
+    if (titleEl) titleEl.textContent = opts.title || "";
+    if (bodyEl) {
+      bodyEl.replaceChildren();
+      if (opts.body) bodyEl.appendChild(el("div", "dialog-text", opts.body));
+    }
+    if (actEl) {
+      actEl.replaceChildren();
+      (opts.actions || []).forEach(function (a) {
+        var btn = el("button", "dialog-btn" + (a.primary ? " is-primary" : ""), a.label);
+        btn.setAttribute("type", "button");
+        if (a.id) btn.id = a.id;
+        btn.addEventListener("click", function () {
+          if (!a.keepOpen) hideDialog();
+          if (a.onClick) a.onClick();
+        });
+        actEl.appendChild(btn);
+      });
+    }
+    dialogEl.className = "dialog";
+  }
+
+  var toastEl = document.getElementById("toast");
+  var toastTimer = 0;
+
+  function showToast(msg) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.className = "toast";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.className = "toast is-hidden";
+    }, 2200);
+  }
+
+  if (dialogEl) {
+    dialogEl.addEventListener("click", function (ev) {
+      if (ev.target === dialogEl) hideDialog();
+    });
+  }
+
+  function startUpdateDownload(r) {
+    var url = embedMode ? r.apk : r.exe;
+    if (!url) url = r.url || "https://github.com/YouRanxi/dianmo/releases";
+    if (embedMode && nativeBridge && nativeBridge.installUpdate) {
+      showDialog({
+        title: "正在下载 " + (r.latest || "新版本"),
+        body: "下载完成后会打开系统安装界面。",
+        actions: []
+      });
+      var name = "dianmo-" + (r.latest || "latest") + ".apk";
+      nativeBridge.installUpdate(url, name);
+      return;
+    }
+    // desktop: hand the installer to the browser
+    window.open(url, "_blank", "noreferrer");
+  }
+
   function renderUpdate(r) {
-    if (!updateResult) return;
     if (!r || r.error) {
-      updateResult.textContent = (r && r.error) || "检查失败";
+      showToast((r && r.error) || "检查失败：无法连接更新服务");
       return;
     }
     if (r.hasUpdate) {
-      updateResult.textContent = "";
-      var link = document.createElement("a");
-      link.href = r.url || "https://github.com/YouRanxi/dianmo/releases";
-      link.target = "_blank";
-      link.rel = "noreferrer";
-      link.textContent = "有新版本 " + r.latest + " →";
-      updateResult.appendChild(link);
-    } else {
-      updateResult.textContent = "已是最新（" + (r.latest || state.version) + "）";
+      showDialog({
+        title: "发现新版本 " + r.latest,
+        body: (r.notes ? r.notes + "\n\n" : "") + "当前版本 " + (r.current || state.version),
+        actions: [
+          { label: "下载并安装", primary: true, onClick: function () { startUpdateDownload(r); } },
+          { label: "稍后" }
+        ]
+      });
+      return;
     }
+    // already current: a short line is enough, no modal
+    showToast("已是最新（" + (r.latest || state.version) + "）");
   }
+
+  // called by the Android shell
+  window.__mdrsUpdateResult = function (payload) {
+    if (checkUpdateBtn) checkUpdateBtn.disabled = false;
+    renderUpdate(payload);
+  };
+  window.__mdrsUpdateProgress = function (done, total) {
+    var bodyEl = document.getElementById("dialog-body");
+    if (!bodyEl) return;
+    var text = document.querySelector("#dialog-body .dialog-text");
+    if (!text) return;
+    var pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    text.textContent = "正在下载… " + (total > 0 ? pct + "%" : done + " 字节");
+  };
+  window.__mdrsUpdateFailed = function (msg) {
+    showDialog({ title: "下载失败", body: msg || "网络不可用", actions: [{ label: "好", primary: true }] });
+  };
 
   function checkUpdate() {
     if (!checkUpdateBtn) return;
     checkUpdateBtn.disabled = true;
-    updateResult.textContent = "检查中…";
+    var label = checkUpdateBtn.textContent;
+    checkUpdateBtn.textContent = "检查中…";
+    var restore = function () {
+      checkUpdateBtn.disabled = false;
+      checkUpdateBtn.textContent = label;
+    };
     // Android has no curl: the shell does the request and calls back
     if (nativeBridge && nativeBridge.checkUpdate) {
       nativeBridge.checkUpdate();
+      setTimeout(restore, 100);
       return;
     }
     api("/api/update", {}, { timeout: 25000 }).then(function (r) {
-      checkUpdateBtn.disabled = false;
+      restore();
       renderUpdate(r);
     }).catch(function () {
-      checkUpdateBtn.disabled = false;
-      updateResult.textContent = "检查失败：无法连接更新服务（检查网络或代理）";
+      restore();
+      showToast("检查失败：无法连接更新服务（检查网络或代理）");
     });
   }
 
@@ -3828,7 +3977,7 @@
     try {
       renderUpdate(typeof json === "string" ? JSON.parse(json) : json);
     } catch (e) {
-      if (updateResult) updateResult.textContent = "检查失败";
+      showToast("检查失败：返回内容无法解析");
     }
   };
 
@@ -3917,12 +4066,17 @@
   settingsEl.addEventListener("mousedown", function (ev) {
     if (ev.target === settingsEl) closeSettings();      // click on the backdrop
   });
-  var navButtons = document.querySelectorAll(".snav");
-  for (var ni = 0; ni < navButtons.length; ni++) {
-    navButtons[ni].addEventListener("click", function (ev) {
-      settingsSection(ev.currentTarget.getAttribute("data-sect"));
+
+  // rows with › push a detail page; the back arrow pops it
+  var setNavs = document.querySelectorAll(".set-nav[data-page]");
+  for (var sn = 0; sn < setNavs.length; sn++) {
+    setNavs[sn].addEventListener("click", function (ev) {
+      var btn = ev.currentTarget;
+      openSetPage(btn.getAttribute("data-page"), btn.getAttribute("data-title"));
     });
   }
+  var setBackEl = document.getElementById("set-back");
+  if (setBackEl) setBackEl.addEventListener("click", closeSetPage);
 
   // Esc closes the dialog; the recording handler above consumes it while recording.
   document.addEventListener("keydown", function (ev) {

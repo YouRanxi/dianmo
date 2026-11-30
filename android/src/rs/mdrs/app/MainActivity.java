@@ -790,6 +790,13 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void installUpdate(final String url, final String name) {
+            new Thread(new Runnable() {
+                @Override public void run() { downloadUpdate(url, name); }
+            }).start();
+        }
+
+        @JavascriptInterface
         public void checkUpdate() {
             checkUpdateInBackground(true);
         }
@@ -2103,4 +2110,98 @@ public class MainActivity extends Activity {
         }
         super.onBackPressed();
     }
+    /// Downloads the release APK into the cache and hands it to the installer.
+    private void downloadUpdate(String url, String name) {
+        FileOutputStream fos = null;
+        java.io.InputStream in = null;
+        try {
+            File dir = new File(getCacheDir(), "updates");
+            if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("缓存目录不可用");
+            String safe = (name == null || name.isEmpty())
+                    ? "update.apk"
+                    : name.replaceAll("[^A-Za-z0-9._-]", "_");
+            if (!safe.endsWith(".apk")) safe = safe + ".apk";
+            File out = new File(dir, safe);
+
+            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(40000);
+            conn.setRequestProperty("User-Agent", "dianmo-updater");
+            int code = conn.getResponseCode();
+            if (code != 200) throw new java.io.IOException("HTTP " + code);
+            long total = conn.getContentLength();
+
+            in = conn.getInputStream();
+            fos = new FileOutputStream(out);
+            byte[] buf = new byte[64 * 1024];
+            long done = 0;
+            long reported = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+                done += n;
+                if (done - reported > 256 * 1024) {
+                    reported = done;
+                    updateProgress(done, total);
+                }
+            }
+            fos.close();
+            fos = null;
+            in.close();
+            in = null;
+            updateProgress(done, total);
+            openInstaller(out);
+        } catch (final Throwable t) {
+            updateFailed(t.getMessage() == null ? "下载失败" : t.getMessage());
+        } finally {
+            try { if (fos != null) fos.close(); } catch (Throwable ignored) {}
+            try { if (in != null) in.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void updateProgress(final long done, final long total) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__mdrsUpdateProgress && window.__mdrsUpdateProgress(" + done + "," + total + ")",
+                            null);
+                }
+            }
+        });
+    }
+
+    private void updateFailed(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (webView != null) {
+                    String safe = msg.replace("\\", "\\\\").replace("\"", "\\\"");
+                    webView.evaluateJavascript(
+                            "window.__mdrsUpdateFailed && window.__mdrsUpdateFailed(\"" + safe + "\")",
+                            null);
+                }
+            }
+        });
+    }
+
+    private void openInstaller(final File apk) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    Uri uri = Uri.parse("content://" + UpdateProvider.AUTHORITY + "/" + apk.getName());
+                    Intent install = new Intent(Intent.ACTION_VIEW);
+                    install.setDataAndType(uri, "application/vnd.android.package-archive");
+                    install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(install);
+                    if (webView != null) {
+                        webView.evaluateJavascript("window.hideDialog && window.hideDialog()", null);
+                    }
+                } catch (Throwable t) {
+                    updateFailed("无法打开安装界面：" + t.getMessage());
+                }
+            }
+        });
+    }
+
 }

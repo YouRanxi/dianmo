@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "project": "点墨 · 手机设置页",
+  "brief": "手机端设置页有三个方向：分组卡片、原生列表二级页、极简排版。选一个我再落地到应用里。",
+  "round": "方案对比",
+  "lang": "zh",
+  "nativeViewport": {
+    "width": 390,
+    "height": 844
+  },
+  "candidates": [
+    {
+      "id": "a",
+      "name": "A · 分组卡片",
+      "concept": "所有设置在一页，按用途分成圆角卡片，iOS 设置观感",
+      "typography": "系统无衬线 · 26px 标题",
+      "traits": [
+        "零跳转",
+        "一屏可扫",
+        "卡片分组",
+        "拨杆开关"
+      ],
+      "palette": [
+        "#f5f6f8",
+        "#ffffff",
+        "#1c1f23",
+        "#2f6feb"
+      ],
+      "kind": "html",
+      "source": "a/index.html"
+    },
+    {
+      "id": "b",
+      "name": "B · 原生列表",
+      "concept": "首页是带图标的条目列表，点进去是二级页；最贴合 Android 习惯",
+      "typography": "系统无衬线 · 22px 标题",
+      "traits": [
+        "图标+副标题",
+        "二级页",
+        "触控目标大",
+        "信息密度低"
+      ],
+      "palette": [
+        "#ffffff",
+        "#2f6feb",
+        "#7c5cff",
+        "#f4f5f7"
+      ],
+      "kind": "html",
+      "source": "b/index.html"
+    },
+    {
+      "id": "c",
+      "name": "C · 极简排版",
+      "concept": "没有卡片和边框，只有小标题与细线；开关用文字而非拨杆，最安静",
+      "typography": "衬线感标题 · 24px · 大字距小标题",
+      "traits": [
+        "单页",
+        "弱控件",
+        "大量留白",
+        "文字开关"
+      ],
+      "palette": [
+        "#fbfaf8",
+        "#15181c",
+        "#b4472a",
+        "#e7e4df"
+      ],
+      "kind": "html",
+      "source": "c/index.html"
+    }
+  ]
+}

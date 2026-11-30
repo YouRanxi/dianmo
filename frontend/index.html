@@ -156,72 +156,146 @@
 <div id="settings" class="settings is-hidden" aria-hidden="true">
   <div class="settings-card" role="dialog" aria-modal="true" aria-label="设置">
     <div class="settings-head">
-      <span class="settings-title">设置</span>
+      <button id="set-back" class="icon set-back is-hidden" type="button" title="返回">‹</button>
+      <span class="settings-title" id="settings-title">设置</span>
       <button id="settings-close" class="icon" type="button" title="关闭 (Esc)">✕</button>
     </div>
     <div class="settings-body">
-      <nav class="settings-nav">
-        <button id="snav-keymap" class="snav is-on" data-sect="keymap" type="button">快捷键</button>
-        <button class="snav" data-sect="editor" type="button">编辑</button>
-        <button class="snav" data-sect="history" type="button">版本历史</button>
-        <button class="snav" data-sect="clean" type="button">附件清理</button>
-        <button class="snav" data-sect="trash" type="button">回收站</button>
-        <button class="snav" data-sect="about" type="button">关于</button>
-      </nav>
-      <section class="settings-content">
-        <div id="sect-keymap" class="sect is-on">
+
+      <!-- 根页：分组卡片，带 › 的行走二级页 -->
+      <div id="set-root" class="set-scroll">
+        <div class="set-group">
+          <div class="set-glabel">阅读</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-lab">正文大小</div>
+              <div class="seg" id="font-scale">
+                <button type="button" data-scale="0.9">小</button>
+                <button type="button" data-scale="1" class="is-on">标准</button>
+                <button type="button" data-scale="1.1">大</button>
+                <button type="button" data-scale="1.2">特大</button>
+              </div>
+            </div>
+            <div class="set-row">
+              <div>
+                <div class="set-lab">拼写检查</div>
+                <div class="set-sub">中文输入法容易误报，手机端默认关闭</div>
+              </div>
+              <label class="set-sw"><input type="checkbox" id="opt-spell"><i></i></label>
+            </div>
+          </div>
+          <div class="set-note">桌面端默认开启拼写检查，手机端默认关闭。</div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">数据</div>
+          <div class="set-card">
+            <button class="set-row set-nav" type="button" data-page="history" data-title="版本历史">
+              <div class="set-lab">版本历史</div>
+              <div class="set-val"><span id="val-history">—</span><span class="set-chev">›</span></div>
+            </button>
+            <button class="set-row set-nav" type="button" data-page="trash" data-title="回收站">
+              <div class="set-lab">回收站</div>
+              <div class="set-val"><span id="val-trash">—</span><span class="set-chev">›</span></div>
+            </button>
+            <button class="set-row set-nav" type="button" data-page="clean" data-title="附件清理">
+              <div class="set-lab">附件清理</div>
+              <div class="set-val"><span class="set-chev">›</span></div>
+            </button>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">导出</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div>
+                <div class="set-lab">保留原始 HTML</div>
+                <div class="set-sub">关闭时 &lt;div&gt;、&lt;br&gt; 会转义成可见文本</div>
+              </div>
+              <label class="set-sw"><input type="checkbox" id="opt-raw-html"><i></i></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-group" id="group-keymap">
+          <div class="set-glabel">快捷键</div>
+          <div class="set-card">
+            <button class="set-row set-nav" type="button" data-page="keymap" data-title="快捷键">
+              <div class="set-lab">编辑快捷键</div>
+              <div class="set-val"><span class="set-chev">›</span></div>
+            </button>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">关于</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-lab">版本</div>
+              <div class="set-val" id="about-version">—</div>
+            </div>
+            <a class="set-row set-nav" href="https://github.com/YouRanxi/dianmo" target="_blank" rel="noreferrer">
+              <div class="set-lab">源代码</div>
+              <div class="set-val">YouRanxi/dianmo<span class="set-chev">›</span></div>
+            </a>
+          </div>
+          <div style="height:10px"></div>
+          <div class="set-card">
+            <div class="set-block">
+              <button id="btn-check-update" class="set-btn" type="button">检查更新</button>
+            </div>
+          </div>
+          <p id="about-shortcuts" class="set-note">快捷键配置保存在 <code>%APPDATA%\mdrs\keymap.json</code>；桌面端用 Ctrl+B / I / U 之类组合键排版。</p>
+        </div>
+      </div>
+
+      <!-- 二级页 -->
+      <div id="set-page-history" class="set-scroll set-page is-hidden">
+        <div class="set-card"><div class="set-block">
+          <div class="set-sub">每次保存自动记录，最多保留 25 个版本；存在 <code>%APPDATA%\dianmo\history\</code></div>
+          <div id="history-list" class="kmap-list"></div>
+        </div></div>
+      </div>
+
+      <div id="set-page-trash" class="set-scroll set-page is-hidden">
+        <div class="set-card"><div class="set-block">
+          <div class="set-sub">删除的笔记进到这里，可以恢复到当前打开的文件夹</div>
+          <div id="trash-list" class="kmap-list"></div>
+          <button id="btn-empty-trash" class="mini" type="button">清空回收站</button>
+        </div></div>
+      </div>
+
+      <div id="set-page-clean" class="set-scroll set-page is-hidden">
+        <div class="set-card"><div class="set-block">
+          <div class="set-sub">扫描当前笔记同级 <code>assets/</code> 目录，清理没有被任何笔记引用的图片</div>
+          <button id="btn-clean-assets" class="mini" type="button">扫描并清理无用图片</button>
+          <div id="clean-result" class="kmap-hint" style="margin-top:8px"></div>
+        </div></div>
+      </div>
+
+      <div id="set-page-keymap" class="set-scroll set-page is-hidden">
+        <div class="set-card"><div class="set-block">
           <div class="kmap-tools">
             <input id="kmap-filter" type="text" placeholder="过滤命令" autocomplete="off" spellcheck="false">
             <button id="kmap-reset" class="mini" type="button">恢复默认</button>
           </div>
           <div id="kmap-hint" class="kmap-hint"></div>
           <div id="kmap-list" class="kmap-list"></div>
-        </div>
-        <div id="sect-editor" class="sect">
-          <p class="about-line">正文大小</p>
-          <div class="seg" id="font-scale">
-            <button class="mini" type="button" data-scale="0.9">小</button>
-            <button class="mini is-on" type="button" data-scale="1">标准</button>
-            <button class="mini" type="button" data-scale="1.1">大</button>
-            <button class="mini" type="button" data-scale="1.2">特大</button>
-          </div>
-          <p class="about-line" style="margin-top:18px">
-            <label class="row-check"><input type="checkbox" id="opt-spell"> 拼写检查</label>
-          </p>
-          <p class="about-line">桌面端默认开启（浏览器内置词典）；手机端默认关闭，避免中文输入法误触发。</p>
-          <p class="about-line" style="margin-top:18px">
-            <label class="row-check"><input type="checkbox" id="opt-raw-html"> 导出 HTML 时保留原始 HTML</label>
-          </p>
-          <p class="about-line">关闭时 &lt;div&gt;、&lt;br&gt; 这类标签会转义成文本（更安全）；需要嵌入自定义 HTML 时打开。</p>
-        </div>
-        <div id="sect-history" class="sect">
-          <p class="about-line">每次保存时自动记录快照（最多保留最近 25 个版本），点击即可一键回滚。</p>
-          <p class="about-line">快照写在 <code>%APPDATA%\dianmo\history\</code>（每个文档一个目录），重启后仍在。</p>
-          <div id="history-list" class="kmap-list"></div>
-        </div>
-        <div id="sect-clean" class="sect">
-          <p class="about-line">扫描当前笔记同级 <code>assets/</code> 目录，清理未被任何笔记引用的孤儿截图与图片：</p>
-          <button id="btn-clean-assets" class="mini" type="button">扫描并清理无用图片</button>
-          <div id="clean-result" class="kmap-hint" style="margin-top:8px;"></div>
-        </div>
-        <div id="sect-trash" class="sect">
-          <p class="about-line">删除的笔记进到这里，可以恢复到当前打开的文件夹。</p>
-          <div class="kmap-tools">
-            <button id="btn-empty-trash" class="mini" type="button">清空回收站</button>
-          </div>
-          <div id="trash-list" class="kmap-list"></div>
-        </div>
-        <div id="sect-about" class="sect">
-          <p class="about-line">点墨 — 文档引擎用 Rust 写的 Markdown 编辑器。</p>
-          <p class="about-line">版本 <span id="about-version">—</span> · <a href="https://github.com/YouRanxi/dianmo" target="_blank" rel="noreferrer">GitHub</a></p>
-          <p class="about-line">
-            <button id="btn-check-update" class="mini" type="button">检查更新</button>
-            <span id="update-result" class="kmap-hint"></span>
-          </p>
-          <p id="about-shortcuts" class="about-line">快捷键配置保存在 <code>%APPDATA%\mdrs\keymap.json</code>；桌面端用 Ctrl+B / I / U 之类组合键排版。</p>
-        </div>
-      </section>
+        </div></div>
+      </div>
+
     </div>
+  </div>
+</div>
+
+<div id="toast" class="toast is-hidden"></div>
+
+<div id="dialog" class="dialog is-hidden" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
+  <div class="dialog-card">
+    <div id="dialog-title" class="dialog-title"></div>
+    <div id="dialog-body" class="dialog-body"></div>
+    <div id="dialog-actions" class="dialog-actions"></div>
   </div>
 </div>
 <div id="ctx-menu" class="ctx-menu is-hidden" aria-hidden="true"></div>

@@ -1,0 +1,76 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{--fg:#1c1f23;--muted:#5b6472;--faint:#687080;--bg:#f5f6f8;--card:#fff;--line:#e6e8ec;--accent:#2f6feb;--track:#e5e7eb}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+</style>
+<title>A 分组卡片</title>
+<style>
+body{padding:0 0 40px}
+.head{padding:22px 20px 14px;display:flex;align-items:center;justify-content:space-between}
+.title{font-size:26px;font-weight:700;letter-spacing:.01em}
+.close{width:36px;height:36px;border-radius:50%;background:#e9ebef;border:0;font-size:17px;color:#5b6472;display:grid;place-items:center}
+.group{margin:0 16px 22px}
+.glabel{font-size:12.5px;color:var(--faint);letter-spacing:.06em;margin:0 6px 8px;text-transform:uppercase}
+.box{background:var(--card);border-radius:14px;overflow:hidden;box-shadow:0 1px 2px rgba(16,24,40,.05)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 16px;min-height:54px}
+.row+.row{border-top:1px solid var(--line)}
+.lab{font-size:15.5px}
+.sub{font-size:12.5px;color:var(--muted);margin-top:3px}
+.seg{display:flex;background:#eef0f3;border-radius:9px;padding:2px}
+.seg span{min-width:38px;text-align:center;font-size:13px;padding:6px 8px;border-radius:7px;color:var(--muted)}
+.seg .on{background:#fff;color:var(--fg);font-weight:600;box-shadow:0 1px 2px rgba(16,24,40,.12)}
+.sw{width:48px;height:29px;border-radius:15px;background:var(--track);position:relative;transition:.15s}
+.sw i{position:absolute;top:3px;left:3px;width:23px;height:23px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.sw.on{background:var(--accent)}.sw.on i{left:22px}
+.val{font-size:14px;color:var(--faint)}
+.chev{color:#c3c8d0;font-size:16px}
+.note{font-size:12.5px;color:var(--muted);line-height:1.55;padding:0 6px;margin-top:8px}
+.btn{width:100%;border:0;background:var(--card);border-radius:14px;padding:15px;font-size:15.5px;color:var(--accent);font-weight:500;box-shadow:0 1px 2px rgba(16,24,40,.05)}
+.btn.danger{color:#d92d20}
+</style></head><body>
+<div class="head"><div class="title">设置</div><button class="close">✕</button></div>
+
+<div class="group">
+  <div class="glabel">阅读</div>
+  <div class="box">
+    <div class="row"><div class="lab">正文大小</div>
+      <div class="seg"><span>小</span><span class="on">标准</span><span>大</span><span>特大</span></div>
+    </div>
+    <div class="row"><div><div class="lab">拼写检查</div><div class="sub">中文输入法容易误报，默认关闭</div></div>
+      <div class="sw"><i></i></div>
+    </div>
+  </div>
+  <div class="note">桌面端默认开启拼写检查，手机端默认关闭。</div>
+</div>
+
+<div class="group">
+  <div class="glabel">数据</div>
+  <div class="box">
+    <div class="row"><div class="lab">版本历史</div><div class="val">25 个快照 <span class="chev">›</span></div></div>
+    <div class="row"><div class="lab">回收站</div><div class="val">2 项 <span class="chev">›</span></div></div>
+    <div class="row"><div class="lab">附件清理</div><div class="val"><span class="chev">›</span></div></div>
+  </div>
+</div>
+
+<div class="group">
+  <div class="glabel">导出</div>
+  <div class="box">
+    <div class="row"><div><div class="lab">保留原始 HTML</div><div class="sub">关闭时 &lt;div&gt; 会转义成文本</div></div>
+      <div class="sw"><i></i></div>
+    </div>
+  </div>
+</div>
+
+<div class="group">
+  <div class="glabel">关于</div>
+  <div class="box">
+    <div class="row"><div class="lab">版本</div><div class="val">1.4.5</div></div>
+    <div class="row"><div class="lab">GitHub</div><div class="val">YouRanxi/dianmo <span class="chev">›</span></div></div>
+  </div>
+  <div style="height:10px"></div>
+  <button class="btn">检查更新</button>
+</div>
+</body></html>
