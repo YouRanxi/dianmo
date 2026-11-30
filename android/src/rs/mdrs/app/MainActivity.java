@@ -347,8 +347,10 @@ public class MainActivity extends Activity {
     }
 
     private static boolean isNewer(String a, String b) {
-        String[] x = a.split("[.-+]");
-        String[] y = b.split("[.-+]");
+        // "[.-+]" is an invalid range in Java (. is 0x2E, + is 0x2B); keep the
+        // dash last so it is a literal, and split on all three separators
+        String[] x = a.split("[.+-]");
+        String[] y = b.split("[.+-]");
         int n = Math.max(x.length, y.length);
         for (int i = 0; i < n; i++) {
             int xi = 0, yi = 0;
@@ -722,6 +724,9 @@ public class MainActivity extends Activity {
                     if (currentDocUri != null && reply.optJSONObject("state") != null) {
                         reply.getJSONObject("state").put("path", currentDocUri.toString());
                     }
+                    // the version the user sees must be the installed APK, not
+                    // whatever the bundled native library was compiled with
+                    reply.put("version", appVersion());
                     return reply.toString();
                 }
                 if ("/api/save".equals(path)) {

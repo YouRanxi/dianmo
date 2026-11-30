@@ -97,6 +97,11 @@
   var embedMode = /[?&]embed=1/.test(location.search) || !!nativeBridge;
   if (embedMode) {
     document.body.classList.add("embed");
+    // A phone has no keyboard: the shortcut section, its nav entry and the
+    // shortcut wording in About are hidden by app.css. They are hidden rather
+    // than removed because the keymap wiring below binds inside that section —
+    // removing it left a null addEventListener and broke the whole boot.
+    state.defaultSect = "editor";
     // The files tab stays: on Android it browses the SAF folder tree.
     ["btn-export", "btn-pdf"].forEach(function (id) {
       var node = document.getElementById(id);
@@ -2609,7 +2614,7 @@
     settingsOpen = true;
     settingsEl.className = "settings";
     settingsEl.setAttribute("aria-hidden", "false");
-    settingsSection("keymap");
+    settingsSection(state.defaultSect || "keymap");
     var filterEl = document.getElementById("kmap-filter");
     if (filterEl) filterEl.value = "";
     var content = settingsEl.querySelector(".settings-content");
@@ -3753,7 +3758,20 @@
   var checkUpdateBtn = document.getElementById("btn-check-update");
 
   function showVersion() {
-    if (versionEl) versionEl.textContent = state.version || "开发版";
+    if (!versionEl) return;
+    if (state.version) {
+      versionEl.textContent = state.version;
+      return;
+    }
+    // the boot payload carries it; if that has not landed yet, ask again rather
+    // than showing a placeholder that never updates
+    versionEl.textContent = "…";
+    fetch("/api/boot").then(function (r) { return r.json(); }).then(function (b) {
+      if (b && b.version) state.version = b.version;
+      versionEl.textContent = state.version || "未知";
+    }).catch(function () {
+      versionEl.textContent = "未知";
+    });
   }
 
   function renderUpdate(r) {

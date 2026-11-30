@@ -161,7 +161,7 @@
     </div>
     <div class="settings-body">
       <nav class="settings-nav">
-        <button class="snav is-on" data-sect="keymap" type="button">快捷键</button>
+        <button id="snav-keymap" class="snav is-on" data-sect="keymap" type="button">快捷键</button>
         <button class="snav" data-sect="editor" type="button">编辑</button>
         <button class="snav" data-sect="history" type="button">版本历史</button>
         <button class="snav" data-sect="clean" type="button">附件清理</button>
@@ -218,9 +218,7 @@
             <button id="btn-check-update" class="mini" type="button">检查更新</button>
             <span id="update-result" class="kmap-hint"></span>
           </p>
-          <p class="about-line">快捷键配置保存在服务端：
-            <code>%APPDATA%\mdrs\keymap.json</code>（macOS / Linux 见 README）。</p>
-          <p class="about-line">格式化类组合键（Ctrl+B / I / U）不会交给浏览器执行，避免插入会在重绘时丢失的 <code>&lt;b&gt;</code>。</p>
+          <p id="about-shortcuts" class="about-line">快捷键配置保存在 <code>%APPDATA%\mdrs\keymap.json</code>；桌面端用 Ctrl+B / I / U 之类组合键排版。</p>
         </div>
       </section>
     </div>

@@ -8,7 +8,9 @@
 # the NDK plus the aarch64-linux-android rust target.
 
 param(
-    [switch]$Rust,
+    # The bundled libmdrs.so carries the version string; skipping a rebuild left
+    # the About panel showing an old version. Rebuild unless told otherwise.
+    [switch]$NoRust,
     [switch]$AllAbis,
     [string]$VersionName = "0.3.0-mobile",
     [int]$VersionCode = 3
@@ -39,7 +41,7 @@ $dexOut = Join-Path $build "dex"
 Remove-Item -Recurse -Force $classes, $dexOut, (Join-Path $build "res.zip"), (Join-Path $build "unsigned.apk"), (Join-Path $build "aligned.apk") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $classes, $dexOut | Out-Null
 
-if ($Rust) {
+if (-not $NoRust) {
     $ndk = Get-ChildItem "$sdk\ndk" -Directory | Sort-Object Name -Descending | Select-Object -First 1
     if (-not $ndk) { throw "no NDK under $sdk" }
     $bin = Join-Path $ndk.FullName "toolchains\llvm\prebuilt\windows-x86_64\bin"
