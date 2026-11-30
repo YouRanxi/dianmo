@@ -107,6 +107,7 @@ impl Session {
             snapshots: Vec::new(),
             next_snap_id: 1,
         };
+        s.hydrate_history();
         s.record_snapshot();
         s
     }
@@ -120,18 +121,52 @@ impl Session {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        // The id is derived from the timestamp so the same entry keeps its id
+        // across restarts; a same-second collision bumps by one.
+        let mut id = now.max(1);
+        while self.snapshots.iter().any(|s| s.id == id) {
+            id += 1;
+        }
         let entry = SnapshotEntry {
-            id: self.next_snap_id,
+            id,
             time: now,
             lines: self.engine.doc().line_count(),
             chars: self.engine.doc().char_len(),
             text,
         };
-        self.next_snap_id += 1;
         self.snapshots.push(entry);
         if self.snapshots.len() > 25 {
             self.snapshots.remove(0);
         }
+        if let Some(path) = self.engine.path() {
+            let path = path.display().to_string();
+            let text = self.engine.text().to_string();
+            let _ = crate::history::save(&path, id, now, &text);
+            crate::history::prune(&path, 25);
+        }
+    }
+
+    /// Load the persisted history for the currently open document.
+    fn hydrate_history(&mut self) {
+        let path = match self.engine.path() {
+            Some(p) => p.display().to_string(),
+            None => return,
+        };
+        let disk = crate::history::load(&path);
+        if disk.is_empty() {
+            return;
+        }
+        self.snapshots = disk
+            .into_iter()
+            .map(|(time, id, text)| SnapshotEntry {
+                id,
+                time,
+                lines: text.lines().count(),
+                chars: text.chars().count(),
+                text,
+            })
+            .collect();
+        self.next_snap_id = self.snapshots.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     }
 
     pub fn view_json(&self, active: Option<usize>) -> Value {
@@ -625,6 +660,7 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 Ok(e) => {
                     s.engine = e;
                     s.snapshots.clear();
+                    s.hydrate_history();
                     s.record_snapshot();
                     (200, "application/json", s.snapshot(Some(0)).to_string())
                 }

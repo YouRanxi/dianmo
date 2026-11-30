@@ -1,4 +1,5 @@
 pub mod files;
+pub mod history;
 pub mod update;
 pub mod version;
 pub mod keymap;

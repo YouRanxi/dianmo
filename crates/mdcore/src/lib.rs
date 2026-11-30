@@ -137,7 +137,23 @@ impl Engine {
                 std::fs::create_dir_all(dir)?;
             }
         }
-        std::fs::write(&target, self.doc.to_disk_string())?;
+        // Atomic-ish save: write a sibling temp file, flush it, keep the previous
+        // version as .bak, then rename over the target. A crash mid-write leaves
+        // the original document intact instead of a truncated file.
+        let text = self.doc.to_disk_string();
+        let mut tmp_os = target.clone().into_os_string();
+        tmp_os.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp_os);
+        std::fs::write(&tmp, &text)?;
+        if let Ok(f) = std::fs::File::open(&tmp) {
+            let _ = f.sync_all();
+        }
+        if target.exists() {
+            let mut bak_os = target.clone().into_os_string();
+            bak_os.push(".bak");
+            let _ = std::fs::copy(&target, std::path::PathBuf::from(bak_os));
+        }
+        std::fs::rename(&tmp, &target)?;
         self.saved_hash = digest(self.doc.text());
         self.path = Some(target.clone());
         Ok(target)
@@ -353,6 +369,26 @@ tail
             .join("\n");
         assert_eq!(rebuilt, doc.text());
         assert_eq!(view.outline.len(), 1);
+    }
+
+    #[test]
+    fn save_keeps_a_backup_and_replaces_atomically() {
+        let dir = std::env::temp_dir().join(format!("mdcore-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("note.md");
+
+        let mut e = Engine::new("# 第一版\n");
+        e.save(Some(&file)).unwrap();
+        e.apply("# 第二版\n");
+        e.save(Some(&file)).unwrap();
+
+        let current = std::fs::read_to_string(&file).unwrap();
+        assert!(current.contains("第二版"), "{}", current);
+        let bak = std::fs::read_to_string(dir.join("note.md.bak")).unwrap();
+        assert!(bak.contains("第一版"), "{}", bak);
+        assert!(!dir.join("note.md.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
