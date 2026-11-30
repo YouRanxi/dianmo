@@ -1623,6 +1623,34 @@
     }
   });
 
+  /// A render block (hr, table, code card) can cover the blank line after it,
+  /// so a click there lands in the block and the caret jumps away. Find the row
+  /// the pointer is actually over and keep the caret inside it.
+  function lineRowAtPoint(y) {
+    var rows = write.children;
+    for (var i = 0; i < rows.length; i++) {
+      var node = rows[i];
+      if (!node.getBoundingClientRect) continue;
+      if (node.getAttribute && node.getAttribute("data-spacer")) continue;
+      var r = node.getBoundingClientRect();
+      if (y >= r.top && y <= r.bottom) return node;
+    }
+    return null;
+  }
+
+  document.addEventListener("mouseup", function (ev) {
+    if (!write.contains(ev.target)) return;
+    if (state.table) return;
+    var row = lineRowAtPoint(ev.clientY);
+    if (!row || (row.textContent || "").trim() !== "") return;
+    var sel = getSelection();
+    var node = sel.anchorNode;
+    var holder = node && node.nodeType === 3 ? node.parentElement : node;
+    if (holder && holder.closest && holder.closest(".md-line") === row) return;
+    var idx = Array.prototype.indexOf.call(write.children, row);
+    setCaret(idx, 0);
+  }, true);
+
   var pendingJump = null;
 
   write.addEventListener("mousedown", function (ev) {
@@ -4531,10 +4559,14 @@
     });
   }
 
-  document.getElementById("btn-theme").addEventListener("click", function () {
-    var next = themeMode === "system" ? "light" : themeMode === "light" ? "dark" : "system";
-    applyThemeMode(next);
-  });
+  // the bar button is gone on phones (theme lives in settings) — keep it optional
+  var themeBtnEl = document.getElementById("btn-theme");
+  if (themeBtnEl) {
+    themeBtnEl.addEventListener("click", function () {
+      var next = themeMode === "system" ? "light" : themeMode === "light" ? "dark" : "system";
+      applyThemeMode(next);
+    });
+  }
 
   document.addEventListener("keydown", function (ev) {
     if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === "l") {
