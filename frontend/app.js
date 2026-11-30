@@ -380,6 +380,8 @@
       pathEl.lastChild.textContent = pText;
       pathEl.title = pText;
       scheduleAutoSave();
+      var name = meta.path ? meta.path.split(/[\\/]/).pop() : "未命名";
+      document.title = (meta.dirty ? "• " : "") + name + " — 点墨";
     }
     renderOutline(view);
   }
@@ -2421,6 +2423,7 @@
     var content = settingsEl.querySelector(".settings-content");
     if (content) content.scrollTop = 0;
     showVersion();
+    applyReadScale(readScale);
     if (!state.keymapDefaults) loadKeymapDefaults();
     else renderKeymap();
   }
@@ -3236,6 +3239,75 @@
 
   if (checkUpdateBtn) checkUpdateBtn.addEventListener("click", checkUpdate);
   showVersion();
+
+  // ----- platform preferences: reading size, spellcheck, mobile quick bar -----
+
+  var readScale = 1;
+
+  function applyReadScale(v) {
+    readScale = v;
+    document.documentElement.style.setProperty("--read-scale", String(v));
+    var btns = document.querySelectorAll("#font-scale [data-scale]");
+    for (var i = 0; i < btns.length; i++) {
+      var on = Number(btns[i].getAttribute("data-scale")) === v;
+      btns[i].className = "mini" + (on ? " is-on" : "");
+    }
+    try { localStorage.setItem("mdrs.readScale", String(v)); } catch (e) {}
+  }
+
+  function applySpellcheck(on) {
+    write.setAttribute("spellcheck", on ? "true" : "false");
+    write.spellcheck = !!on;
+    var cb = document.getElementById("opt-spell");
+    if (cb) cb.checked = !!on;
+    try { localStorage.setItem("mdrs.spellcheck", on ? "1" : "0"); } catch (e) {}
+  }
+
+  (function initPrefs() {
+    var savedScale = 1;
+    var savedSpell = null;
+    try {
+      savedScale = Number(localStorage.getItem("mdrs.readScale")) || 1;
+      savedSpell = localStorage.getItem("mdrs.spellcheck");
+    } catch (e) {}
+    applyReadScale(savedScale);
+    if (savedSpell === null) applySpellcheck(!embedMode);   // desktop: on, phone: off
+    else applySpellcheck(savedSpell === "1");
+  })();
+
+  var fontScaleBox = document.getElementById("font-scale");
+  if (fontScaleBox) {
+    fontScaleBox.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("button[data-scale]");
+      if (!btn) return;
+      applyReadScale(Number(btn.getAttribute("data-scale")) || 1);
+    });
+  }
+  var spellBox = document.getElementById("opt-spell");
+  if (spellBox) {
+    spellBox.addEventListener("change", function () { applySpellcheck(spellBox.checked); });
+  }
+
+  if (!embedMode) {
+    window.addEventListener("wheel", function (ev) {
+      if (!ev.ctrlKey && !ev.metaKey) return;
+      ev.preventDefault();
+      var step = ev.deltaY < 0 ? 0.05 : -0.05;
+      var next = Math.round((readScale + step) * 100) / 100;
+      applyReadScale(Math.max(0.8, Math.min(1.6, next)));
+    }, { passive: false });
+  }
+
+  // Mobile quick bar: keep the caret where it is (preventDefault on mousedown)
+  var mobileBar = document.getElementById("mobile-bar");
+  if (mobileBar) {
+    mobileBar.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
+    mobileBar.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("button[data-cmd]");
+      if (!btn) return;
+      runCommand(btn.getAttribute("data-cmd"));
+    });
+  }
 
   document.getElementById("btn-settings").addEventListener("click", toggleSettings);
   document.getElementById("settings-close").addEventListener("click", closeSettings);

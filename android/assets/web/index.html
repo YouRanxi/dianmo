@@ -101,6 +101,17 @@
     <div id="scroller">
       <div id="write" contenteditable="true" spellcheck="false" autocapitalize="off" autocomplete="off"></div>
     </div>
+    <div id="mobile-bar" class="mobile-bar" aria-hidden="true">
+      <button type="button" data-cmd="h1" title="一级标题">H1</button>
+      <button type="button" data-cmd="bold" title="粗体">B</button>
+      <button type="button" data-cmd="italic" title="斜体">I</button>
+      <button type="button" data-cmd="inlineCode" title="行内代码">&#96;</button>
+      <button type="button" data-cmd="quote" title="引用">&#8250;</button>
+      <button type="button" data-cmd="bullet" title="无序列表">&#8226;</button>
+      <button type="button" data-cmd="link" title="链接">&#128279;</button>
+      <button type="button" data-cmd="undo" title="撤销">&#8630;</button>
+      <button type="button" data-cmd="redo" title="重做">&#8631;</button>
+    </div>
     <footer id="status">
       <div class="status-group">
         <button id="btn-source" class="status-btn" type="button" title="源码模式 (Ctrl+/)">
@@ -145,6 +156,7 @@
     <div class="settings-body">
       <nav class="settings-nav">
         <button class="snav is-on" data-sect="keymap" type="button">快捷键</button>
+        <button class="snav" data-sect="editor" type="button">编辑</button>
         <button class="snav" data-sect="history" type="button">版本历史</button>
         <button class="snav" data-sect="clean" type="button">附件清理</button>
         <button class="snav" data-sect="about" type="button">关于</button>
@@ -157,6 +169,19 @@
           </div>
           <div id="kmap-hint" class="kmap-hint"></div>
           <div id="kmap-list" class="kmap-list"></div>
+        </div>
+        <div id="sect-editor" class="sect">
+          <p class="about-line">正文大小</p>
+          <div class="seg" id="font-scale">
+            <button class="mini" type="button" data-scale="0.9">小</button>
+            <button class="mini is-on" type="button" data-scale="1">标准</button>
+            <button class="mini" type="button" data-scale="1.1">大</button>
+            <button class="mini" type="button" data-scale="1.2">特大</button>
+          </div>
+          <p class="about-line" style="margin-top:18px">
+            <label class="row-check"><input type="checkbox" id="opt-spell"> 拼写检查</label>
+          </p>
+          <p class="about-line">桌面端默认开启（浏览器内置词典）；手机端默认关闭，避免中文输入法误触发。</p>
         </div>
         <div id="sect-history" class="sect">
           <p class="about-line">每次保存时自动记录快照（最多保留最近 25 个版本），点击即可一键回滚：</p>

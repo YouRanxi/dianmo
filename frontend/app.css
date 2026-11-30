@@ -416,7 +416,7 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
   padding: 56px 32px 45vh;
   outline: none;
   font-family: var(--text);
-  font-size: 17px;
+  font-size: calc(17px * var(--read-scale, 1));
   line-height: 1.78;
   caret-color: var(--accent);
   white-space: pre-wrap;
@@ -1916,7 +1916,7 @@ body[data-theme="dark"] {
   #doc-title { font-size: 14px; }
   #status { padding: 6px 12px calc(6px + env(safe-area-inset-bottom)); font-size: 11px; }
   #write { padding: 20px 16px 46vh; }
-  .md-line { font-size: 16px; }
+  #write { font-size: calc(16px * var(--read-scale, 1)); }
   .md-h1 { font-size: 26px; }
   .md-h2 { font-size: 21px; }
   .md-h3 { font-size: 18px; }
@@ -1943,3 +1943,47 @@ body[data-theme="dark"] {
 
 /* the Android shell provides a SAF file picker, so keep that button on phones */
 body.embed #bar #btn-open { display: flex; }
+
+/* ---------- platform split: mobile quick bar / reading size ---------- */
+
+.mobile-bar { display: none; }
+
+body.embed .mobile-bar {
+  display: flex;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(30px + env(safe-area-inset-bottom));
+  z-index: 30;
+  gap: 6px;
+  padding: 6px 10px;
+  overflow-x: auto;
+  background: var(--bg);                                  /* older WebViews */
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border-top: 1px solid var(--line);
+}
+
+body.embed .mobile-bar button {
+  flex: 0 0 auto;
+  min-width: 40px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-soft);
+  color: var(--fg);
+  font: 500 13px var(--ui);
+}
+
+body.embed .mobile-bar button:active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+body.embed #write { padding-bottom: calc(46vh + 44px); }
+
+.seg { display: flex; gap: 8px; flex-wrap: wrap; }
+.seg .mini.is-on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.row-check { display: inline-flex; align-items: center; gap: 8px; }
