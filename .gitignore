@@ -12,3 +12,7 @@ android/build/
 .idea/
 .DS_Store
 Thumbs.db
+
+# atomic-save backups
+*.bak
+*.tmp
