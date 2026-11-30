@@ -19,6 +19,8 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
 import android.text.Editable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -807,6 +809,29 @@ public class MainActivity extends Activity {
             new Thread(new Runnable() {
                 @Override public void run() { downloadUpdate(url, name); }
             }).start();
+        }
+
+        @JavascriptInterface
+        public void exportPdf() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        // the system print spooler writes a real vector PDF, so no
+                        // font embedding or layout engine is needed here
+                        PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                        String job = (currentDocName == null || currentDocName.isEmpty())
+                                ? "点墨文档"
+                                : currentDocName.replaceAll("\\.[^.]+$", "");
+                        PrintAttributes attrs = new PrintAttributes.Builder()
+                                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                                .build();
+                        pm.print(job, webView.createPrintDocumentAdapter(job), attrs);
+                    } catch (Throwable t) {
+                        Toast.makeText(MainActivity.this,
+                                "无法打开打印界面：" + t.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
         }
 
         @JavascriptInterface

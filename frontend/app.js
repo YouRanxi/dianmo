@@ -4048,6 +4048,19 @@
     });
   }
 
+  var exportPdfBtn = document.getElementById("btn-export-pdf");
+  if (exportPdfBtn) {
+    exportPdfBtn.addEventListener("click", function () {
+      // Print to PDF: Android uses the system spooler, desktop uses the
+      // browser's own dialog. @media print supplies the page layout.
+      if (embedMode && nativeBridge && nativeBridge.exportPdf) {
+        nativeBridge.exportPdf();
+        return;
+      }
+      window.print();
+    });
+  }
+
   if (checkUpdateBtn) checkUpdateBtn.addEventListener("click", checkUpdate);
   syncThemeModes();
 
