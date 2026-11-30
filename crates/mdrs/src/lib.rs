@@ -1,5 +1,7 @@
+pub mod draft;
 pub mod files;
 pub mod history;
+pub mod recent;
 pub mod update;
 pub mod version;
 pub mod keymap;

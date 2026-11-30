@@ -119,6 +119,9 @@ public class MainActivity extends Activity {
     private static final int REQ_INSTALL_PERMISSION = 44;
     private String pendingUpdateUrl;
     private String pendingUpdateVersion;
+    private boolean webReady = false;
+    private Uri pendingOpenUri;
+    private String pendingOpenText;
     private Uri treeUri;
 
     @Override
@@ -151,6 +154,8 @@ public class MainActivity extends Activity {
         if (!buildWebUi()) {
             buildNativeUi();
             refreshDocument(false);
+        } else {
+            handleIntent(getIntent());
         }
         long last = prefs().getLong("lastUpdateCheck", 0L);
         if (System.currentTimeMillis() - last > 24L * 60 * 60 * 1000) {
@@ -279,6 +284,54 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
+    }
+
+    // ----- incoming files (ACTION_VIEW / ACTION_SEND) -----
+
+    private void handleIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(action)) {
+            uri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (uri == null) {
+                String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
+                if (shared != null && !shared.trim().isEmpty()) {
+                    pendingOpenText = shared;
+                    flushPendingIntent();
+                    return;
+                }
+            }
+        }
+        if (uri != null) {
+            pendingOpenUri = uri;
+            flushPendingIntent();
+        }
+    }
+
+    private void flushPendingIntent() {
+        if (webView == null || !webReady) return;
+        if (pendingOpenUri != null) {
+            Uri uri = pendingOpenUri;
+            pendingOpenUri = null;
+            loadPicked(uri);
+        } else if (pendingOpenText != null) {
+            String text = pendingOpenText;
+            pendingOpenText = null;
+            currentDocUri = null;
+            currentDocName = "分享的笔记.md";
+            nativeOpenText(text);
+            webView.evaluateJavascript("window.__mdrsPicked && window.__mdrsPicked()", null);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
     }
 
     // ----- update check -----
@@ -751,6 +804,12 @@ public class MainActivity extends Activity {
                     } catch (Exception e) {
                         return null;
                     }
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    webReady = true;
+                    flushPendingIntent();
                 }
 
                 @Override

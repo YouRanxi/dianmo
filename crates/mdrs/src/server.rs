@@ -63,6 +63,14 @@ pub struct SnapshotEntry {
     pub text: String,
 }
 
+/// A document that is not in the foreground. The active document lives in the
+/// Session fields themselves, so every existing route keeps working unchanged.
+struct ParkedDoc {
+    engine: Engine,
+    snapshots: Vec<SnapshotEntry>,
+    next_snap_id: u64,
+}
+
 pub struct Session {
     pub engine: Engine,
     /// Verbatim source mode (the </> toggle).
@@ -74,6 +82,13 @@ pub struct Session {
     /// Saved version snapshots (up to 25 per session).
     pub snapshots: Vec<SnapshotEntry>,
     pub next_snap_id: u64,
+    /// Index of the foreground tab.
+    pub active: usize,
+    /// One slot per tab; the active slot holds None while its document lives in
+    /// the fields above.
+    parked: Vec<Option<ParkedDoc>>,
+    /// Recently opened / saved paths, newest first.
+    pub recent: Vec<String>,
 }
 
 fn generate_token() -> String {
@@ -106,10 +121,153 @@ impl Session {
             token: generate_token(),
             snapshots: Vec::new(),
             next_snap_id: 1,
+            active: 0,
+            parked: vec![None],
+            recent: crate::recent::load(),
         };
         s.hydrate_history();
         s.record_snapshot();
+        if let Some(path) = s.engine.path().map(|p| p.display().to_string()) {
+            s.remember_recent(&path);
+        }
         s
+    }
+
+    // ----- tabs -----
+
+    fn doc_title(engine: &Engine) -> String {
+        if let Some(p) = engine.path() {
+            return p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.display().to_string());
+        }
+        let first = engine.text().lines().next().unwrap_or("").trim();
+        let t: String = first.trim_start_matches('#').trim().chars().take(24).collect();
+        if t.is_empty() {
+            "未命名".to_string()
+        } else {
+            t
+        }
+    }
+
+    /// Every tab, with the foreground one read from the session fields.
+    fn tabs_json(&self) -> Value {
+        let mut list = Vec::new();
+        for i in 0..self.parked.len() {
+            let engine = if i == self.active {
+                &self.engine
+            } else {
+                match self.parked.get(i).and_then(|s| s.as_ref()) {
+                    Some(p) => &p.engine,
+                    None => continue,
+                }
+            };
+            list.push(json!({
+                "index": i,
+                "title": Session::doc_title(engine),
+                "path": engine.path().map(|p| p.display().to_string()).unwrap_or_default(),
+                "dirty": engine.dirty(),
+                "active": i == self.active,
+            }));
+        }
+        json!({ "tabs": list, "active": self.active })
+    }
+
+    fn park_active(&mut self) {
+        let i = self.active;
+        // resize() needs Clone; a loop does not
+        while self.parked.len() <= i {
+            self.parked.push(None);
+        }
+        let engine = std::mem::replace(&mut self.engine, Engine::new(""));
+        let snapshots = std::mem::take(&mut self.snapshots);
+        self.parked[i] = Some(ParkedDoc {
+            engine,
+            snapshots,
+            next_snap_id: self.next_snap_id,
+        });
+    }
+
+    fn switch_to(&mut self, index: usize) -> bool {
+        if index == self.active {
+            return true;
+        }
+        if self.parked.get(index).and_then(|s| s.as_ref()).is_none() {
+            return false;
+        }
+        self.park_active();
+        let parked = self.parked[index].take().expect("checked above");
+        self.engine = parked.engine;
+        self.snapshots = parked.snapshots;
+        self.next_snap_id = parked.next_snap_id;
+        self.active = index;
+        true
+    }
+
+    pub fn new_tab(&mut self, engine: Engine) -> usize {
+        self.park_active();
+        let index = self.parked.len();
+        self.parked.push(Some(ParkedDoc {
+            engine,
+            snapshots: Vec::new(),
+            next_snap_id: 1,
+        }));
+        let parked = self.parked[index].take().expect("just pushed");
+        self.engine = parked.engine;
+        self.snapshots = parked.snapshots;
+        self.next_snap_id = parked.next_snap_id;
+        self.active = index;
+        index
+    }
+
+    pub fn close_tab(&mut self, index: usize) -> bool {
+        if self.parked.len() <= 1 {
+            return false;
+        }
+        if index == self.active {
+            let neighbour = if index + 1 < self.parked.len() { index + 1 } else { index - 1 };
+            if !self.switch_to(neighbour) {
+                return false;
+            }
+        }
+        self.parked.remove(index);
+        if self.active > index {
+            self.active -= 1;
+        }
+        true
+    }
+
+    fn find_open_tab(&self, path: &str) -> Option<usize> {
+        let target = std::fs::canonicalize(path).ok()?;
+        if let Some(p) = self.engine.path() {
+            if std::fs::canonicalize(p).ok().as_deref() == Some(target.as_path()) {
+                return Some(self.active);
+            }
+        }
+        for (i, slot) in self.parked.iter().enumerate() {
+            if let Some(p) = slot.as_ref().and_then(|d| d.engine.path()) {
+                if std::fs::canonicalize(p).ok().as_deref() == Some(target.as_path()) {
+                    return Some(i);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn remember_recent(&mut self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        let canonical = std::fs::canonicalize(path)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| path.to_string());
+        // Windows canonicalisation adds the \\?\ extended prefix; keep the list readable
+        let canonical = canonical.strip_prefix(r"\\?\").unwrap_or(&canonical).to_string();
+        self.recent.retain(|p| p != &canonical);
+        self.recent.insert(0, canonical);
+        self.recent.truncate(20);
+        crate::recent::save(&self.recent);
     }
 
     fn record_snapshot(&mut self) {
@@ -190,6 +348,7 @@ impl Session {
             "source": self.source,
             "keymap": self.keymap,
             "token": self.token,
+            "tabs": self.tabs_json(),
         })
     }
 
@@ -600,9 +759,14 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         ("GET", "/api/boot") => {
             let s = lock_session(&session);
             let mut payload = s.snapshot(None);
+            let draft_key = crate::draft::key(s.engine.path().map(|p| p.display().to_string()).as_deref());
+            let draft = crate::draft::load(&draft_key).filter(|t| t != s.engine.text());
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("version".into(), serde_json::json!(crate::version::VERSION));
                 obj.insert("repo".into(), serde_json::json!(crate::version::REPO));
+                if let Some(text) = draft {
+                    obj.insert("draft".into(), serde_json::json!(text));
+                }
             }
             (200, "application/json", payload.to_string())
         }
@@ -656,12 +820,23 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         ("POST", "/api/open") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             let mut s = lock_session(&session);
+            // already open somewhere? just focus it
+            if let Some(index) = s.find_open_tab(path) {
+                s.switch_to(index);
+                return (200, "application/json", s.snapshot(Some(0)).to_string());
+            }
             match Engine::open(PathBuf::from(path)) {
                 Ok(e) => {
-                    s.engine = e;
-                    s.snapshots.clear();
+                    let blank = s.engine.path().is_none() && s.engine.text().trim().is_empty();
+                    if blank {
+                        s.engine = e;
+                        s.snapshots.clear();
+                    } else {
+                        s.new_tab(e);
+                    }
                     s.hydrate_history();
                     s.record_snapshot();
+                    s.remember_recent(path);
                     (200, "application/json", s.snapshot(Some(0)).to_string())
                 }
                 Err(err) => (400, "application/json", json!({ "error": err.to_string() }).to_string()),
@@ -673,6 +848,9 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             match s.engine.save(path.as_deref()) {
                 Ok(p) => {
                     s.record_snapshot();
+                    s.remember_recent(&p.display().to_string());
+                    let key = crate::draft::key(Some(&p.display().to_string()));
+                    crate::draft::clear(&key);
                     (
                         200,
                         "application/json",
@@ -682,6 +860,60 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 Err(err) => (400, "application/json", json!({ "error": err.to_string() }).to_string()),
             }
         }),
+        ("POST", "/api/draft") => with_json(body, |v| {
+            let text = v.get("text").and_then(Value::as_str).unwrap_or("");
+            let s = lock_session(&session);
+            let key = crate::draft::key(s.engine.path().map(|p| p.display().to_string()).as_deref());
+            crate::draft::save(&key, text);
+            (200, "application/json", json!({ "ok": true }).to_string())
+        }),
+        ("POST", "/api/draft/discard") => {
+            let s = lock_session(&session);
+            let key = crate::draft::key(s.engine.path().map(|p| p.display().to_string()).as_deref());
+            crate::draft::clear(&key);
+            (200, "application/json", json!({ "ok": true }).to_string())
+        }
+        ("POST", "/api/tabs") => {
+            let s = lock_session(&session);
+            (200, "application/json", s.tabs_json().to_string())
+        }
+        ("POST", "/api/tab/new") => with_json(body, |v| {
+            let path = v.get("path").and_then(Value::as_str).unwrap_or("");
+            let mut s = lock_session(&session);
+            let engine = if path.is_empty() {
+                Engine::new("")
+            } else {
+                match Engine::open(PathBuf::from(path)) {
+                    Ok(e) => e,
+                    Err(err) => {
+                        return (400, "application/json", json!({ "error": err.to_string() }).to_string())
+                    }
+                }
+            };
+            s.new_tab(engine);
+            if !path.is_empty() {
+                s.hydrate_history();
+                s.record_snapshot();
+                s.remember_recent(path);
+            }
+            (200, "application/json", s.snapshot(Some(0)).to_string())
+        }),
+        ("POST", "/api/tab/select") => with_json(body, |v| {
+            let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let mut s = lock_session(&session);
+            s.switch_to(index);
+            (200, "application/json", s.snapshot(Some(0)).to_string())
+        }),
+        ("POST", "/api/tab/close") => with_json(body, |v| {
+            let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let mut s = lock_session(&session);
+            s.close_tab(index);
+            (200, "application/json", s.snapshot(Some(0)).to_string())
+        }),
+        ("GET", "/api/recent") | ("POST", "/api/recent") => {
+            let s = lock_session(&session);
+            (200, "application/json", json!({ "recent": s.recent }).to_string())
+        }
         ("POST", "/api/snapshots") => {
             let s = lock_session(&session);
             let list: Vec<Value> = s

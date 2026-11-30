@@ -1,0 +1,21 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test
+        run: cargo test --workspace
+      - name: release build
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dianmo-windows
+          path: target/release/mdrs.exe

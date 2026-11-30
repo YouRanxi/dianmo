@@ -98,6 +98,12 @@
         <span id="theme-label">系统</span>
       </button>
     </header>
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <div id="draft-banner" class="draft-banner is-hidden">
+      <span>检测到未保存的草稿（上次异常退出）</span>
+      <button id="draft-restore" class="mini" type="button">恢复</button>
+      <button id="draft-discard" class="mini" type="button">忽略</button>
+    </div>
     <div id="scroller">
       <div id="write" contenteditable="true" spellcheck="false" autocapitalize="off" autocomplete="off"></div>
     </div>
@@ -209,6 +215,7 @@
   </div>
 </div>
 <div id="ctx-menu" class="ctx-menu is-hidden" aria-hidden="true"></div>
+<div id="line-menu" class="ctx-menu is-hidden" aria-hidden="true"></div>
 <div id="slash-menu" class="ctx-menu slash-menu is-hidden" aria-hidden="true"></div>
 <script src="/vendor/katex.min.js" defer></script>
 <script src="/vendor/hljs.min.js" defer></script>

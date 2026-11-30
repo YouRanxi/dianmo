@@ -48,7 +48,7 @@
     view: null, meta: null, active: -1, source: false,
     table: null, tableLines: {}, blockLines: {},
     keymap: {}, keymapDefaults: null, accelToCmd: {},
-    folder: "", treeCache: {}, expanded: {}, focus: false, typewriter: false,
+    folder: "", treeCache: {}, expanded: {}, focus: false, typewriter: false, recent: [],
     autosave: true, token: ""
   };
   var autosaveTimer = 0;
@@ -185,7 +185,10 @@
     }).then(function (r) {
       done();
       setConn(true);
-      return r.json();
+      return r.json().then(function (payload) {
+        if (payload && payload.tabs) renderTabs(payload.tabs);
+        return payload;
+      });
     }).catch(function (e) {
       done();
       setConn(false);
@@ -380,6 +383,7 @@
       pathEl.lastChild.textContent = pText;
       pathEl.title = pText;
       scheduleAutoSave();
+      if (meta.dirty) scheduleDraft();
       var name = meta.path ? meta.path.split(/[\\/]/).pop() : "未命名";
       document.title = (meta.dirty ? "• " : "") + name + " — 点墨";
     }
@@ -1131,7 +1135,7 @@
     window.__keymapDebug = function () {
       return { keymap: state.keymap, index: state.accelToCmd, recording: recordingCmd };
     };
-    window.__mdrsDebug = { state: state, caretPos: caretPos, refreshInlineMarkers: refreshInlineMarkers };
+    window.__mdrsDebug = { state: state, caretPos: caretPos, refreshInlineMarkers: refreshInlineMarkers, showLineMenu: showLineMenu };
   }
 
   function runCommand(id) {
@@ -2915,7 +2919,21 @@
     if (!filesRoot) return;
     filesRoot.replaceChildren();
     if (!state.folder) {
-      filesRoot.appendChild(el("div", "files-empty", "还没有打开文件夹"));
+      if (state.recent && state.recent.length) {
+        filesRoot.appendChild(el("div", "files-root-name", "最近打开"));
+        state.recent.forEach(function (p) {
+          var row = el("button", "tree-row tree-file", p.split(/[\\/]/).pop());
+          row.setAttribute("type", "button");
+          row.title = p;
+          row.addEventListener("click", function () {
+            closeSidebarOnMobile();
+            openPath(p);
+          });
+          filesRoot.appendChild(row);
+        });
+      } else {
+        filesRoot.appendChild(el("div", "files-empty", "还没有打开文件夹，可以点上方「打开文件夹」，或用 Ctrl+P 搜索"));
+      }
       return;
     }
     var head = el("div", "files-root-name", baseName(state.folder));
@@ -3180,6 +3198,170 @@
     }
   });
   document.getElementById("btn-replace").addEventListener("click", replaceAll);
+
+  // ----- document tabs -----
+
+  function refreshView(r) {
+    if (!r || !r.view) return;
+    paint(r.view);
+    paintMeta(r.view, r.state);
+    loadRecent();
+    setCaret(0, 0);
+  }
+
+  function selectTab(index) {
+    api("/api/tab/select", { index: index }).then(refreshView);
+  }
+
+  function closeTab(index) {
+    api("/api/tab/close", { index: index }).then(refreshView);
+  }
+
+  function newTab() {
+    api("/api/tab/new", { path: "" }).then(refreshView);
+  }
+
+  function loadRecent() {
+    api("/api/recent", {}).then(function (r) {
+      state.recent = (r && r.recent) || [];
+      renderTree();
+    }).catch(function () {});
+  }
+
+  function renderTabs(data) {
+    var box = document.getElementById("tabs");
+    if (!box || !data) return;
+    var list = data.tabs || [];
+    box.replaceChildren();
+    list.forEach(function (t) {
+      var tab = el("button", "tab-item" + (t.active ? " is-on" : ""), t.title + (t.dirty ? " •" : ""));
+      tab.setAttribute("type", "button");
+      tab.title = t.path || "未保存";
+      tab.addEventListener("click", function () { selectTab(t.index); });
+      if (list.length > 1) {
+        var close = el("span", "tab-close", "\u00d7");
+        close.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          closeTab(t.index);
+        });
+        tab.appendChild(close);
+      }
+      box.appendChild(tab);
+    });
+    var add = el("button", "tab-add", "+");
+    add.setAttribute("type", "button");
+    add.title = "新建标签";
+    add.addEventListener("click", newTab);
+    box.appendChild(add);
+    box.className = "tabs" + (list.length > 1 ? " is-multi" : "");
+  }
+
+  // ----- crash-recovery drafts -----
+
+  var draftBanner = document.getElementById("draft-banner");
+  var draftTimer = 0;
+
+  function hideDraftBanner() {
+    if (draftBanner) draftBanner.className = "draft-banner is-hidden";
+  }
+
+  function scheduleDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(function () {
+      if (!state.meta || !state.meta.dirty) return;
+      api("/api/draft", { text: readText() }).catch(function () {});
+    }, 2000);
+  }
+
+  function showDraftBanner(text) {
+    if (!draftBanner) return;
+    draftBanner.className = "draft-banner";
+    var restore = document.getElementById("draft-restore");
+    var discard = document.getElementById("draft-discard");
+    if (restore) {
+      restore.onclick = function () {
+        hideDraftBanner();
+        submitText(text, { line: 0, col: 0 });
+        api("/api/draft/discard", {}).catch(function () {});
+      };
+    }
+    if (discard) {
+      discard.onclick = function () {
+        hideDraftBanner();
+        api("/api/draft/discard", {}).catch(function () {});
+      };
+    }
+  }
+
+  // ----- line menu: touch long-press and right click -----
+
+  var lineMenuEl = document.getElementById("line-menu");
+
+  function copyTextToClipboard(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    } catch (e) {}
+  }
+
+  function hideLineMenu() {
+    if (lineMenuEl) lineMenuEl.className = "ctx-menu is-hidden";
+  }
+
+  function showLineMenu(x, y, lineNo) {
+    if (!lineMenuEl || isNaN(lineNo)) return;
+    lineMenuEl.replaceChildren();
+    var actions = [
+      ["复制此行", function () { copyTextToClipboard(readText().split("\n")[lineNo] || ""); }],
+      ["删除此行", function () { setCaret(domIndexOf(lineNo), 0); deleteLines(); }],
+      ["上移", function () { setCaret(domIndexOf(lineNo), 0); moveLines(-1); }],
+      ["下移", function () { setCaret(domIndexOf(lineNo), 0); moveLines(1); }]
+    ];
+    actions.forEach(function (action) {
+      var btn = el("button", "ctx-item", action[0]);
+      btn.setAttribute("type", "button");
+      btn.addEventListener("click", function () {
+        hideLineMenu();
+        action[1]();
+      });
+      lineMenuEl.appendChild(btn);
+    });
+    lineMenuEl.className = "ctx-menu";
+    lineMenuEl.style.left = Math.min(x, Math.max(8, window.innerWidth - 170)) + "px";
+    lineMenuEl.style.top = Math.min(y, Math.max(8, window.innerHeight - 200)) + "px";
+  }
+
+  var pressTimer = 0;
+  var pressLine = -1;
+  var pressX = 0;
+  var pressY = 0;
+
+  write.addEventListener("touchstart", function (ev) {
+    if (ev.touches.length !== 1) return;
+    var row = ev.target.closest && ev.target.closest(".md-line");
+    if (!row) return;
+    pressLine = parseInt(row.getAttribute("data-n"), 10);
+    pressX = ev.touches[0].clientX;
+    pressY = ev.touches[0].clientY;
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(function () {
+      if (pressLine >= 0) showLineMenu(pressX, pressY, pressLine);
+    }, 500);
+  }, { passive: true });
+
+  ["touchmove", "touchend", "touchcancel"].forEach(function (name) {
+    write.addEventListener(name, function () { clearTimeout(pressTimer); }, { passive: true });
+  });
+
+  document.addEventListener("click", function (ev) {
+    if (ctxMenu && !ctxMenu.contains(ev.target)) hideLineMenu();
+  });
 
   // ----- about / update -----
 
@@ -3768,6 +3950,9 @@
     }
     paint(r.view);
     paintMeta(r.view, r.state);
+    if (r.tabs) renderTabs(r.tabs);
+    if (r.draft) showDraftBanner(r.draft);
+    loadRecent();
     setSourceUi(r.source);
     setCaret(0, 0);
     write.focus();
