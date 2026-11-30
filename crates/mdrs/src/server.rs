@@ -992,7 +992,15 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             let name = v.get("name").and_then(Value::as_str).unwrap_or("");
             match crate::files::rename(path, name) {
-                Ok(next) => (200, "application/json", json!({ "path": next }).to_string()),
+                Ok(next) => {
+                    // if the renamed file is the one on screen, follow it
+                    let mut s = lock_session(&session);
+                    let open = s.engine.path().map(|cur| cur == std::path::Path::new(path)).unwrap_or(false);
+                    if open {
+                        let _ = s.engine.save(Some(std::path::Path::new(&next)));
+                    }
+                    (200, "application/json", json!({ "path": next, "state": s.state_json() }).to_string())
+                }
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
         }),
@@ -1041,27 +1049,6 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             let name = v.get("name").and_then(Value::as_str).unwrap_or("");
             match crate::files::create_file(dir, name) {
                 Ok(p) => (200, "application/json", json!({ "path": p.display().to_string() }).to_string()),
-                Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
-            }
-        }),
-        ("POST", "/api/fs/rename") => with_json(body, |v| {
-            let path = v.get("path").and_then(Value::as_str).unwrap_or("");
-            let name = v.get("name").and_then(Value::as_str).unwrap_or("");
-            match crate::files::rename_file(path, name) {
-                Ok(p) => {
-                    let mut s = lock_session(&session);
-                    if s.engine.path().map(|cur| cur == std::path::Path::new(path)).unwrap_or(false) {
-                        let _ = s.engine.save(Some(&p));
-                    }
-                    (200, "application/json", json!({ "path": p.display().to_string(), "state": s.state_json() }).to_string())
-                }
-                Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
-            }
-        }),
-        ("POST", "/api/fs/delete") => with_json(body, |v| {
-            let path = v.get("path").and_then(Value::as_str).unwrap_or("");
-            match crate::files::delete_file(path) {
-                Ok(()) => (200, "application/json", json!({ "ok": true }).to_string()),
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
         }),

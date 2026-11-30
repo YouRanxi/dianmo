@@ -16,6 +16,13 @@ param(
     [int]$VersionCode = 3
 )
 
+# keep the packaged web assets in step with frontend/
+$repoRoot = Split-Path -Parent $PSScriptRoot
+foreach ($f in @("index.html", "app.js", "app.css")) {
+    Copy-Item (Join-Path $root "frontend/$f") (Join-Path $root "android/assets/web/$f") -Force
+}
+
+
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here

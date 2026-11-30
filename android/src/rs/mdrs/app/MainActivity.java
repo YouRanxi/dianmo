@@ -814,6 +814,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openExternal(final String url) {
             if (url == null) return;
+            // a markdown link must never hand file://, intent:// or content:// to
+            // the system: only the two web schemes are allowed through
+            String lower = url.toLowerCase(java.util.Locale.ROOT);
+            if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     try {
@@ -2188,6 +2192,11 @@ public class MainActivity extends Activity {
     }
     /// Downloads the release APK into the cache and hands it to the installer.
     private void downloadUpdate(String url, String name) {
+        // only real HTTPS downloads, and the file name is reduced to a safe set
+        if (url == null || !url.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) {
+            updateFailed("更新地址无效");
+            return;
+        }
         FileOutputStream fos = null;
         java.io.InputStream in = null;
         try {

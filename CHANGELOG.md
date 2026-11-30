@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.8.3 — 安全审计修复
+
+- **`/api/fs/rename` 与 `/api/fs/delete` 各有两份路由**：后一份永远不可达，导致「重命名的是当前打开的文档时同步引擎路径」这段逻辑从未执行。删除死分支，把同步逻辑并入可达分支
+- **`openExternal` 只放行 http/https**：Markdown 里的 `file://`、`intent://`、`content://` 不再交给系统
+- **`downloadUpdate` 只接受 https**：并拒绝无效地址，文件名仍做字符白名单
+- **构建脚本自动同步前端**：`android/build.ps1` 打包前从 `frontend/` 复制 `index.html`、`app.js`、`app.css` 到 `android/assets/web/`，不再依赖手工复制
+
 ## 1.8.2 — 重新打包（含大纲与 textZoom）
 
 这一版把 1.8.1 之后提交的两项改动打进安装包：
