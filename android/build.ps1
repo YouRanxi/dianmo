@@ -16,10 +16,13 @@ param(
     [int]$VersionCode = 3
 )
 
-# keep the packaged web assets in step with frontend/
+# keep the packaged web assets in step with frontend/ so a release can never
+# ship a stale UI (this used to be a manual copy step)
 $repoRoot = Split-Path -Parent $PSScriptRoot
 foreach ($f in @("index.html", "app.js", "app.css")) {
-    Copy-Item (Join-Path $root "frontend/$f") (Join-Path $root "android/assets/web/$f") -Force
+    $src = Join-Path $repoRoot "frontend/$f"
+    $dst = Join-Path $repoRoot "android/assets/web/$f"
+    if (Test-Path $src) { Copy-Item $src $dst -Force }
 }
 
 

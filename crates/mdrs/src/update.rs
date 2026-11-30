@@ -101,19 +101,54 @@ fn fetch_latest() -> Result<String, String> {
         .to_string();
     let page = v["html_url"].as_str().unwrap_or("").to_string();
 
+    let (apk, apk_sha) = asset_info(&v, ".apk");
+    let (exe, exe_sha) = asset_info(&v, ".exe");
     Ok(json!({
         "current": version::VERSION,
         "latest": latest,
         "hasUpdate": is_newer(&latest, version::VERSION),
         "url": page,
-        "apk": asset(&v, ".apk"),
-        "exe": asset(&v, ".exe"),
+        "apk": apk,
+        "exe": exe,
+        // GitHub is unreliable from mainland China: the client tries these in
+        // order and keeps the first download whose SHA-256 matches.
+        "apkMirrors": mirrors(&apk),
+        "exeMirrors": mirrors(&exe),
+        "apkSha256": apk_sha,
+        "exeSha256": exe_sha,
         "notes": v["body"].as_str().unwrap_or(""),
         "source": "github",
     })
     .to_string())
 }
 
+/// The same asset URL behind a public mirror that works from mainland China.
+fn mirrors(url: &str) -> Vec<String> {
+    if url.is_empty() {
+        return Vec::new();
+    }
+    MIRRORS
+        .iter()
+        .map(|m| format!("{m}{url}"))
+        .collect()
+}
+
+/// Asset URL plus the SHA-256 GitHub reports for it, when available.
+fn asset_info(v: &Value, suffix: &str) -> (String, String) {
+    let found = v["assets"].as_array().and_then(|list| {
+        list.iter().find_map(|a| {
+            let url = a["browser_download_url"].as_str()?;
+            if !url.ends_with(suffix) {
+                return None;
+            }
+            let digest = a["digest"].as_str().unwrap_or("");
+            Some((url.to_string(), digest.trim_start_matches("sha256:").to_string()))
+        })
+    });
+    found.unwrap_or_else(|| (String::new(), String::new()))
+}
+
+#[allow(dead_code)]
 fn asset(v: &Value, suffix: &str) -> String {
     v["assets"]
         .as_array()

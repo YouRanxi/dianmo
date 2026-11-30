@@ -805,6 +805,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void installUpdateUrls(final String jsonUrls, final String name, final String sha256) {
+            final String[] urls;
+            try {
+                org.json.JSONArray arr = new org.json.JSONArray(jsonUrls);
+                urls = new String[arr.length()];
+                for (int i = 0; i < arr.length(); i++) urls[i] = arr.optString(i, "");
+            } catch (Throwable t) {
+                updateFailed("更新地址无效");
+                return;
+            }
+            new Thread(new Runnable() {
+                @Override public void run() { downloadUpdateFrom(urls, name, sha256); }
+            }).start();
+        }
+
+        @JavascriptInterface
         public void installUpdate(final String url, final String name) {
             new Thread(new Runnable() {
                 @Override public void run() { downloadUpdate(url, name); }
@@ -2190,6 +2206,84 @@ public class MainActivity extends Activity {
         }
         super.onBackPressed();
     }
+    /// Tries each candidate URL in order and keeps the first download whose
+    /// SHA-256 matches; a truncated file would otherwise only fail at install
+    /// time looking like a "signature" problem.
+    private void downloadUpdateFrom(String[] urls, String name, String sha256) {
+        String lastError = "没有可用的下载地址";
+        for (String candidate : urls) {
+            if (candidate == null || candidate.isEmpty()) continue;
+            if (!candidate.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) continue;
+            try {
+                File apk = fetchApk(candidate, name, sha256);
+                if (apk != null) {
+                    updateProgress(apk.length(), apk.length());
+                    openInstaller(apk);
+                    return;
+                }
+                lastError = "文件校验失败";
+            } catch (Throwable t) {
+                lastError = t.getMessage() == null ? "下载失败" : t.getMessage();
+            }
+        }
+        updateFailed(lastError);
+    }
+
+    /// Streams one URL to the cache; returns null when the checksum differs.
+    private File fetchApk(String url, String name, String sha256) throws Exception {
+        File dir = new File(getCacheDir(), "updates");
+        if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("缓存目录不可用");
+        String safe = (name == null || name.isEmpty())
+                ? "update.apk"
+                : name.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (!safe.endsWith(".apk")) safe = safe + ".apk";
+        File out = new File(dir, safe);
+
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setInstanceFollowRedirects(true);
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setRequestProperty("User-Agent", "dianmo-updater");
+        int code = conn.getResponseCode();
+        if (code != 200) throw new java.io.IOException("HTTP " + code);
+        long total = conn.getContentLength();
+
+        java.io.InputStream in = conn.getInputStream();
+        FileOutputStream fos = new FileOutputStream(out);
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[64 * 1024];
+        long done = 0, reported = 0;
+        try {
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+                md.update(buf, 0, n);
+                done += n;
+                if (done - reported > 256 * 1024) {
+                    reported = done;
+                    updateProgress(done, total);
+                }
+            }
+        } finally {
+            try { fos.close(); } catch (Throwable ignored) {}
+            try { in.close(); } catch (Throwable ignored) {}
+        }
+
+        if (total > 0 && done != total) {
+            out.delete();
+            throw new java.io.IOException("下载不完整（" + done + "/" + total + "）");
+        }
+        if (sha256 != null && !sha256.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            if (!sb.toString().equalsIgnoreCase(sha256)) {
+                out.delete();
+                return null;
+            }
+        }
+        return out;
+    }
+
     /// Downloads the release APK into the cache and hands it to the installer.
     private void downloadUpdate(String url, String name) {
         // only real HTTPS downloads, and the file name is reduced to a safe set

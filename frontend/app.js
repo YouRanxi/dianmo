@@ -4112,7 +4112,11 @@
   function startUpdateDownload(r) {
     var url = embedMode ? r.apk : r.exe;
     if (!url) url = r.url || "https://github.com/YouRanxi/dianmo/releases";
-    if (embedMode && nativeBridge && nativeBridge.installUpdate) {
+    if (embedMode && nativeBridge) {
+      var list = [];
+      if (r.apk) list.push(r.apk);
+      (r.apkMirrors || []).forEach(function (m) { if (m) list.push(m); });
+      if (!list.length && url) list.push(url);
       showDialog({
         title: "正在下载 " + (r.latest || "新版本"),
         body: "准备中…",
@@ -4120,7 +4124,13 @@
       });
       setDialogProgress(0);
       var name = "dianmo-" + (r.latest || "latest") + ".apk";
-      nativeBridge.installUpdate(url, name);
+      if (nativeBridge.installUpdateUrls) {
+        // several mirrors + a checksum: a truncated download is retried instead
+        // of surfacing later as an "invalid signature" at install time
+        nativeBridge.installUpdateUrls(JSON.stringify(list), name, r.apkSha256 || "");
+      } else if (nativeBridge.installUpdate) {
+        nativeBridge.installUpdate(list[0] || url, name);
+      }
       return;
     }
     // desktop: hand the installer to the browser
