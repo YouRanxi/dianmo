@@ -142,6 +142,10 @@ public class MainActivity extends Activity {
         currentText = readFileText(defaultFile);
         if (currentText.isEmpty()) {
             currentText = nativeDefaultDoc();
+        } else if (currentText.startsWith("# 欢迎使用 mdrs")) {
+            // the sample shipped before the rename; it was never edited by hand
+            currentText = nativeDefaultDoc();
+            writeFileText(defaultFile, currentText);
         }
 
         // The phone build renders the same HTML editor the desktop uses; the
@@ -328,6 +332,19 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // the page follows the system theme when its mode is "system"
+        if (webView != null) {
+            webView.evaluateJavascript("window.__mdrsThemeChanged && window.__mdrsThemeChanged()", null);
+        }
+        final boolean dark = (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        runOnUiThread(new Runnable() {
+            @Override public void run() { applySystemBars(dark, dark ? "#1c1f26" : "#f6f7f9"); }
+        });
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -374,6 +391,7 @@ public class MainActivity extends Activity {
             conn.setRequestProperty("User-Agent", "dianmo-android");
             int code = conn.getResponseCode();
             if (code != 200) {
+                android.util.Log.w("dianmo", "update: HTTP " + code);
                 return new org.json.JSONObject().put("current", current)
                         .put("error", "HTTP " + code).toString();
             }
@@ -391,6 +409,7 @@ public class MainActivity extends Activity {
                 String u = assets.getJSONObject(i).optString("browser_download_url", "");
                 if (u.endsWith(".apk")) { apk = u; break; }
             }
+            android.util.Log.i("dianmo", "update: latest=" + latest + " current=" + current);
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("current", current);
             out.put("latest", latest);
@@ -401,6 +420,7 @@ public class MainActivity extends Activity {
             out.put("source", "github");
             return out.toString();
         } catch (Throwable t) {
+            android.util.Log.e("dianmo", "update failed", t);
             try {
                 return new org.json.JSONObject().put("current", current)
                         .put("error", t.getMessage() == null ? "网络不可用" : t.getMessage()).toString();
@@ -738,6 +758,9 @@ public class MainActivity extends Activity {
                     }
                     org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
                     writeUriText(currentDocUri, boot.optString("text", ""));
+                    // the engine's /api/save clears the crash-recovery draft; this
+                    // bridge branch bypasses it, so clear it here too
+                    nativeApi("POST", "/api/draft/discard", "{}");
                     boot.put("saved", currentDocName);
                     return boot.toString();
                 }
@@ -758,6 +781,12 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() { pickNote(); }
             });
+        }
+
+        @JavascriptInterface
+        public boolean systemDark() {
+            int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            return mode == Configuration.UI_MODE_NIGHT_YES;
         }
 
         @JavascriptInterface
@@ -797,6 +826,11 @@ public class MainActivity extends Activity {
             s.setSupportZoom(false);
             s.setBuiltInZoomControls(false);
             webView.setBackgroundColor(bgPrimary);
+            // allows adb-driven verification (chrome://inspect); harmless in a
+            // non-debuggable build because the flag only opens a local socket
+            if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                WebView.setWebContentsDebuggingEnabled(true);
+            }
             webView.addJavascriptInterface(new ApiBridge(), "mdrs");
             webView.setWebViewClient(new WebViewClient() {
                 @Override

@@ -105,7 +105,11 @@
     // The files tab stays: on Android it browses the SAF folder tree.
     ["btn-export", "btn-pdf"].forEach(function (id) {
       var node = document.getElementById(id);
-      if (node) node.style.display = "none";
+      if (!node) return;
+      node.style.display = "none";
+      // an empty group still leaves a sliver of padding on screen
+      var group = node.parentElement;
+      if (group && group.className.indexOf("bar-group") >= 0) group.style.display = "none";
     });
   }
 
@@ -491,11 +495,14 @@
         '<span class="stat-pill" title="总字符数"><b>' + s.chars + '</b> 字</span>' +
         '<span class="stat-pill" title="总行数"><b>' + s.lines + '</b> 行</span>' +
         '<span class="stat-pill" title="预计阅读耗时"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2.2 1.3"/></svg>约 <b>' + s.minutes + '</b> 分钟</span>';
-      titleEl.textContent = view.title || "未命名";
+      titleEl.textContent = (view.title || "未命名") + (embedMode && state.meta && state.meta.dirty ? " •" : "");
     }
     if (meta) {
       state.meta = meta;
-      dirtyEl.className = "dirty" + (meta.dirty ? " is-on" : "");
+      dirtyEl.className = "dirty" + (meta.dirty && !embedMode ? " is-on" : "");
+      if (embedMode) {
+        titleEl.textContent = (view.title || "未命名") + (meta.dirty ? " •" : "");
+      }
       var pText = meta.path || "未保存";
       pathEl.innerHTML =
         '<svg viewBox="0 0 16 16"><path d="M4 2.2h5.5L12.8 5.5v8.3a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z"/><path d="M9.2 2.2v3.5h3.5"/></svg>' +
@@ -3748,8 +3755,11 @@
   });
 
   document.addEventListener("click", function (ev) {
-    if (ctxMenu && !ctxMenu.contains(ev.target)) hideLineMenu();
+    if (lineMenuEl && !lineMenuEl.contains(ev.target)) hideLineMenu();
   });
+  document.addEventListener("touchstart", function (ev) {
+    if (lineMenuEl && !lineMenuEl.contains(ev.target)) hideLineMenu();
+  }, { passive: true });
 
   // ----- about / update -----
 
@@ -4049,6 +4059,14 @@
   }
 
   write.addEventListener("contextmenu", function (ev) {
+    if (embedMode) {
+      // Android fires contextmenu for a long press; the line menu owns that
+      // gesture, so suppress the desktop insert menu here.
+      ev.preventDefault();
+      var lrow = ev.target.closest && ev.target.closest(".md-line");
+      if (lrow) showLineMenu(ev.clientX, ev.clientY, parseInt(lrow.getAttribute("data-n"), 10));
+      return;
+    }
     if (!ctxMenu || state.table) return;
     ev.preventDefault();
     ctxMenu.replaceChildren();
@@ -4254,10 +4272,23 @@
   };
   var THEME_LABELS = { system: "系统", light: "亮色", dark: "暗色" };
 
+  /// Android WebView does not necessarily report prefers-color-scheme, so the
+  /// shell is asked directly when it is available.
+  function systemPrefersDark() {
+    if (nativeBridge && nativeBridge.systemDark) {
+      try { return !!nativeBridge.systemDark(); } catch (e) {}
+    }
+    return !!(darkMql && darkMql.matches);
+  }
+
+  window.__mdrsThemeChanged = function () {
+    if (themeMode === "system") applyThemeMode("system");
+  };
+
   function applyThemeMode(mode) {
     if (mode !== "light" && mode !== "dark" && mode !== "system") mode = "system";
     themeMode = mode;
-    var isDark = mode === "dark" || (mode === "system" && darkMql && darkMql.matches);
+    var isDark = mode === "dark" || (mode === "system" && systemPrefersDark());
     document.body.setAttribute("data-theme", isDark ? "dark" : "light");
     var iconEl = document.getElementById("theme-icon");
     if (iconEl) iconEl.innerHTML = THEME_SVGS[mode];
@@ -4360,7 +4391,7 @@
     paint(r.view);
     paintMeta(r.view, r.state);
     if (r.tabs) renderTabs(r.tabs);
-    if (r.draft) showDraftBanner(r.draft);
+    if (r.draft && !embedMode) showDraftBanner(r.draft);
     loadRecent();
     setSourceUi(r.source);
     setCaret(0, 0);
