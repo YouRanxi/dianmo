@@ -1640,9 +1640,23 @@
 
   var pointerY = -1;
 
+  function notePointerY(y) { pointerY = y; }
+
   document.addEventListener("pointerdown", function (ev) {
     if (!write.contains(ev.target)) { pointerY = -1; return; }
-    pointerY = ev.clientY;
+    notePointerY(ev.clientY);
+  }, true);
+
+  // Android WebView may only report touch events
+  document.addEventListener("touchstart", function (ev) {
+    if (!ev.touches || !ev.touches.length) return;
+    if (!write.contains(ev.target)) { pointerY = -1; return; }
+    notePointerY(ev.touches[0].clientY);
+  }, { passive: true, capture: true });
+
+  document.addEventListener("touchend", function () {
+    setTimeout(keepCaretOnTouchedLine, 0);
+    setTimeout(function () { pointerY = -1; }, 400);
   }, true);
 
   /// After the caret settles, put it back on the line the finger actually hit

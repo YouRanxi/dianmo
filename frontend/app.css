@@ -2555,3 +2555,11 @@ body.embed #about-shortcuts { display: none; }
   background: var(--accent);
   transition: width .18s linear;
 }
+
+/* Android WebView boosts font sizes on its own (font boosting), which silently
+   overrides #write's font-size and made the reading-size setting look dead. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+/* the zoom readout is a value, not code: keep it in the UI font */
+#btn-zoom-reset { font-family: inherit; font-variant-numeric: tabular-nums; }
