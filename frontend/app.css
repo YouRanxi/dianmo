@@ -2090,7 +2090,6 @@ body.embed #doc-title {
 body.embed #theme-label { display: none; }
 
 body.embed .bar-group { gap: 2px; }
-body.embed #bar .grow { display: none; }
 
 /* bottom strip: counts only, no file path, nothing that overflows */
 body.embed #status {
@@ -2347,7 +2346,6 @@ body.embed #doc-title {
 body.embed #theme-label { display: none; }
 
 body.embed .bar-group { gap: 2px; }
-body.embed #bar .grow { display: none; }
 
 /* bottom strip: counts only, no file path, nothing that overflows */
 body.embed #status {
@@ -2515,3 +2513,24 @@ body.embed #about-shortcuts { display: none; }
 
 /* the percentage is a value, not a label: give it weight */
 #btn-zoom-reset { font-weight: 600; letter-spacing: .01em; }
+
+/* ---------- no focus chrome on a touch surface ---------- */
+/* Android paints a translucent blue box on tap by default, and the browser
+   adds its own ring; both read as a stray selection on a document editor. */
+* { -webkit-tap-highlight-color: transparent; }
+
+#bar button:focus,
+#bar button:focus-visible,
+#bar a:focus,
+#status button:focus,
+#status button:focus-visible,
+#mobile-bar button:focus,
+#mobile-bar button:focus-visible,
+.set-nav:focus,
+.set-nav:focus-visible,
+.tbtn:focus,
+.tbtn:focus-visible {
+  outline: none !important;
+  outline-offset: 0;
+  box-shadow: none !important;
+}
