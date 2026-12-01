@@ -52,6 +52,9 @@ pub struct Engine {
     path: Option<PathBuf>,
     saved_hash: u64,
     version: u64,
+    /// Cached "text differs from what was saved". Hashing a million-character
+    /// document on every keystroke cost more than the edit itself.
+    dirty_cache: std::cell::Cell<Option<bool>>,
 }
 
 fn digest(s: &str) -> u64 {
@@ -68,6 +71,7 @@ impl Engine {
             path: None,
             saved_hash: digest(text),
             version: 0,
+            dirty_cache: std::cell::Cell::new(Some(false)),
         }
     }
 
@@ -93,6 +97,7 @@ impl Engine {
     pub fn attach_path(&mut self, path: impl AsRef<Path>) {
         self.path = Some(path.as_ref().to_path_buf());
         self.saved_hash = digest(self.doc.text());
+        self.dirty_cache.set(Some(false));
         self.hist.clear();
         self.version += 1;
     }
@@ -113,6 +118,7 @@ impl Engine {
         self.hist.record(self.doc.text());
         self.doc.replace(text);
         self.version += 1;
+        self.dirty_cache.set(None);
     }
 
     /// Replay an undo; returns the restored text when something changed.
@@ -121,6 +127,7 @@ impl Engine {
         let prev = self.hist.undo(&current)?;
         self.doc.replace(&prev);
         self.version += 1;
+        self.dirty_cache.set(None);
         Some(prev)
     }
 
@@ -129,11 +136,17 @@ impl Engine {
         let next = self.hist.redo(&current)?;
         self.doc.replace(&next);
         self.version += 1;
+        self.dirty_cache.set(None);
         Some(next)
     }
 
     pub fn dirty(&self) -> bool {
-        digest(self.doc.text()) != self.saved_hash
+        if let Some(v) = self.dirty_cache.get() {
+            return v;
+        }
+        let v = digest(self.doc.text()) != self.saved_hash;
+        self.dirty_cache.set(Some(v));
+        v
     }
 
     /// Record that the current text is safely on disk.
@@ -143,6 +156,7 @@ impl Engine {
     /// document stays dirty forever and autosave keeps rewriting the file.
     pub fn mark_saved(&mut self) {
         self.saved_hash = digest(self.doc.text());
+        self.dirty_cache.set(Some(false));
     }
 
     /// Save to the given path, or to the document path when omitted.
@@ -186,6 +200,7 @@ impl Engine {
         }
         std::fs::rename(&tmp, &target)?;
         self.saved_hash = digest(self.doc.text());
+        self.dirty_cache.set(Some(false));
         self.path = Some(target.clone());
         Ok(target)
     }
