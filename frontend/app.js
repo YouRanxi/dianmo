@@ -4200,9 +4200,20 @@
     var url = embedMode ? r.apk : r.exe;
     if (!url) url = r.url || "https://github.com/YouRanxi/dianmo/releases";
     if (embedMode && nativeBridge) {
+      // Order matters on a network that cannot reach github.com: a blocked
+      // direct URL stalls until the connect timeout. When the release publishes
+      // a SHA-256 the mirror copies are just as trustworthy, so try them first
+      // and keep the canonical URL as the last resort.
+      var mirrors = (r.apkMirrors || []).filter(function (m) { return !!m; });
+      var verified = !!(r.apkSha256 && String(r.apkSha256).length);
       var list = [];
-      if (r.apk) list.push(r.apk);
-      (r.apkMirrors || []).forEach(function (m) { if (m) list.push(m); });
+      if (verified) {
+        list = mirrors.slice();
+        if (r.apk) list.push(r.apk);
+      } else {
+        if (r.apk) list.push(r.apk);
+        list = list.concat(mirrors);
+      }
       if (!list.length && url) list.push(url);
       showDialog({
         title: "正在下载 " + (r.latest || "新版本"),

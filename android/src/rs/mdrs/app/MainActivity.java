@@ -2694,7 +2694,13 @@ public class MainActivity extends Activity {
                 lastError = t.getMessage() == null ? "下载失败" : t.getMessage();
             }
         }
-        updateFailed(anyAllowed ? lastError : "更新地址不被允许");
+        if (!anyAllowed) {
+            updateFailed("更新地址不被允许");
+            return;
+        }
+        // Say that every candidate was tried: a single okhttp message reads like
+        // the app gave up after one attempt.
+        updateFailed("所有下载地址都失败：" + lastError);
     }
 
     private interface Progress { void onProgress(long done, long total); }
@@ -2717,8 +2723,11 @@ public class MainActivity extends Activity {
 
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
+        // A blocked host hangs until the connect timeout, and several candidates
+        // are tried in a row: keep it short so one dead address does not eat the
+        // whole update window.
+        conn.setConnectTimeout(7000);
+        conn.setReadTimeout(20000);
         conn.setRequestProperty("User-Agent", "dianmo-updater");
         int code = conn.getResponseCode();
         if (code != 200) throw new java.io.IOException("HTTP " + code);
