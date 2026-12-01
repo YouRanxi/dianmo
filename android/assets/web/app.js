@@ -134,6 +134,7 @@
       paint(r.view);
       paintMeta(r.view, r.state);
       setCaret(0, 0);
+      revealCurrentFile();
     });
   };
 
@@ -1706,7 +1707,7 @@
           paint(r.view);
           paintMeta(r.view, r.state);
           setCaret(0, 0);
-          if (state.folder) loadDir(state.folder).then(renderTree);
+          revealCurrentFile();
         });
         return;
       }
@@ -3412,22 +3413,68 @@
   }
 
   /// Point the file panel at the folder of the open document.
+  function normPath(p) {
+    return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  }
+
+  /// True when `dir` is the folder the panel shows, or one below it.
+  function isUnderRoot(dir) {
+    var root = normPath(state.folder).toLowerCase();
+    var d = normPath(dir).toLowerCase();
+    if (!root || !d) return false;
+    return d === root || d.indexOf(root + "/") === 0;
+  }
+
+  /// Make the file panel contain the document that is open.
   ///
-  /// Only used at boot, and only when the listing actually works: a document
-  /// outside any readable folder keeps the "recent" list instead of an empty
-  /// tree. A folder the user picked themselves is persisted and wins.
-  function followCurrentFile() {
+  /// A document outside the folder the panel shows moves the panel to its
+  /// parent folder. If the panel already sits at that folder or at one of its
+  /// ancestors, the root is left alone and only the path down to the file is
+  /// expanded — opening a sibling note should not re-root anything.
+  function revealCurrentFile() {
     var path = state.meta && state.meta.path;
-    if (!path || /^[a-z]+:\/\//i.test(path)) return;   // content:// etc.
-    var dir = path.replace(/[\\/][^\\/]*$/, "");
-    if (!dir || dir === path) return;
-    api("/api/fs/list", { path: dir }).then(function (r) {
-      if (!r || r.error) return;
-      state.treeCache[dir] = { dirs: r.dirs || [], files: r.files || [] };
-      state.folder = dir;
+    if (!path) return;
+    var dir = folderOf(path);
+    if (!dir) return;
+
+    if (embedMode) {
+      // the picked SAF tree is the only folder we can list; expand inside it
+      if (state.folder && isUnderRoot(dir)) expandToCurrent();
+      else renderTree();
+      return;
+    }
+
+    if (!state.folder || !isUnderRoot(dir)) {
+      rememberFolder(dir);
+      state.treeCache = {};
+      state.expanded = {};
       state.expanded[dir] = true;
+      loadDir(dir).then(renderTree);
+      return;
+    }
+
+    var rest = normPath(dir).slice(normPath(state.folder).length).replace(/^\/+/, "");
+    if (!rest) {
       renderTree();
-    }).catch(function () {});
+      return;
+    }
+    var sep = state.folder.indexOf("\\") >= 0 ? "\\" : "/";
+    var parts = rest.split("/");
+    var chain = [];
+    var cur = state.folder.replace(/[\/\\]+$/, "");
+    for (var i = 0; i < parts.length; i++) {
+      cur = cur + sep + parts[i];
+      chain.push(cur);
+    }
+    var j = 0;
+    var step = function () {
+      if (j >= chain.length) { renderTree(); return; }
+      var d = chain[j++];
+      state.expanded[d] = true;
+      if (state.treeCache[d]) { step(); return; }
+      loadDir(d).then(step).catch(function () { renderTree(); });
+    };
+    step();
   }
 
   function loadDir(path) {
@@ -3656,9 +3703,8 @@
         paintMeta(r.view, r.state);
         setCaret(0, 0);
         closeQuick();
-        // On the phone the newly opened document usually sits in a collapsed
-        // sub-folder: expand down to it so the highlight is actually visible.
-        if (embedMode) expandToCurrent(); else renderTree();
+        // the panel must contain the document that just became current
+        revealCurrentFile();
       });
     };
     if (state.meta && state.meta.dirty && state.meta.path && state.autosave) {
@@ -5330,11 +5376,11 @@
     if (state.folder) {
       state.expanded[state.folder] = true;
       loadDir(state.folder).then(function () {
+        // On the phone the picked tree is already open: expand down to the
+        // document. On the desktop the panel opens where it was left and only
+        // follows a file when one is opened (revealCurrentFile).
         if (embedMode) expandToCurrent(); else renderTree();
       });
-    } else if (!embedMode) {
-      // first launch: the welcome note now lives in a real folder, show it
-      followCurrentFile();
     }
     paint(r.view);
     paintMeta(r.view, r.state);
