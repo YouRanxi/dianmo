@@ -1994,24 +1994,113 @@ body[data-theme="dark"] {
   margin-left: 10px;
 }
 
+/* ---------- print / PDF ----------
+   The sheet is designed here, not left to the browser: A4 with real margins,
+   paper-sized type, blocks that refuse to be sliced across a page, and none of
+   the app chrome. Chrome repeats nothing, so the title line is a normal block
+   at the top of page 1 rather than a running header. */
+
+#print-head { display: none; }
+
+@page {
+  size: A4;
+  margin: 18mm 16mm 20mm;
+}
+
 @media print {
-  #sidebar, #bar, #status, .code-tooltip, .md-table-tools, .ctx-menu, .quick, .settings {
+  #sidebar, #bar, #status, #mobile-bar, #side-backdrop, #tabs,
+  .code-tooltip, .md-table-tools, .ctx-menu, .line-menu, .tree-menu, .slash-menu,
+  .quick, .settings, .draft-banner, .side-backdrop {
     display: none !important;
   }
+
   html, body, #app, main, #scroller {
     height: auto !important;
     overflow: visible !important;
     background: #fff !important;
-    color: #000 !important;
+    color: #111 !important;
   }
+
+  #print-head {
+    display: block !important;
+    margin: 0 0 12pt;
+    padding-bottom: 6pt;
+    border-bottom: .5pt solid #d8dde3;
+    font: 9pt var(--ui);
+    color: #6b7280;
+    letter-spacing: .02em;
+  }
+
   #write {
-    max-width: 100% !important;
+    max-width: none !important;
+    width: auto !important;
     padding: 0 !important;
     margin: 0 !important;
+    font-size: 11pt;
+    line-height: 1.72;
+    color: #111;
   }
+
+  #write h1 { font-size: 20pt; margin: 0 0 10pt; }
+  #write h2 { font-size: 15pt; margin: 18pt 0 6pt; }
+  #write h3 { font-size: 12.5pt; margin: 13pt 0 4pt; }
+  #write h4 { font-size: 11pt; margin: 10pt 0 3pt; }
+  #write h1, #write h2, #write h3, #write h4 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  #write p, #write li { orphans: 3; widows: 3; }
+
+  #write a { color: #1450b4; text-decoration: none; }
+  #write a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 8.5pt;
+    color: #6b7280;
+  }
+
+  #write pre, #write blockquote, #write table, #write figure,
   .md-render-fence pre, .md-table-grid, .md-img-card {
     break-inside: avoid;
+    page-break-inside: avoid;
   }
+
+  #write pre, .md-render-fence pre {
+    background: #f6f7f9 !important;
+    border: .5pt solid #e3e6ea !important;
+    border-radius: 3pt;
+    padding: 7pt 9pt;
+    font-size: 9.5pt;
+    line-height: 1.55;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  #write table, .md-table-grid {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10pt;
+  }
+  #write th, #write td {
+    border: .5pt solid #d8dde3;
+    padding: 5pt 7pt;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  #write thead { display: table-header-group; }   /* header repeats per page */
+  #write tr { break-inside: avoid; page-break-inside: avoid; }
+
+  #write blockquote {
+    border-left: 3pt solid #ccd3db;
+    padding: 2pt 0 2pt 10pt;
+    color: #333;
+  }
+
+  #write img { max-width: 100%; height: auto; }
+  #write hr { border: 0; border-top: .5pt solid #d8dde3; margin: 14pt 0; }
+
+  /* carets, selection and hover marks have no place on paper */
+  .md-caret, .ghost-line, .md-cursor { display: none !important; }
+  #write * { background-image: none !important; }
 }
 
 /* ---------- mobile & narrow screen responsive layout ---------- */
@@ -2183,7 +2272,7 @@ body[data-theme="dark"] {
 .mobile-bar { display: none; }
 
 body.embed .mobile-bar {
-  display: flex;
+  display: none;               /* only while the keyboard is up */
   position: fixed;
   left: 0;
   right: 0;
@@ -2209,6 +2298,10 @@ body.embed .mobile-bar button {
   color: var(--fg);
   font: 500 13px var(--ui);
 }
+
+body.embed.kb-open .mobile-bar { display: flex; }
+
+body.embed.is-readonly .mobile-bar { display: none !important; }
 
 body.embed .mobile-bar button:active {
   background: var(--accent);
@@ -2305,6 +2398,12 @@ body.embed .tabs { display: none; }
   touch-action: pan-y;
   -webkit-touch-callout: none;
 }
+
+/* read-only: the page still reads like a document, it just stops accepting
+   input (contenteditable is dropped in JS), and the caret goes with it */
+body.is-readonly #write { cursor: default; }
+body.is-readonly .md-caret,
+body.is-readonly .caret { display: none; }
 
 .tree-row.is-dragging { opacity: .45; }
 
@@ -2592,6 +2691,12 @@ body.embed #conn.is-on::after { content: '●'; font-size: 11px; }
   touch-action: pan-y;
   -webkit-touch-callout: none;
 }
+
+/* read-only: the page still reads like a document, it just stops accepting
+   input (contenteditable is dropped in JS), and the caret goes with it */
+body.is-readonly #write { cursor: default; }
+body.is-readonly .md-caret,
+body.is-readonly .caret { display: none; }
 
 .tree-row.is-dragging { opacity: .45; }
 

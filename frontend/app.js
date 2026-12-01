@@ -48,7 +48,7 @@
     view: null, meta: null, active: -1, source: false,
     table: null, tableLines: {}, blockLines: {},
     keymap: {}, keymapDefaults: null, accelToCmd: {},
-    folder: "", treeCache: {}, expanded: {}, focus: false, typewriter: false, recent: [],
+    folder: "", treeCache: {}, expanded: {}, focus: false, typewriter: false, readonly: false, recent: [],
   treeFilter: "",
   sortBy: (localStorage.getItem("mdrs.sort") || "name"),
     autosave: true, token: ""
@@ -93,6 +93,56 @@
       syncBackdrop();
     }, 120);
   });
+
+  /// The phone shortcut bar only makes sense while the keyboard is up: it is
+  /// a row of markdown inserts and undo/redo. Show it when the editor takes
+  /// focus (that is what opens the keyboard) and take it away again on blur.
+  (function trackKeyboardForMobileBar() {
+    // embedMode is declared further down; decide it here instead of relying on
+    // hoisting (the var only becomes truthy after that assignment).
+    var embedded = /[?&]embed=1/.test(location.search) || !!nativeBridge;
+    if (!embedded) return;
+    var bar = document.getElementById("mobile-bar");
+    if (!bar) return;
+    // The editor is focused once at boot to place the caret; that is not the
+    // user asking for a keyboard, so the bar stays hidden until a real touch.
+    var armed = false;
+    var show = function () { document.body.classList.add("kb-open"); };
+    var hide = function () { document.body.classList.remove("kb-open"); };
+
+    // A tap into the text (or onto the bar itself) is the only thing that opens
+    // a keyboard; the focus the app sets at boot does not count.
+    document.addEventListener("touchstart", function (ev) {
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (t.closest("#write") || t.closest("#mobile-bar")) {
+        armed = true;
+        show();
+      }
+    }, { passive: true });
+    var editor = document.getElementById("write");
+    if (editor) {
+      editor.addEventListener("focus", function () { if (armed) show(); });
+      editor.addEventListener("blur", function () {
+        // a tap on the bar must not count as leaving the editor
+        setTimeout(function () {
+          var active = document.activeElement;
+          if (!active || active === document.body || active === editor) hide();
+        }, 150);
+      });
+    }
+    // some shells shrink the visual viewport instead of resizing the layout
+    var vv = window.visualViewport;
+    if (vv) {
+      var check = function () {
+        if (window.innerHeight - vv.height > 140) show();
+      };
+      vv.addEventListener("resize", check);
+    }
+    // keep focus (and the keyboard) when a button is pressed
+    bar.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
+    hide();
+  })();
 
   // Embedded (Android WebView) mode: there is no filesystem picker and no
   // download folder, so the path-based affordances are removed.
@@ -1357,7 +1407,7 @@
     { id: "quickOpen", label: "快速打开", group: "文件" },
     { id: "toggleSource", label: "源码模式", group: "视图" },
     { id: "focusMode", label: "专注模式", group: "视图" },
-    { id: "typewriterMode", label: "打字机模式", group: "视图" },
+    { id: "readonlyMode", label: "只读模式", group: "视图" },
     { id: "toggleSidebar", label: "折叠侧栏", group: "视图" },
     { id: "bold", label: "粗体", group: "行内" },
     { id: "italic", label: "斜体", group: "行内" },
@@ -1398,7 +1448,7 @@
     quickOpen: function () { openQuick(); },
     toggleSource: function () { toggleSource(); },
     focusMode: function () { toggleFocusMode(); },
-    typewriterMode: function () { toggleTypewriterMode(); },
+    readonlyMode: function () { toggleReadonly(); },
     toggleSidebar: function () {
       toggleSidebar();
     },
@@ -3954,8 +4004,8 @@
   function syncModeButtons() {
     var fBtn = document.getElementById("btn-focus");
     if (fBtn) fBtn.className = "status-btn icon-only" + (state.focus ? " is-on" : "");
-    var tBtn = document.getElementById("btn-typewriter");
-    if (tBtn) tBtn.className = "status-btn icon-only" + (state.typewriter ? " is-on" : "");
+    var rBtn = document.getElementById("btn-readonly");
+    if (rBtn) rBtn.className = "status-btn icon-only" + (state.readonly ? " is-on" : "");
   }
 
   function toggleFocusMode() {
@@ -3978,11 +4028,21 @@
     if (Math.abs(delta) > 20) scroller.scrollTop += delta;
   }
 
-  function toggleTypewriterMode() {
-    state.typewriter = !state.typewriter;
-    setModeClass("typewriter", state.typewriter);
+  /// Read-only: the page still renders, scrolls and can be searched, but the
+  /// editor stops accepting input. Dropping contenteditable is the guard that
+  /// matters — it stops composition, pasting and every key that would have
+  /// changed the text.
+  function applyReadonly() {
+    if (!write) return;
+    write.setAttribute("contenteditable", state.readonly ? "false" : "true");
+    document.body.classList.toggle("is-readonly", state.readonly);
     syncModeButtons();
-    try { localStorage.setItem("mdrs.typewriter", state.typewriter ? "1" : "0"); } catch (e) {}
+  }
+
+  function toggleReadonly() {
+    state.readonly = !state.readonly;
+    applyReadonly();
+    try { localStorage.setItem("mdrs.readonly", state.readonly ? "1" : "0"); } catch (e) {}
   }
 
   // ----- wiring -----
@@ -4868,16 +4928,43 @@
     });
   }
 
+  /// Print the document as a sheet, not as a screenshot of the app.
+  ///
+  /// @media print does the layout (A4, serif sizes, no split blocks); this only
+  /// adds the title line and a date, and names the file so "save as PDF"
+  /// suggests the note instead of "document".
+  function printDoc() {
+    var raw = (state.meta && state.meta.path) ? baseName(state.meta.path) : (document.title || "");
+    var title = raw.replace(/\.md$/i, "");
+    var head = document.getElementById("print-head");
+    if (!head) {
+      head = el("div", "print-head");
+      head.id = "print-head";
+      document.body.appendChild(head);
+    }
+    var d = new Date();
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    head.textContent = title + "\u2003\u00b7\u2003" + d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+    var before = document.title;
+    if (title) document.title = title;
+    var restore = function () {
+      document.title = before;
+      window.removeEventListener("afterprint", restore);
+    };
+    window.addEventListener("afterprint", restore);
+    setTimeout(function () { window.print(); }, 30);
+  }
+
   var exportPdfBtn = document.getElementById("btn-export-pdf");
   if (exportPdfBtn) {
     exportPdfBtn.addEventListener("click", function () {
-      // Print to PDF: Android uses the system spooler, desktop uses the
-      // browser's own dialog. @media print supplies the page layout.
+      // Android spools through the system print service, which renders the same
+      // page (and therefore the same @media print layout).
       if (embedMode && nativeBridge && nativeBridge.exportPdf) {
         nativeBridge.exportPdf();
         return;
       }
-      window.print();
+      printDoc();
     });
   }
 
@@ -5220,7 +5307,7 @@
   document.getElementById("btn-save").addEventListener("click", save);
   document.getElementById("btn-export").addEventListener("click", exportHtml);
   var pdfBtn = document.getElementById("btn-pdf");
-  if (pdfBtn) pdfBtn.addEventListener("click", function () { window.print(); });
+  if (pdfBtn) pdfBtn.addEventListener("click", printDoc);
   var autoSaveBtn = document.getElementById("btn-autosave");
   if (autoSaveBtn) autoSaveBtn.addEventListener("click", function () { setAutoSaveUi(!state.autosave); });
   sourceBtn.addEventListener("click", toggleSource);
@@ -5432,8 +5519,8 @@
   }
   var focusBtn = document.getElementById("btn-focus");
   if (focusBtn) focusBtn.addEventListener("click", toggleFocusMode);
-  var twBtn = document.getElementById("btn-typewriter");
-  if (twBtn) twBtn.addEventListener("click", toggleTypewriterMode);
+  var roBtn = document.getElementById("btn-readonly");
+  if (roBtn) roBtn.addEventListener("click", toggleReadonly);
   var zOutBtn = document.getElementById("btn-zoom-out");
   if (zOutBtn) zOutBtn.addEventListener("click", function () { setZoom(currentZoom - 1); });
   var zInBtn = document.getElementById("btn-zoom-in");
@@ -5442,6 +5529,9 @@
   if (zResetBtn) zResetBtn.addEventListener("click", function () { setZoom(17); });
 
   document.addEventListener("keydown", function (ev) {
+    // the titles on those two buttons promise these keys
+    if (ev.key === "F9") { ev.preventDefault(); toggleReadonly(); return; }
+    if (ev.key === "F8") { ev.preventDefault(); toggleFocusMode(); return; }
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
       if (ev.key === "=" || ev.key === "+") {
         ev.preventDefault();
@@ -5564,7 +5654,7 @@
     try {
       state.folder = localStorage.getItem("mdrs.folder") || "";
       state.focus = localStorage.getItem("mdrs.focus") === "1";
-      state.typewriter = localStorage.getItem("mdrs.typewriter") === "1";
+      state.readonly = localStorage.getItem("mdrs.readonly") === "1";
       setAutoSaveUi(localStorage.getItem("mdrs.autosave") !== "0");
       applyStylePreset(localStorage.getItem("mdrs.style") || "paper");
       applyThemeMode(localStorage.getItem("mdrs.theme") || "system");
@@ -5572,7 +5662,7 @@
       if (!isNaN(savedZoom)) setZoom(savedZoom);
     } catch (e) {}
     setModeClass("focus-mode", state.focus);
-    setModeClass("typewriter", state.typewriter);
+    applyReadonly();
     syncModeButtons();
     if (nativeBridge && nativeBridge.treeRoot) {
       var grantedRoot = nativeBridge.treeRoot();
