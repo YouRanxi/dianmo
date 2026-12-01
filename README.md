@@ -281,6 +281,8 @@ powershell -File android\build.ps1 -Rust -AllAbis   # 连 x86_64 一起出，给
 
 `android/build.ps1` 是不依赖 Gradle 的最小流水线：`javac` → `d8` → `aapt2 compile/link` → 打进 dex 与 `lib/<abi>/libmdrs.so` → `zipalign` → `apksigner`（用 `~/.android/debug.keystore`）。版本号写在 `AndroidManifest.xml` 里——**aapt2 的 `--version-code/--version-name` 不会覆盖清单里已有的值**，这点踩过。
 
+> **`versionCode` 每次发布必须比上一版大**（Android 只认这个数，不看 `versionName`；相等或更小会被系统拒绝安装，提示「已安装更高版本」）。历史值：1.8.4=44、1.8.5=45、1.8.6=46、1.8.7=47。构建脚本现在以清单为准，不再用默认值覆盖，所以发版前先把清单里的 `versionCode` 加一。
+
 ## 移动端（原生 View 版）
 
 APK 不是 WebView 套壳：`MainActivity` 用原生 View 渲染，解析交给 JNI 里的 `mdcore`（`nativeParse`）。这一轮的体验修正：
