@@ -179,9 +179,15 @@ public class MainActivity extends Activity {
         // The phone build renders the same HTML editor the desktop uses; the
         // parsing stays in Rust behind nativeApi(). The native View UI remains
         // as a fallback if the WebView cannot start.
-        try {
-            nativeOpen(defaultFile.getAbsolutePath());
-        } catch (Throwable ignored) {
+        //
+        // Open the document the user was in last time. Starting over in the
+        // built-in note every launch is the phone's version of "landing in the
+        // default folder": it is never the file you were reading.
+        if (!restoreLastDocument()) {
+            try {
+                nativeOpen(defaultFile.getAbsolutePath());
+            } catch (Throwable ignored) {
+            }
         }
         if (!buildWebUi()) {
             buildNativeUi();
@@ -347,12 +353,33 @@ public class MainActivity extends Activity {
     }
 
     /** Load a document the user picked through SAF into the Rust session. */
+    /// Reopen the document from the previous session. Returns false (and forgets
+    /// it) when the file or its permission is gone, so the caller falls back to
+    /// the built-in note.
+    private boolean restoreLastDocument() {
+        String last = prefs().getString("lastDocUri", "");
+        if (last.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(last);
+            String text = readUriText(uri);
+            currentDocUri = uri;
+            currentDocName = displayNameOf(uri);
+            nativeOpenTextAt(text, last);
+            return true;
+        } catch (Throwable t) {
+            android.util.Log.w("mdrs", "cannot reopen " + last + ": " + t);
+            prefs().edit().remove("lastDocUri").apply();
+            return false;
+        }
+    }
+
     private void loadPicked(Uri uri) {
         try {
             String text = readUriText(uri);
             currentDocUri = uri;
             currentDocName = displayNameOf(uri);
             nativeOpenTextAt(text, uri.toString());
+            prefs().edit().putString("lastDocUri", uri.toString()).apply();
             // Called from the JavaBridge thread; WebView methods are UI-thread only.
             runOnUiThread(new Runnable() {
                 @Override public void run() {
@@ -427,6 +454,7 @@ public class MainActivity extends Activity {
                     : saveFlags);
             currentDocUri = uri;
             currentDocName = displayNameOf(uri);
+            prefs().edit().putString("lastDocUri", uri.toString()).apply();
             String text = "";
             try {
                 org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
@@ -1074,6 +1102,7 @@ public class MainActivity extends Activity {
             if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
                 currentDocUri = null;
                 currentDocName = "";
+                prefs().edit().remove("lastDocUri").apply();
             }
             return "{\"ok\":true}";
         } catch (Throwable t) {
