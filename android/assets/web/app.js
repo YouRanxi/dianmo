@@ -404,6 +404,73 @@
   var VIRTUAL_LINES = 3000;
   var WINDOW_SIZE = 400;
 
+  /// Splice a windowed view response into the full view the client holds.
+  /// The server sends only the lines (and blocks/tables/rendered blocks) that
+  /// touch the requested range; everything else stays as it was.
+  function mergeViewWindow(win) {
+    var v = state.view;
+    if (!v || !v.lines || !win || !win.windowed) return v;
+    var from = Math.max(0, Math.min(win.from || 0, v.lines.length));
+    var to = Math.max(from, Math.min(win.to || 0, v.lines.length));
+    var merged = v.lines.slice(0, from).concat(win.lines || [], v.lines.slice(to));
+    if (win.total !== merged.length) {
+      // the line count moved: what we knew below the window no longer lines up,
+      // so mark it unknown and fetch it when it scrolls into view
+      merged = merged.slice(0, win.total);
+      for (var i = merged.length; i < win.total; i++) {
+        merged.push({ n: i, cls: "", runs: [], unknown: true });
+      }
+    }
+    v.lines = merged;
+    var splice = function (oldArr, newArr) {
+      var kept = (oldArr || []).filter(function (x) { return x.end <= from || x.start >= to; });
+      return kept.concat(newArr || []).sort(function (a, b) { return a.start - b.start; });
+    };
+    v.blocks = splice(v.blocks, win.blocks);
+    v.tables = splice(v.tables, win.tables);
+    v.render_blocks = splice(v.render_blocks, win.render_blocks);
+    if (win.title) v.title = win.title;
+    if (win.stats) v.stats = win.stats;
+    v.active = win.active;
+    return v;
+  }
+
+  var unknownLoading = false;
+  /// True when [start,end) contains lines the server replaced with placeholders.
+  function hasUnknown(start, end) {
+    var lines = (state.view && state.view.lines) || [];
+    for (var i = Math.max(0, start); i < Math.min(end, lines.length); i++) {
+      if (lines[i] && lines[i].unknown) return true;
+    }
+    return false;
+  }
+
+  /// Fill a placeholder range from the server, then repaint once.
+  function loadUnknownWindow(start, end) {
+    if (unknownLoading) return;
+    unknownLoading = true;
+    api("/api/view", { from: start, to: end, active: state.active }).then(function (r) {
+      unknownLoading = false;
+      if (!r || !r.view || !r.view.windowed) return;
+      mergeViewWindow(r.view);
+      paint(state.view);
+    }).catch(function () { unknownLoading = false; });
+  }
+
+  var outlineTimer = 0;
+  /// Windowed responses carry no outline; refresh it once typing pauses.
+  function scheduleOutlineRefresh() {
+    clearTimeout(outlineTimer);
+    outlineTimer = setTimeout(function () {
+      api("/api/meta", { active: state.active }).then(function (r) {
+        if (!r || !state.view) return;
+        if (r.outline) state.view.outline = r.outline;
+        if (r.stats) state.view.stats = r.stats;
+        renderOutline(state.view);
+      });
+    }, 450);
+  }
+
   function blockAtLine(view, idx) {
     var blocks = view.blocks || [];
     for (var i = 0; i < blocks.length; i++) {
@@ -440,6 +507,12 @@
     if (!view || !view.lines) return;
     var t0 = performance.now();
     state.view = view;
+    // a windowed edit can leave the far side of the document as placeholders;
+    // pull the part that is about to be shown instead of rendering blanks
+    var need = computeWindow(view, state.active >= 0 ? state.active : 0);
+    if (need && hasUnknown(need.start, need.end)) {
+      loadUnknownWindow(need.start, need.end);
+    }
     state.table = null;
 
     // the server marks the active line in the payload; prefer it over local state
@@ -1067,14 +1140,27 @@
     inFlight = true;
     waiting = false;
     var savedTop = scroller.scrollTop;
-    return api("/api/edit", { text: text, active: caret.line }).then(function (r) {
+    // big documents: ask for the visible window only, and splice the answer
+    var win = state.view && state.view.lines ? computeWindow(state.view, caret.line) : null;
+    var body = { text: text, active: caret.line };
+    if (win) {
+      body.from = win.start;
+      body.to = win.end;
+    }
+    return api("/api/edit", body).then(function (r) {
       inFlight = false;
       if (my !== editSeq) return r;
       if (r.error) {
         setConn(false);
         return r;
       }
-      paint(r.view);
+      if (r.view && r.view.windowed) {
+        mergeViewWindow(r.view);
+        paint(state.view);
+        scheduleOutlineRefresh();
+      } else {
+        paint(r.view);
+      }
       paintMeta(r.view, r.state);
       setCaret(domIndexOf(caret.line), caret.col, caret.noScroll);
       if (caret.noScroll) scroller.scrollTop = savedTop;
@@ -1577,11 +1663,20 @@
     var pos = caretPos();
     var src = srcLine(pos.line);
     var body = readText();
-    api("/api/edit", { text: body, active: src }).then(function (r) {
+    var win = state.view && state.view.lines ? computeWindow(state.view, src) : null;
+    var payload = { text: body, active: src };
+    if (win) { payload.from = win.start; payload.to = win.end; }
+    api("/api/edit", payload).then(function (r) {
       inFlight = false;
       if (my === editSeq && !r.error) {
-        paint(r.view);
-        paintMeta(r.view, r.state);
+        if (r.view && r.view.windowed) {
+          mergeViewWindow(r.view);
+          paint(state.view);
+          scheduleOutlineRefresh();
+        } else {
+          paint(r.view);
+        }
+        paintMeta(state.view, r.state);
         setCaret(domIndexOf(src), pos.col);
       }
       if (waiting) flushTyping();

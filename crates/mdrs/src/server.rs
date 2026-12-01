@@ -340,6 +340,59 @@ impl Session {
         serde_json::to_value(self.engine.state()).unwrap_or(Value::Null)
     }
 
+    /// A slice of the view, for documents too large to ship whole.
+    ///
+    /// Everything below `lines` carries absolute line indices (`start`/`end`),
+    /// so sending only the entries that touch the window lets the client splice
+    /// the answer into the full view it already holds.
+    fn view_window_json(&self, active: Option<usize>, from: usize, to: usize, margin: usize) -> Value {
+        let view = if self.source {
+            self.engine.source_view(active)
+        } else {
+            self.engine.view(active)
+        };
+        let total = view.lines.len();
+        let start = from.saturating_sub(margin).min(total);
+        let end = to.saturating_add(margin).min(total).max(start);
+        let hits = |s: usize, e: usize| s < end && e > start;
+        let blocks: Vec<_> = view.blocks.iter().filter(|b| hits(b.start, b.end)).cloned().collect();
+        let tables: Vec<_> = view.tables.iter().filter(|t| hits(t.start, t.end)).cloned().collect();
+        let render_blocks: Vec<_> = view
+            .render_blocks
+            .iter()
+            .filter(|r| hits(r.start, r.end))
+            .cloned()
+            .collect();
+        json!({
+            "windowed": true,
+            "from": start,
+            "to": end,
+            "total": total,
+            "lines": &view.lines[start..end],
+            "blocks": blocks,
+            "tables": tables,
+            "render_blocks": render_blocks,
+            "title": view.title,
+            "stats": view.stats,
+            "active": view.active,
+        })
+    }
+
+    /// The outline and counters alone; refreshed once typing pauses.
+    fn meta_json(&self, active: Option<usize>) -> Value {
+        let view = if self.source {
+            self.engine.source_view(active)
+        } else {
+            self.engine.view(active)
+        };
+        json!({
+            "outline": view.outline,
+            "stats": view.stats,
+            "title": view.title,
+            "total": view.lines.len(),
+        })
+    }
+
     fn snapshot(&self, active: Option<usize>) -> Value {
         json!({
             "text": self.engine.text(),
@@ -810,7 +863,19 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             let active = active_of(&v);
             let mut s = lock_session(&session);
             s.engine.apply(text);
+            let (from, to, windowed) = window_of(&v, &s);
+            if windowed {
+                let view = s.view_window_json(active, from, to, WINDOW_MARGIN);
+                let payload = json!({ "view": view, "state": s.state_json(), "source": s.source });
+                return (200, "application/json", payload.to_string());
+            }
             (200, "application/json", s.edit_response(active).to_string())
+        }),
+
+        ("POST", "/api/meta") => with_json(body, |v| {
+            let active = active_of(&v);
+            let s = lock_session(&session);
+            (200, "application/json", s.meta_json(active).to_string())
         }),
         ("POST", "/api/mode/toggle") => with_json(body, |v| {
             let active = active_of(&v);
@@ -828,7 +893,13 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         ("POST", "/api/view") => with_json(body, |v| {
             let active = active_of(&v);
             let s = lock_session(&session);
-            let payload = json!({ "view": s.view_json(active), "state": s.state_json() });
+            let (from, to, windowed) = window_of(&v, &s);
+            let view = if windowed {
+                s.view_window_json(active, from, to, WINDOW_MARGIN)
+            } else {
+                s.view_json(active)
+            };
+            let payload = json!({ "view": view, "state": s.state_json() });
             (200, "application/json", payload.to_string())
         }),
         ("POST", "/api/undo") => with_json(body, |v| {
@@ -1293,6 +1364,22 @@ fn snapshot_of(s: &Session, text: &str, active: Option<usize>) -> (u16, &'static
         "source": s.source,
     });
     (200, "application/json", payload.to_string())
+}
+
+/// Above this many bytes the view is sent as a window instead of whole:
+/// serialising a million characters took ~1 s per keystroke.
+const BIG_DOC: usize = 200_000;
+/// Extra lines either side of the requested window, so a keystroke near an
+/// edge does not cost another round trip.
+const WINDOW_MARGIN: usize = 400;
+
+/// The line window the client asked for, and whether sending only that window
+/// is worth it for the current document.
+fn window_of(v: &Value, s: &Session) -> (usize, usize, bool) {
+    let from = v.get("from").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let to = v.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let big = s.engine.text().len() > BIG_DOC;
+    (from, to, big && to > from)
 }
 
 fn active_of(v: &Value) -> Option<usize> {
