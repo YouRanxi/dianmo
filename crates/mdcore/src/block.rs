@@ -28,7 +28,7 @@ pub enum BlockKind {
     Blank,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub kind: BlockKind,
     /// Inclusive 0-based line range.
@@ -170,144 +170,128 @@ pub fn is_toc(line: &str) -> bool {
 
 /// Parse the whole document into blocks.
 pub fn parse_blocks(lines: &[&str]) -> Vec<Block> {
-    let mut out: Vec<Block> = Vec::new();
     let n = lines.len();
+    let mut out: Vec<Block> = Vec::new();
     let mut i = 0usize;
+    while i < n {
+        let (b, next) = parse_block_at(lines, i);
+        out.push(b);
+        i = next.max(i + 1);
+    }
+    out
+}
+
+/// Classify the single block that starts at line `i`, and return it with the
+/// index of the line that follows it.
+///
+/// This is the whole of `parse_blocks`'s grammar, factored out so a parse can be
+/// resumed at any line: the classification only ever reads `lines[i..]`, and the
+/// lookahead it does (a fence's closing line, a table's rows) never reaches past
+/// the block it returns. A block therefore depends on the line it starts at and
+/// on nothing before it — which is what makes the incremental reparse in
+/// `incremental` sound.
+pub fn parse_block_at(lines: &[&str], i: usize) -> (Block, usize) {
+    let n = lines.len();
+    let line = lines[i];
+    let trim = line.trim();
+    let indent = indent_width(line);
 
     // YAML front matter only when it opens on line 0.
-    if n > 0 && lines[0].trim() == "---" {
+    if i == 0 && trim == "---" {
         if let Some(close) = (1..n).find(|&j| {
             let t = lines[j].trim();
             t == "---" || t == "..."
         }) {
-            out.push(Block { kind: BlockKind::FrontMatter, start: 0, end: close, indent: 0 });
-            i = close + 1;
+            return (Block { kind: BlockKind::FrontMatter, start: 0, end: close, indent: 0 }, close + 1);
         }
     }
 
-    while i < n {
-        let line = lines[i];
-        let trim = line.trim();
-        let indent = indent_width(line);
-
-        if trim.is_empty() {
-            out.push(Block::newb(BlockKind::Blank, i, indent));
-            i += 1;
-            continue;
-        }
-
-        if let Some((fc, flen, info)) = is_fence_open(line) {
-            let mut j = i + 1;
-            let mut closed = None;
-            while j < n {
-                let t = lines[j].trim_start();
-                let run = t.chars().take_while(|&c| c == fc).count();
-                if run >= flen && t[run..].trim().is_empty() {
-                    closed = Some(j);
-                    break;
-                }
-                j += 1;
-            }
-            let end = closed.unwrap_or_else(|| n.saturating_sub(1).max(i));
-            out.push(Block { kind: BlockKind::Fence { info, fence: fc, len: flen }, start: i, end, indent });
-            i = end + 1;
-            continue;
-        }
-
-        if trim == "$$" || (trim.starts_with("$$") && trim.ends_with("$$") && trim.len() >= 4) {
-            if trim != "$$" {
-                out.push(Block::newb(BlockKind::Math, i, indent));
-                i += 1;
-                continue;
-            }
-            let mut j = i + 1;
-            let mut end = n.saturating_sub(1).max(i);
-            while j < n {
-                if lines[j].trim_end().ends_with("$$") {
-                    end = j;
-                    break;
-                }
-                j += 1;
-            }
-            out.push(Block { kind: BlockKind::Math, start: i, end, indent });
-            i = end + 1;
-            continue;
-        }
-
-        if is_rule(line) {
-            out.push(Block::newb(BlockKind::Rule, i, indent));
-            i += 1;
-            continue;
-        }
-
-        if let Some(level) = heading_level(line) {
-            out.push(Block::newb(BlockKind::Heading(level), i, indent));
-            i += 1;
-            continue;
-        }
-
-        if trim.starts_with('>') {
-            out.push(Block::newb(BlockKind::Quote, i, indent));
-            i += 1;
-            continue;
-        }
-
-        if let Some(checked) = task_marker(line) {
-            out.push(Block::newb(BlockKind::Task { checked }, i, indent));
-            i += 1;
-            continue;
-        }
-
-        if ordered_marker(line) {
-            out.push(Block::newb(BlockKind::Ordered, i, indent));
-            i += 1;
-            continue;
-        }
-
-        if bullet_marker(line) {
-            out.push(Block::newb(BlockKind::Bullet, i, indent));
-            i += 1;
-            continue;
-        }
-
-        if is_toc(line) {
-            out.push(Block::newb(BlockKind::Toc, i, indent));
-            i += 1;
-            continue;
-        }
-
-        if is_footnote_def(line) {
-            out.push(Block::newb(BlockKind::FootnoteDef, i, indent));
-            i += 1;
-            continue;
-        }
-
-        // Table: header row followed by a delimiter row.
-        if trim.contains('|') && i + 1 < n && table_delimiter(lines[i + 1]) && lines[i + 1].contains('|') {
-            let mut j = i + 1;
-            while j + 1 < n && !lines[j + 1].trim().is_empty() && lines[j + 1].trim().contains('|') {
-                j += 1;
-            }
-            out.push(Block { kind: BlockKind::Table, start: i, end: j, indent });
-            i = j + 1;
-            continue;
-        }
-
-        if looks_like_html(line) {
-            let mut j = i;
-            while j + 1 < n && !lines[j + 1].trim().is_empty() {
-                j += 1;
-            }
-            out.push(Block { kind: BlockKind::Html, start: i, end: j, indent });
-            i = j + 1;
-            continue;
-        }
-
-        out.push(Block::newb(BlockKind::Paragraph, i, indent));
-        i += 1;
+    if trim.is_empty() {
+        return (Block::newb(BlockKind::Blank, i, indent), i + 1);
     }
 
-    out
+    if let Some((fc, flen, info)) = is_fence_open(line) {
+        let mut j = i + 1;
+        let mut closed = None;
+        while j < n {
+            let t = lines[j].trim_start();
+            let run = t.chars().take_while(|&c| c == fc).count();
+            if run >= flen && t[run..].trim().is_empty() {
+                closed = Some(j);
+                break;
+            }
+            j += 1;
+        }
+        let end = closed.unwrap_or_else(|| n.saturating_sub(1).max(i));
+        return (Block { kind: BlockKind::Fence { info, fence: fc, len: flen }, start: i, end, indent }, end + 1);
+    }
+
+    if trim == "$$" || (trim.starts_with("$$") && trim.ends_with("$$") && trim.len() >= 4) {
+        if trim != "$$" {
+            return (Block::newb(BlockKind::Math, i, indent), i + 1);
+        }
+        let mut j = i + 1;
+        let mut end = n.saturating_sub(1).max(i);
+        while j < n {
+            if lines[j].trim_end().ends_with("$$") {
+                end = j;
+                break;
+            }
+            j += 1;
+        }
+        return (Block { kind: BlockKind::Math, start: i, end, indent }, end + 1);
+    }
+
+    if is_rule(line) {
+        return (Block::newb(BlockKind::Rule, i, indent), i + 1);
+    }
+
+    if let Some(level) = heading_level(line) {
+        return (Block::newb(BlockKind::Heading(level), i, indent), i + 1);
+    }
+
+    if trim.starts_with('>') {
+        return (Block::newb(BlockKind::Quote, i, indent), i + 1);
+    }
+
+    if let Some(checked) = task_marker(line) {
+        return (Block::newb(BlockKind::Task { checked }, i, indent), i + 1);
+    }
+
+    if ordered_marker(line) {
+        return (Block::newb(BlockKind::Ordered, i, indent), i + 1);
+    }
+
+    if bullet_marker(line) {
+        return (Block::newb(BlockKind::Bullet, i, indent), i + 1);
+    }
+
+    if is_toc(line) {
+        return (Block::newb(BlockKind::Toc, i, indent), i + 1);
+    }
+
+    if is_footnote_def(line) {
+        return (Block::newb(BlockKind::FootnoteDef, i, indent), i + 1);
+    }
+
+    // Table: header row followed by a delimiter row.
+    if trim.contains('|') && i + 1 < n && table_delimiter(lines[i + 1]) && lines[i + 1].contains('|') {
+        let mut j = i + 1;
+        while j + 1 < n && !lines[j + 1].trim().is_empty() && lines[j + 1].trim().contains('|') {
+            j += 1;
+        }
+        return (Block { kind: BlockKind::Table, start: i, end: j, indent }, j + 1);
+    }
+
+    if looks_like_html(line) {
+        let mut j = i;
+        while j + 1 < n && !lines[j + 1].trim().is_empty() {
+            j += 1;
+        }
+        return (Block { kind: BlockKind::Html, start: i, end: j, indent }, j + 1);
+    }
+
+    (Block::newb(BlockKind::Paragraph, i, indent), i + 1)
 }
 
 /// Per-line role inside its block, used by the renderer.

@@ -34,7 +34,15 @@ impl Doc {
 
     pub fn replace(&mut self, raw: &str) {
         let crlf = raw.contains("\r\n") || self.crlf;
-        self.text = raw.replace("\r\n", "\n").replace('\r', "\n");
+        if raw.contains('\r') {
+            self.text = raw.replace("\r\n", "\n").replace('\r', "\n");
+        } else {
+            // The common case (the editor always posts LF text): two full
+            // `replace` passes allocated a fresh copy of a million-character
+            // document on every keystroke for nothing.
+            self.text.clear();
+            self.text.push_str(raw);
+        }
         self.crlf = crlf;
         self.reindex();
     }
@@ -69,6 +77,11 @@ impl Doc {
 
     pub fn line_offset(&self, i: usize) -> usize {
         *self.line_starts.get(i).unwrap_or(&self.text.len())
+    }
+
+    /// Byte offset of every line start, for callers that diff two documents.
+    pub fn line_starts(&self) -> &[usize] {
+        &self.line_starts
     }
 
     pub fn line_of_offset(&self, offset: usize) -> usize {

@@ -350,18 +350,47 @@ pub fn build(doc: &Doc, active: Option<usize>) -> View {
     build_range(doc, active, 0, usize::MAX)
 }
 
+/// [`build`] with a block structure the caller already has (see `Engine::blocks`).
+pub fn build_with_blocks(doc: &Doc, active: Option<usize>, blocks: &[crate::block::Block]) -> View {
+    let lines = doc.lines();
+    build_range_inner(doc, active, 0, usize::MAX, &lines, blocks)
+}
+
 /// Same as [`build`], but only the lines in `[from, to)` are rendered.
 ///
 /// Rendering a line allocates its runs; on a million-character document that
 /// is the whole cost of a keystroke, and only the window is ever sent.
 pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> View {
     let lines = doc.lines();
+    let blocks = block::parse_blocks(&lines);
+    build_range_inner(doc, active, from, to, &lines, &blocks)
+}
+
+/// [`build_range`] with a block structure the caller already has.
+pub fn build_range_with_blocks(
+    doc: &Doc,
+    active: Option<usize>,
+    from: usize,
+    to: usize,
+    blocks: &[crate::block::Block],
+) -> View {
+    let lines = doc.lines();
+    build_range_inner(doc, active, from, to, &lines, blocks)
+}
+
+fn build_range_inner(
+    doc: &Doc,
+    active: Option<usize>,
+    from: usize,
+    to: usize,
+    lines: &[&str],
+    blocks: &[crate::block::Block],
+) -> View {
     let total = lines.len();
     let start = from.min(total);
     let end = to.min(total).max(start);
     let windowed = end < total || start > 0;
-    let blocks = block::parse_blocks(&lines);
-    let roles = line_roles(&blocks, total);
+    let roles = line_roles(blocks, total);
     let mut out: Vec<LineView> = Vec::with_capacity(end - start);
 
     for n in start..end {
@@ -421,7 +450,7 @@ pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> 
 
     // the outline is a whole-document product; a window does not need it and
     // /api/meta serves it separately
-    let outline = if windowed { Vec::new() } else { outline::build(&blocks, &lines) };
+    let outline = if windowed { Vec::new() } else { outline::build(blocks, lines) };
     let stats = stats::compute(doc);
     let title = outline
         .iter()
@@ -433,7 +462,7 @@ pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> 
         });
 
     let mut tables = Vec::new();
-    for b in &blocks {
+    for b in blocks {
         if !matches!(b.kind, BlockKind::Table) {
             continue;
         }
@@ -455,7 +484,7 @@ pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> 
     }
 
     let mut render_blocks = Vec::new();
-    for b in &blocks {
+    for b in blocks {
         if b.start >= end || b.end < start {
             continue;
         }
@@ -525,7 +554,7 @@ pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> 
             })
             .collect()
     } else {
-        block_infos(&blocks)
+        block_infos(blocks)
     };
     View { lines: out, outline, stats, title, active, blocks: infos, tables, render_blocks }
 }

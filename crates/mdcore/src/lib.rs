@@ -16,6 +16,7 @@ pub mod block;
 pub mod document;
 pub mod export;
 pub mod history;
+pub mod incremental;
 pub mod inline;
 pub mod outline;
 pub mod render;
@@ -55,6 +56,11 @@ pub struct Engine {
     /// Cached "text differs from what was saved". Hashing a million-character
     /// document on every keystroke cost more than the edit itself.
     dirty_cache: std::cell::Cell<Option<bool>>,
+    /// Block structure of the current text. Kept in step with the document by
+    /// `apply`, which reparses only the blocks an edit touched instead of the
+    /// whole file — the largest single piece of a keystroke on a
+    /// million-character document before this cache existed.
+    blocks: Vec<block::Block>,
 }
 
 fn digest(s: &str) -> u64 {
@@ -65,13 +71,16 @@ fn digest(s: &str) -> u64 {
 
 impl Engine {
     pub fn new(text: &str) -> Self {
+        let doc = Doc::new(text);
+        let blocks = block::parse_blocks(&doc.lines());
         Engine {
-            doc: Doc::new(text),
+            doc,
             hist: history::History::new(200),
             path: None,
             saved_hash: digest(text),
             version: 0,
             dirty_cache: std::cell::Cell::new(Some(false)),
+            blocks,
         }
     }
 
@@ -111,12 +120,21 @@ impl Engine {
     }
 
     /// Replace the document text from an edit, recording history first.
+    ///
+    /// The block structure is carried over: only the blocks the edit touched are
+    /// reparsed, and the blocks after them are shifted by the line delta
+    /// (`incremental::patch`). When that cannot be done safely it falls back to
+    /// parsing the whole document.
     pub fn apply(&mut self, text: &str) {
         if text == self.doc.text() {
             return;
         }
+        let patched = incremental::patch_in_place(self.doc.text(), self.doc.line_starts(), &mut self.blocks, text);
         self.hist.record(self.doc.text());
         self.doc.replace(text);
+        if patched.is_none() {
+            self.blocks = block::parse_blocks(&self.doc.lines());
+        }
         self.version += 1;
         self.dirty_cache.set(None);
     }
@@ -126,6 +144,8 @@ impl Engine {
         let current = self.doc.text().to_string();
         let prev = self.hist.undo(&current)?;
         self.doc.replace(&prev);
+        // An undo can jump anywhere, so there is no edited region to reuse.
+        self.blocks = block::parse_blocks(&self.doc.lines());
         self.version += 1;
         self.dirty_cache.set(None);
         Some(prev)
@@ -135,6 +155,7 @@ impl Engine {
         let current = self.doc.text().to_string();
         let next = self.hist.redo(&current)?;
         self.doc.replace(&next);
+        self.blocks = block::parse_blocks(&self.doc.lines());
         self.version += 1;
         self.dirty_cache.set(None);
         Some(next)
@@ -217,15 +238,20 @@ impl Engine {
         }
     }
 
-    pub fn view(&self, active: Option<usize>) -> View {
-        render::build(&self.doc, active)
+    /// The cached block structure of the current text.
+    pub fn blocks(&self) -> &[block::Block] {
+        &self.blocks
     }
 
-    /// Only the lines in `[from, to)` are rendered; the rest of the document
-    /// is still parsed for block structure, which is what keeps a keystroke
-    /// cheap on a million-character document.
+    pub fn view(&self, active: Option<usize>) -> View {
+        render::build_with_blocks(&self.doc, active, &self.blocks)
+    }
+
+    /// Only the lines in `[from, to)` are rendered, and the block structure is
+    /// the cached one (see `apply`), so a keystroke on a million-character
+    /// document costs neither a full parse nor a full render.
     pub fn view_window(&self, active: Option<usize>, from: usize, to: usize) -> View {
-        render::build_range(&self.doc, active, from, to)
+        render::build_range_with_blocks(&self.doc, active, from, to, &self.blocks)
     }
 
     pub fn line_count(&self) -> usize {
@@ -238,8 +264,8 @@ impl Engine {
     /// throw the lines away; on a million characters that was 240 ms.
     pub fn meta(&self) -> (Vec<crate::outline::Heading>, crate::stats::Stats, String, usize) {
         let lines = self.doc.lines();
-        let blocks = crate::block::parse_blocks(&lines);
-        let outline = crate::outline::build(&blocks, &lines);
+        let blocks = &self.blocks;
+        let outline = crate::outline::build(blocks, &lines);
         let title = outline
             .iter()
             .find(|h| h.level == 1)
@@ -270,9 +296,7 @@ impl Engine {
 
     /// Bounds and kind of the block containing a line.
     pub fn block_at(&self, line: usize) -> Option<(usize, usize, &'static str)> {
-        let lines = self.doc.lines();
-        let blocks = block::parse_blocks(&lines);
-        blocks
+        self.blocks
             .iter()
             .find(|b| (b.start..=b.end).contains(&line))
             .map(|b| (b.start, b.end, render::kind_name(&b.kind)))
@@ -281,8 +305,7 @@ impl Engine {
     /// Parse the table block containing a line.
     pub fn table_at(&self, line: usize) -> Option<(table::Table, usize, usize)> {
         let lines = self.doc.lines();
-        let blocks = block::parse_blocks(&lines);
-        let b = blocks.iter().find(|b| (b.start..=b.end).contains(&line))?;
+        let b = self.blocks.iter().find(|b| (b.start..=b.end).contains(&line))?;
         if !matches!(b.kind, block::BlockKind::Table) {
             return None;
         }
