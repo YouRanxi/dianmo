@@ -514,7 +514,7 @@
       if (embedMode) {
         titleEl.textContent = (view.title || "未命名") + (meta.dirty ? " •" : "");
       }
-      var pText = meta.displayPath || meta.path || "未保存";
+      var pText = readablePath(meta.path) || "未保存";
       pathEl.innerHTML =
         '<svg viewBox="0 0 16 16"><path d="M4 2.2h5.5L12.8 5.5v8.3a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z"/><path d="M9.2 2.2v3.5h3.5"/></svg>' +
         '<span></span>';
@@ -3443,7 +3443,7 @@
   /// alone can never show where the editor is; this block always can.
   function renderCurrentFileBlock() {
     var meta = state.meta || {};
-    var shown = meta.displayPath || meta.path || "";
+    var shown = readablePath(meta.path);
     if (!shown) return;
     var name = shown.split(/[\\/]/).pop() || "未命名";
     var box = el("div", "files-current");
@@ -3504,6 +3504,48 @@
     renderDir(state.folder, 0);
   }
 
+  /// Turn the document identity into something a person can read.
+  ///
+  /// Android hands the SAF URI over as the document path:
+  ///   content://com.android.externalstorage.documents/tree/primary%3AREADNOTE
+  ///     /document/primary%3AREADNOTE%2F%E7%AC%AC%E4%B8%80%E7%AB%A0%2Fnote.md
+  /// which is correct but unreadable, and a shell-side patch would have to be
+  /// repeated on every reply (edit responses come straight from the engine).
+  /// Doing it here covers boot, open, save, edit and undo at once.
+  function readablePath(p) {
+    if (!p) return "";
+    if (!embedMode) return p;   // desktop paths are already readable as-is
+    if (p.indexOf("content://") !== 0) {
+      var m = /[\\/]files[\\/](?:notes[\\/])?(.+)$/.exec(p);
+      if (m) return "内部笔记/" + m[1];
+      return p;
+    }
+    try {
+      var decoded = decodeURIComponent(p);
+      var i = decoded.lastIndexOf("/document/");
+      if (i >= 0) decoded = decoded.slice(i + "/document/".length);
+      var colon = decoded.indexOf(":");
+      if (colon >= 0) decoded = decoded.slice(colon + 1);
+      return decoded || p;
+    } catch (e) {
+      return p;
+    }
+  }
+
+  /// The SAF document id (`primary:NOTES/chapter/note.md`) used to compare a
+  /// tree row with the open document; null when the path is not a SAF URI.
+  function docIdOf(p) {
+    if (!p || p.indexOf("content://") !== 0) return null;
+    try {
+      var decoded = decodeURIComponent(p);
+      var i = decoded.lastIndexOf("/document/");
+      if (i < 0) return null;
+      return decoded.slice(i + "/document/".length);
+    } catch (e) {
+      return null;
+    }
+  }
+
   /// A row is "the open document" when the document id matches. The same file
   /// arrives as `…/tree/x/document/y` when opened from this tree but as
   /// `…/document/y` when the system picker opened it, so comparing raw URIs
@@ -3511,7 +3553,8 @@
   function isCurrentFile(f) {
     var meta = state.meta || {};
     if (!meta.path) return false;
-    if (meta.docId && f.docId) return meta.docId === f.docId;
+    var currentId = meta.docId || docIdOf(meta.path);
+    if (currentId && f.docId) return currentId === f.docId;
     return String(meta.path).replace(/\\/g, "/").toLowerCase() ===
       String(f.path || "").replace(/\\/g, "/").toLowerCase();
   }

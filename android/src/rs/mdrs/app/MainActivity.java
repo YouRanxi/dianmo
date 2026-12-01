@@ -317,31 +317,6 @@ public class MainActivity extends Activity {
         return last;
     }
 
-    /// A path a person can read: no `content://…/tree/primary%3A…` noise.
-    /// SAF documents become `READNOTE/第一章 速算法/速算法.md`; notes in the app
-    /// directory become `内部笔记/欢迎使用点墨.md`.
-    private String displayPathOf(String rawPath) {
-        if (rawPath == null || rawPath.isEmpty()) return "";
-        if (rawPath.startsWith("content://")) {
-            try {
-                String id = DocumentsContract.getDocumentId(Uri.parse(rawPath));
-                int colon = id.indexOf(':');
-                String rest = colon >= 0 ? id.substring(colon + 1) : id;
-                return Uri.decode(rest);
-            } catch (Throwable t) {
-                return rawPath;
-            }
-        }
-        try {
-            String filesDir = getFilesDir().getAbsolutePath();
-            if (rawPath.startsWith(filesDir)) {
-                String rest = rawPath.substring(filesDir.length()).replaceFirst("^[/\\\\]", "");
-                return "内部笔记/" + rest.replaceFirst("^notes[/\\\\]", "");
-            }
-        } catch (Throwable ignored) {
-        }
-        return rawPath;
-    }
 
     /// Directory URIs from the picked tree root down to the parent of `filePath`,
     /// so the sidebar can expand to the open document. Returns [] when the file
@@ -1091,16 +1066,10 @@ public class MainActivity extends Activity {
                     // the engine has no filesystem path on Android; the SAF URI is
                     // the document identity the front end should show
                     org.json.JSONObject reply = new org.json.JSONObject(nativeApi(method, path, body == null ? "" : body));
-                    if (reply.optJSONObject("state") != null) {
-                        org.json.JSONObject state = reply.getJSONObject("state");
-                        if (currentDocUri != null) state.put("path", currentDocUri.toString());
-                        String shown = displayPathOf(state.optString("path", ""));
-                        if (!shown.isEmpty()) state.put("displayPath", shown);
-                        try {
-                            String docId = DocumentsContract.getDocumentId(Uri.parse(state.optString("path", "")));
-                            if (docId != null && !docId.isEmpty()) state.put("docId", docId);
-                        } catch (Throwable ignored) {
-                        }
+                    if (currentDocUri != null && reply.optJSONObject("state") != null) {
+                        // the SAF URI is the document identity the page needs; it
+                        // derives the readable form from it
+                        reply.getJSONObject("state").put("path", currentDocUri.toString());
                     }
                     // Keep the engine version when it has one; it is what the
                     // update check compares against. appVersion() only fills in

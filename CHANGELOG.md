@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.8.10 — 路径解码改在前端，覆盖所有返回
+
+- 1.8.9 只在 `/api/boot`、`/api/view` 的返回里塞了可读路径，而点文件走的是 `/api/open`（返回未打补丁的 boot），打字走的是 `/api/edit`（直接来自引擎）——所以侧边栏那块又显示回 `content://…%E7%AC%94…`。现在把解码放在前端 `readablePath()`：`content://…/document/primary%3A%E7%AC%94…%2F%E9%80%9F…md` → `笔记F/第一章 速算法/速算法.md`，内部笔记 → `内部笔记/欢迎使用点墨.md`，桌面路径原样不动
+- 高亮用的 documentId 也在前端推导（`docIdOf`），不再依赖某个接口是否带了 `docId` 字段
+- 删掉 Java 侧那份重复的 `displayPathOf`，只保留一处实现
 ## 1.8.9 — 手机端文件面板真正能用；路径显示成人话
 
 - **WebView 里原本没有对话框**：`window.prompt` 返回 null、`window.confirm` 恒为 false，于是手机上的「新建 / 重命名 / 删除 / 关闭有改动的标签」全部静默失效（点了没反应）。补上 `WebChromeClient` 的 `onJsPrompt / onJsConfirm / onJsAlert`，用系统对话框接管；顺带 `alert()` 的错误提示也能看见了（之前「保存失败：…」这类信息直接消失）
