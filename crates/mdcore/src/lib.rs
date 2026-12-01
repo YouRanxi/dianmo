@@ -221,6 +221,17 @@ impl Engine {
         render::build(&self.doc, active)
     }
 
+    /// Only the lines in `[from, to)` are rendered; the rest of the document
+    /// is still parsed for block structure, which is what keeps a keystroke
+    /// cheap on a million-character document.
+    pub fn view_window(&self, active: Option<usize>, from: usize, to: usize) -> View {
+        render::build_range(&self.doc, active, from, to)
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.doc.lines().len()
+    }
+
     /// Verbatim source view (the </> toggle).
     pub fn source_view(&self, active: Option<usize>) -> View {
         render::build_source(&self.doc, active)

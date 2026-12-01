@@ -347,12 +347,24 @@ fn push_runs(line: &str, ranges: &[(usize, usize, &'static str)], out: &mut Vec<
 
 /// Build the render payload for a document, given the focused line (if any).
 pub fn build(doc: &Doc, active: Option<usize>) -> View {
-    let lines = doc.lines();
-    let blocks = block::parse_blocks(&lines);
-    let roles = line_roles(&blocks, lines.len());
-    let mut out: Vec<LineView> = Vec::with_capacity(lines.len());
+    build_range(doc, active, 0, usize::MAX)
+}
 
-    for (n, line) in lines.iter().enumerate() {
+/// Same as [`build`], but only the lines in `[from, to)` are rendered.
+///
+/// Rendering a line allocates its runs; on a million-character document that
+/// is the whole cost of a keystroke, and only the window is ever sent.
+pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> View {
+    let lines = doc.lines();
+    let total = lines.len();
+    let start = from.min(total);
+    let end = to.min(total).max(start);
+    let blocks = block::parse_blocks(&lines);
+    let roles = line_roles(&blocks, total);
+    let mut out: Vec<LineView> = Vec::with_capacity(end - start);
+
+    for n in start..end {
+        let line = lines[n];
         let (bi, role) = roles[n];
         let block = if bi == usize::MAX { None } else { blocks.get(bi) };
         let kind = block.map(|b| b.kind.clone()).unwrap_or(BlockKind::Paragraph);
@@ -422,6 +434,9 @@ pub fn build(doc: &Doc, active: Option<usize>) -> View {
         if !matches!(b.kind, BlockKind::Table) {
             continue;
         }
+        if b.start >= end || b.end < start {
+            continue;
+        }
         let end = b.end.min(lines.len().saturating_sub(1));
         let slice: Vec<&str> = lines[b.start..=end].to_vec();
         if let Some(t) = crate::table::parse(&slice) {
@@ -438,6 +453,9 @@ pub fn build(doc: &Doc, active: Option<usize>) -> View {
 
     let mut render_blocks = Vec::new();
     for b in &blocks {
+        if b.start >= end || b.end < start {
+            continue;
+        }
         let kind = match &b.kind {
             BlockKind::Fence { .. } => "fence",
             BlockKind::Math => "math",
@@ -485,7 +503,11 @@ pub fn build(doc: &Doc, active: Option<usize>) -> View {
         render_blocks.push(RenderBlock { start: b.start, end: b.end, kind, text, lang });
     }
 
-    View { lines: out, outline, stats, title, active, blocks: block_infos(&blocks), tables, render_blocks }
+    let mut infos = block_infos(&blocks);
+    if end < total || start > 0 {
+        infos.retain(|b| b.start < end && b.end >= start);
+    }
+    View { lines: out, outline, stats, title, active, blocks: infos, tables, render_blocks }
 }
 
 /// Source mode: every line shown verbatim, monospaced, with no marker hiding.

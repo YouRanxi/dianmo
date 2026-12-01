@@ -346,32 +346,33 @@ impl Session {
     /// so sending only the entries that touch the window lets the client splice
     /// the answer into the full view it already holds.
     fn view_window_json(&self, active: Option<usize>, from: usize, to: usize, margin: usize) -> Value {
-        let view = if self.source {
-            self.engine.source_view(active)
-        } else {
-            self.engine.view(active)
-        };
-        let total = view.lines.len();
+        if self.source {
+            // source mode is a plain listing; slice it after building
+            let view = self.engine.source_view(active);
+            let total = view.lines.len();
+            let start = from.saturating_sub(margin).min(total);
+            let end = to.saturating_add(margin).min(total).max(start);
+            return json!({
+                "windowed": true, "from": start, "to": end, "total": total,
+                "lines": &view.lines[start..end], "blocks": [], "tables": [],
+                "render_blocks": [], "title": view.title, "stats": view.stats,
+                "active": view.active,
+            });
+        }
+        let total = self.engine.line_count();
         let start = from.saturating_sub(margin).min(total);
         let end = to.saturating_add(margin).min(total).max(start);
-        let hits = |s: usize, e: usize| s < end && e > start;
-        let blocks: Vec<_> = view.blocks.iter().filter(|b| hits(b.start, b.end)).cloned().collect();
-        let tables: Vec<_> = view.tables.iter().filter(|t| hits(t.start, t.end)).cloned().collect();
-        let render_blocks: Vec<_> = view
-            .render_blocks
-            .iter()
-            .filter(|r| hits(r.start, r.end))
-            .cloned()
-            .collect();
+        // render only the window; parsing the block structure stays whole
+        let view = self.engine.view_window(active, start, end);
         json!({
             "windowed": true,
             "from": start,
             "to": end,
             "total": total,
-            "lines": &view.lines[start..end],
-            "blocks": blocks,
-            "tables": tables,
-            "render_blocks": render_blocks,
+            "lines": view.lines,
+            "blocks": view.blocks,
+            "tables": view.tables,
+            "render_blocks": view.render_blocks,
             "title": view.title,
             "stats": view.stats,
             "active": view.active,
