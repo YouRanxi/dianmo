@@ -32,7 +32,17 @@ pub fn ensure_default_note() -> std::io::Result<std::path::PathBuf> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&path, default_document())?;
+        // Older builds kept this document in memory only, keyed "untitled". If
+        // such a crash draft is still around it is the user's own text for this
+        // very note, so it wins over the sample text.
+        let rescued = crate::draft::load(&crate::draft::key(None)).filter(|t| !t.trim().is_empty());
+        match rescued {
+            Some(text) => {
+                std::fs::write(&path, text)?;
+                crate::draft::clear(&crate::draft::key(None));
+            }
+            None => std::fs::write(&path, default_document())?,
+        }
     }
     Ok(path)
 }
@@ -326,6 +336,22 @@ mod transport_tests {
         std::fs::write(&path, "# 改过了\n").unwrap();
         let again = crate::default_engine();
         assert_eq!(again.text(), "# 改过了\n");
+
+        std::env::remove_var("DIANMO_HOME");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+    #[test]
+    fn default_note_rescues_the_orphaned_untitled_draft() {
+        let _guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("mdrs-rescue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::set_var("DIANMO_HOME", &home);
+
+        // what an older build left behind: an unnamed session with real edits
+        crate::draft::save(&crate::draft::key(None), "# 我写了一半\n");
+        let path = crate::ensure_default_note().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# 我写了一半\n");
+        assert!(crate::draft::load(&crate::draft::key(None)).is_none(), "draft is consumed");
 
         std::env::remove_var("DIANMO_HOME");
         let _ = std::fs::remove_dir_all(&home);
