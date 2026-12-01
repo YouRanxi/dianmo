@@ -1307,6 +1307,40 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .tree-file { color: var(--fg); }
 .tree-file.is-current { background: rgba(47, 111, 235, .12); color: var(--accent); font-weight: 600; }
 
+/* folder / document glyphs in the tree, sized to the 12.5px label */
+.tree-row .tree-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 6px;
+  vertical-align: -3px;
+  color: var(--muted);
+}
+
+.tree-row .tree-icon svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tree-row.is-open .tree-icon,
+.tree-row.is-current .tree-icon { color: var(--accent); }
+
+.tree-row .tree-name {
+  display: inline-block;
+  max-width: calc(100% - 30px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
 /* ---------- quick open ---------- */
 
 .quick {

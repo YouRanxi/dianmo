@@ -3482,9 +3482,8 @@
       if (state.recent && state.recent.length) {
         filesRoot.appendChild(el("div", "files-root-name", "最近打开"));
         state.recent.forEach(function (p) {
-          var row = el("button", "tree-row tree-file", p.split(/[\\/]/).pop());
-          row.setAttribute("type", "button");
-          row.title = p;
+          var row = treeRow("tree-row tree-file", TREE_ICON_FILE, readablePath(p).split(/[\\/]/).pop() || p, 6);
+          row.title = readablePath(p);
           row.addEventListener("click", function () {
             closeSidebarOnMobile();
             openPath(p);
@@ -3559,16 +3558,38 @@
       String(f.path || "").replace(/\\/g, "/").toLowerCase();
   }
 
+  // Tree icons: a folder that reflects its open/closed state, and a document.
+  // Static markup written once here; rows carry only the label as text.
+  var TREE_ICON_FOLDER =
+    '<svg viewBox="0 0 16 16"><path d="M2 4.4A1.4 1.4 0 0 1 3.4 3h3.1l1.5 1.5h4.6A1.4 1.4 0 0 1 14 5.9v6.7A1.4 1.4 0 0 1 12.6 14H3.4A1.4 1.4 0 0 1 2 12.6V4.4Z"/></svg>';
+  var TREE_ICON_FOLDER_OPEN =
+    '<svg viewBox="0 0 16 16"><path d="M2 6.6h11.3l-1.32 5.3a1.4 1.4 0 0 1-1.36 1.1H4.1a1.4 1.4 0 0 1-1.36-1.1L1.6 6.6Z"/><path d="M2 6.6V4.6A1.1 1.1 0 0 1 3.1 3.5h3l1.4 1.4h3.9A1.1 1.1 0 0 1 12.5 6v.6"/></svg>';
+  var TREE_ICON_FILE =
+    '<svg viewBox="0 0 16 16"><path d="M4.4 2.5h4.3L12 5.8v7.7a1 1 0 0 1-1 1H4.4a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1Z"/><path d="M8.6 2.6v3.2h3.2"/></svg>';
+
+  /// One tree row: icon + label. The path stays in data-*/title, so every
+  /// click, drag and context handler keeps working off the row element.
+  function treeRow(cls, icon, label, pad) {
+    var row = el("button", cls);
+    row.setAttribute("type", "button");
+    var box = el("span", "tree-icon");
+    box.innerHTML = icon;
+    row.appendChild(box);
+    row.appendChild(el("span", "tree-name", label));
+    if (typeof pad === "number") row.style.paddingLeft = pad + "px";
+    return row;
+  }
+
   function renderDir(path, depth) {
     var cache = state.treeCache[path];
     if (!cache) return;
     var expanded = !!state.expanded[path];
     cache.dirs.forEach(function (d) {
-      var row = el("button", "tree-row", (expandedMap(d.path) ? "▾ " : "▸ ") + d.name);
+      var open = expandedMap(d.path);
+      var row = treeRow("tree-row" + (open ? " is-open" : ""),
+        open ? TREE_ICON_FOLDER_OPEN : TREE_ICON_FOLDER, d.name, 6 + depth * 12);
       row.setAttribute("data-dir", d.path);
-      row.setAttribute("type", "button");
       row.setAttribute("draggable", "true");
-      row.style.paddingLeft = 6 + depth * 12 + "px";
       filesRoot.appendChild(row);
       if (expandedMap(d.path)) {
         if (!state.treeCache[d.path]) loadDir(d.path).then(renderTree);
@@ -3578,11 +3599,10 @@
     cache.files.forEach(function (f) {
       var current = isCurrentFile(f);
       var wrap = el("div", "tree-file-wrap" + (current ? " is-current" : ""));
-      var row = el("button", "tree-row tree-file" + (current ? " is-current" : ""), f.name);
+      var row = treeRow("tree-row tree-file" + (current ? " is-current" : ""),
+        TREE_ICON_FILE, f.name, 6 + depth * 12);
       row.setAttribute("data-file", f.path);
-      row.setAttribute("type", "button");
       row.setAttribute("draggable", "true");
-      row.style.paddingLeft = 6 + depth * 12 + "px";
       row.title = f.path;
       var actions = el("span", "tree-actions");
       var renBtn = el("button", "tree-act", "✎");
@@ -3647,28 +3667,46 @@
     return doOpen();
   }
 
-  function createNewFile() {
-    var base = state.folder || (state.meta && state.meta.path ? state.meta.path.replace(/[\\/][^\\/]*$/, "") : "");
+  /// Create a note or a folder in the folder the panel is showing.
+  function createEntry(kind) {
+    var base = state.folder || (state.meta && state.meta.path ? parentOf(state.meta.path) : "");
     if (!base) {
       openFolder();
       return;
     }
-    var name = window.prompt("新建笔记文件名", "未命名笔记.md");
+    var isDir = kind === "dir";
+    var name = window.prompt(isDir ? "新建文件夹" : "新建笔记文件名",
+      isDir ? "新建文件夹" : "未命名笔记.md");
     if (!name) return;
-    api("/api/fs/create", { dir: base, name: name }).then(function (r) {
+    api("/api/fs/new", { dir: base, name: name, kind: isDir ? "dir" : "file" }).then(function (r) {
       if (!r || r.error) {
         alert("创建失败：" + ((r && r.error) || "未知错误"));
         return;
       }
-      if (embedMode) {
-        state.treeCache = {};
-        openPath(r.path);
-      } else {
-        loadDir(base).then(function () {
-          openPath(r.path);
-        });
+      if (embedMode) state.treeCache = {};
+      if (isDir) {
+        state.expanded[base] = true;
+        if (embedMode) expandToCurrent(); else refreshDir(base);
+        return;
       }
+      if (embedMode) { openPath(r.path); return; }
+      refreshDir(base).then(function () { openPath(r.path); });
     });
+  }
+
+  /// "新建" asks first: a note or a folder?
+  function openNewMenu(anchor) {
+    if (!state.folder) {
+      openFolder();
+      return;
+    }
+    var box = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : null;
+    var x = box ? box.left : 40;
+    var y = box ? box.bottom + 6 : 90;
+    showCtxMenu(x, y, [
+      ["新建笔记", function () { createEntry("file"); }],
+      ["新建文件夹", function () { createEntry("dir"); }]
+    ]);
   }
 
   function renameFileEntry(oldPath) {
@@ -4048,6 +4086,12 @@
       }]);
     }
 
+    showCtxMenu(x, y, items);
+  }
+
+  /// Fill and place the small context menu with a list of [label, action].
+  function showCtxMenu(x, y, items) {
+    if (!treeMenu) return;
     treeMenu.replaceChildren();
     items.forEach(function (item) {
       var btn = el("button", "ctx-item", item[0]);
@@ -4665,7 +4709,11 @@
   });
   document.getElementById("btn-open-folder").addEventListener("click", openFolder);
   var newFileBtn = document.getElementById("btn-new-file");
-  if (newFileBtn) newFileBtn.addEventListener("click", createNewFile);
+  if (newFileBtn) newFileBtn.addEventListener("click", function (ev) {
+    // the menu closes on any document click; this one must not close it
+    ev.stopPropagation();
+    openNewMenu(newFileBtn);
+  });
   document.getElementById("btn-quick").addEventListener("click", openQuick);
 
   filesRoot.addEventListener("click", function (ev) {
