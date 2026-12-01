@@ -380,17 +380,13 @@ impl Session {
     }
 
     /// The outline and counters alone; refreshed once typing pauses.
-    fn meta_json(&self, active: Option<usize>) -> Value {
-        let view = if self.source {
-            self.engine.source_view(active)
-        } else {
-            self.engine.view(active)
-        };
+    fn meta_json(&self, _active: Option<usize>) -> Value {
+        let (outline, stats, title, total) = self.engine.meta();
         json!({
-            "outline": view.outline,
-            "stats": view.stats,
-            "title": view.title,
-            "total": view.lines.len(),
+            "outline": outline,
+            "stats": stats,
+            "title": title,
+            "total": total,
         })
     }
 

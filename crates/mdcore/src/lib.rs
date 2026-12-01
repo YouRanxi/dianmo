@@ -232,6 +232,24 @@ impl Engine {
         self.doc.lines().len()
     }
 
+    /// Outline, counters and title — without rendering a single line.
+    ///
+    /// `/api/meta` used to build the whole view (every line, every run) just to
+    /// throw the lines away; on a million characters that was 240 ms.
+    pub fn meta(&self) -> (Vec<crate::outline::Heading>, crate::stats::Stats, String, usize) {
+        let lines = self.doc.lines();
+        let blocks = crate::block::parse_blocks(&lines);
+        let outline = crate::outline::build(&blocks, &lines);
+        let title = outline
+            .iter()
+            .find(|h| h.level == 1)
+            .map(|h| h.text.clone())
+            .unwrap_or_else(|| {
+                crate::inline::strip_markup(self.doc.line(0)).chars().take(60).collect::<String>()
+            });
+        (outline, crate::stats::compute(&self.doc), title, lines.len())
+    }
+
     /// Verbatim source view (the </> toggle).
     pub fn source_view(&self, active: Option<usize>) -> View {
         render::build_source(&self.doc, active)
