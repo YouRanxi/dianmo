@@ -359,6 +359,7 @@ pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> 
     let total = lines.len();
     let start = from.min(total);
     let end = to.min(total).max(start);
+    let windowed = end < total || start > 0;
     let blocks = block::parse_blocks(&lines);
     let roles = line_roles(&blocks, total);
     let mut out: Vec<LineView> = Vec::with_capacity(end - start);
@@ -418,7 +419,9 @@ pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> 
         out.push(LineView { n, cls, runs });
     }
 
-    let outline = outline::build(&blocks, &lines);
+    // the outline is a whole-document product; a window does not need it and
+    // /api/meta serves it separately
+    let outline = if windowed { Vec::new() } else { outline::build(&blocks, &lines) };
     let stats = stats::compute(doc);
     let title = outline
         .iter()
@@ -503,10 +506,27 @@ pub fn build_range(doc: &Doc, active: Option<usize>, from: usize, to: usize) -> 
         render_blocks.push(RenderBlock { start: b.start, end: b.end, kind, text, lang });
     }
 
-    let mut infos = block_infos(&blocks);
-    if end < total || start > 0 {
-        infos.retain(|b| b.start < end && b.end >= start);
-    }
+    // filter before mapping: a big document has tens of thousands of blocks and
+    // the window needs a handful
+    let infos: Vec<BlockInfo> = if windowed {
+        blocks
+            .iter()
+            .filter(|b| b.start < end && b.end >= start)
+            .map(|b| BlockInfo {
+                start: b.start,
+                end: b.end,
+                kind: kind_name(&b.kind),
+                lang: match &b.kind {
+                    BlockKind::Fence { info, .. } => {
+                        info.split_whitespace().next().unwrap_or("").to_string()
+                    }
+                    _ => String::new(),
+                },
+            })
+            .collect()
+    } else {
+        block_infos(&blocks)
+    };
     View { lines: out, outline, stats, title, active, blocks: infos, tables, render_blocks }
 }
 
