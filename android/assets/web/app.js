@@ -3906,7 +3906,49 @@
 
   // ----- drag a file onto a folder to move it -----
 
+  // ----- drag to move (mouse and touch) -----
+
   var draggingPath = "";
+  var touchHoldAt = 0;
+
+  /// The folder a drop target stands for: a directory row, or the tree header
+  /// (which means "the root of the folder the panel is showing").
+  function dirOfDropNode(node) {
+    if (!node || !node.closest) return "";
+    var head = node.closest(".files-root-name");
+    if (head && state.folder) return state.folder;
+    var row = node.closest(".tree-row");
+    if (!row || row.classList.contains("tree-file")) return "";
+    return row.getAttribute("data-dir") || row.title || "";
+  }
+
+  /// Highlight the folder under the pointer (cleared when there is none).
+  function markDropTarget(node) {
+    if (!filesRoot) return;
+    var marked = filesRoot.querySelectorAll(".is-drop-target");
+    for (var i = 0; i < marked.length; i++) marked[i].classList.remove("is-drop-target");
+    var dir = dirOfDropNode(node);
+    if (!dir || !node) return;
+    var row = node.closest(".tree-row") || node.closest(".files-root-name");
+    if (row) row.classList.add("is-drop-target");
+  }
+
+  /// Move an entry and refresh only the two folders involved.
+  function moveEntryTo(srcPath, targetDir) {
+    if (!srcPath || !targetDir || srcPath === targetDir) return;
+    api("/api/fs/move", { path: srcPath, dir: targetDir }).then(function (r) {
+      if (!r || r.error) {
+        alert("移动失败：" + ((r && r.error) || "未知错误"));
+        return;
+      }
+      var from = folderOf(srcPath);
+      refreshFolder(targetDir);
+      if (from && from !== targetDir) refreshFolder(from);
+      if (r.path && state.meta && state.meta.path === srcPath) {
+        paintMeta(state.view, { path: r.path, dirty: state.meta.dirty, docId: docIdOf(r.path) });
+      }
+    });
+  }
 
   if (filesRoot) {
     filesRoot.addEventListener("dragstart", function (ev) {
@@ -3922,37 +3964,24 @@
 
     filesRoot.addEventListener("dragover", function (ev) {
       if (!draggingPath) return;
-      var row = ev.target.closest && ev.target.closest(".tree-row");
-      if (!row || row.classList.contains("tree-file")) return;
+      if (!dirOfDropNode(ev.target)) return;
       ev.preventDefault();
       if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
-      row.classList.add("is-drop-target");
+      markDropTarget(ev.target);
     });
 
-    filesRoot.addEventListener("dragleave", function (ev) {
-      var row = ev.target.closest && ev.target.closest(".tree-row");
-      if (row) row.classList.remove("is-drop-target");
+    filesRoot.addEventListener("dragleave", function () {
+      markDropTarget(null);
     });
 
     filesRoot.addEventListener("drop", function (ev) {
-      var row = ev.target.closest && ev.target.closest(".tree-row");
-      if (row) row.classList.remove("is-drop-target");
-      if (!draggingPath || !row) return;
-      ev.preventDefault();
-      var targetDir = row.classList.contains("tree-file")
-        ? (row.title || "").replace(/[\\/][^\\/]*$/, "")
-        : (row.getAttribute("data-dir") || row.title || "");
+      var dir = dirOfDropNode(ev.target);
+      markDropTarget(null);
       var moving = draggingPath;
       draggingPath = "";
-      if (!targetDir || !moving) return;
-      api("/api/fs/move", { path: moving, dir: targetDir }).then(function (r) {
-        if (r && r.error) { alert(r.error); return; }
-        refreshFolder(targetDir);
-        if (state.folder && state.folder !== targetDir) refreshFolder(state.folder);
-        if (r && r.path && state.meta && state.meta.path === moving) {
-          paintMeta(state.view, { path: r.path, dirty: state.meta.dirty });
-        }
-      });
+      if (!dir || !moving) return;
+      ev.preventDefault();
+      moveEntryTo(moving, dir);
     });
 
     filesRoot.addEventListener("dragend", function () {
@@ -3961,6 +3990,101 @@
       for (var i = 0; i < marked.length; i++) marked[i].classList.remove("is-dragging", "is-drop-target");
     });
   }
+
+  // The phone has no HTML5 drag: press a row for ~420 ms, move it over a folder
+  // and release. The browser's own long-press menu is suppressed while dragging.
+  (function installTouchDrag() {
+    if (!filesRoot) return;
+    var HOLD = 420;
+    var timer = 0;
+    var drag = null;
+
+
+    function clearMarks() {
+      var nodes = filesRoot.querySelectorAll(".is-dragging, .is-drop-target");
+      for (var i = 0; i < nodes.length; i++) nodes[i].classList.remove("is-dragging", "is-drop-target");
+    }
+
+    function stop() {
+      clearTimeout(timer);
+      timer = 0;
+      if (!drag) return;
+      if (drag.ghost && drag.ghost.parentNode) drag.ghost.parentNode.removeChild(drag.ghost);
+      clearMarks();
+      document.body.classList.remove("is-tree-dragging");
+      drag = null;
+    }
+
+    function begin(x, y, row, path) {
+      var ghost = el("div", "drag-ghost", row.textContent.trim());
+      ghost.style.left = x + "px";
+      ghost.style.top = y + "px";
+      document.body.appendChild(ghost);
+      drag = { path: path, ghost: ghost, row: row };
+      touchHoldAt = Date.now();
+      row.classList.add("is-dragging");
+      document.body.classList.add("is-tree-dragging");
+      if (navigator.vibrate) {
+        try { navigator.vibrate(12); } catch (e) {}
+      }
+    }
+
+    filesRoot.addEventListener("pointerdown", function (ev) {
+      if (ev.pointerType === "mouse") return;             // desktop uses HTML5 drag
+      if (ev.target.closest && ev.target.closest(".tree-act")) return;
+      var row = ev.target.closest && ev.target.closest(".tree-row");
+      if (!row) return;
+      var path = row.getAttribute("data-file") || row.getAttribute("data-dir") || "";
+      if (!path) return;
+      var sx = ev.clientX, sy = ev.clientY;
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        timer = 0;
+        begin(sx, sy, row, path);
+      }, HOLD);
+      var cancelOnMove = function (mv) {
+        if (Math.abs(mv.clientX - sx) > 8 || Math.abs(mv.clientY - sy) > 8) {
+          clearTimeout(timer);
+          timer = 0;
+          filesRoot.removeEventListener("pointermove", cancelOnMove);
+        }
+      };
+      filesRoot.addEventListener("pointermove", cancelOnMove);
+      filesRoot.addEventListener("pointerup", function up() {
+        filesRoot.removeEventListener("pointermove", cancelOnMove);
+        filesRoot.removeEventListener("pointerup", up);
+      }, { once: true });
+    });
+
+    document.addEventListener("pointermove", function (ev) {
+      if (!drag) return;
+      ev.preventDefault();
+      drag.ghost.style.left = ev.clientX + "px";
+      drag.ghost.style.top = ev.clientY + "px";
+      markDropTarget(document.elementFromPoint(ev.clientX, ev.clientY));
+    }, { passive: false });
+
+    // a backgrounded page must not leave a chip stuck on screen
+    document.addEventListener("touchmove", function (ev) {
+      if (drag) ev.preventDefault();
+    }, { passive: false });
+
+    document.addEventListener("pointerup", function (ev) {
+      if (!drag) return;
+      var dir = dirOfDropNode(document.elementFromPoint(ev.clientX, ev.clientY));
+      var moving = drag.path;
+      var row = drag.row;
+      stop();
+      if (dir) {
+        moveEntryTo(moving, dir);
+        return;
+      }
+      // dropped on nothing: behave like the long-press menu did
+      if (row) showTreeMenu(ev.clientX, ev.clientY, row);
+    });
+
+    document.addEventListener("pointercancel", stop);
+  })();
 
   // ----- trash panel -----
 
@@ -4139,6 +4263,9 @@
   if (filesRoot) {
     filesRoot.addEventListener("contextmenu", function (ev) {
       ev.preventDefault();
+      // A touch hold already opened this menu (or lifted the row for a move);
+      // the browser's echo arrives ~100 ms later and must be swallowed.
+      if (touchHoldAt && Date.now() - touchHoldAt < 900) return;
       showTreeMenu(ev.clientX, ev.clientY, ev.target.closest && ev.target.closest(".tree-row"));
     });
   }
@@ -4746,6 +4873,13 @@
   document.getElementById("btn-quick").addEventListener("click", openQuick);
 
   filesRoot.addEventListener("click", function (ev) {
+    // A touch hold already decided what happens (move, or the row menu); the
+    // click the browser synthesises afterwards must not open/toggle as well.
+    if (touchHoldAt && Date.now() - touchHoldAt < 700) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      return;
+    }
     var renBtn = ev.target.closest && ev.target.closest("[data-rename]");
     if (renBtn) {
       ev.stopPropagation();

@@ -1006,6 +1006,42 @@ public class MainActivity extends Activity {
         }
     }
 
+    /// Move a document into another folder of the same tree.
+    ///
+    /// \`DocumentsContract.moveDocument\` is optional for providers: the
+    /// external-storage and downloads providers implement it, a few third-party
+    /// ones refuse. The failure is reported instead of pretending it worked.
+    private String moveTreeItemJson(String srcPath, String dirPath) {
+        if (srcPath == null || srcPath.isEmpty() || dirPath == null || dirPath.isEmpty()) {
+            return "{\"error\":\"路径无效\"}";
+        }
+        try {
+            Uri src = Uri.parse(srcPath);
+            Uri target = Uri.parse(dirPath);
+            if (!isKnownDocument(src) || !isKnownDocument(target)) {
+                return "{\"error\":\"路径不在已授权的文件夹内\"}";
+            }
+            String tree = treeRoot();
+            if (tree.isEmpty()) return "{\"error\":\"还没有选择文件夹\"}";
+            Uri treeDoc = Uri.parse(tree);
+            String srcId = DocumentsContract.getDocumentId(src);
+            int cut = srcId.lastIndexOf('/');
+            String parentId = cut > 0 ? srcId.substring(0, cut) : DocumentsContract.getTreeDocumentId(treeDoc);
+            Uri srcParent = DocumentsContract.buildDocumentUriUsingTree(treeDoc, parentId);
+            Uri moved = DocumentsContract.moveDocument(getContentResolver(), src, srcParent, target);
+            if (moved == null) return "{\"error\":\"移动失败\"}";
+            if (currentDocUri != null && currentDocUri.toString().equals(srcPath)) {
+                currentDocUri = moved;
+                currentDocName = displayNameOf(moved);
+            }
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("path", moved.toString());
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"该位置不支持移动：" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
     private String renameTreeItemJson(String targetPath, String newName) {
         String clean = newName == null ? "" : newName.trim();
         if (targetPath == null || targetPath.isEmpty() || clean.isEmpty() || clean.contains("/") || clean.contains("\\") || ".".equals(clean) || "..".equals(clean)) {
@@ -1118,6 +1154,10 @@ public class MainActivity extends Activity {
                 }
                 if ("/api/fs/delete".equals(path)) {
                     return deleteTreeItemJson(docPath);
+                }
+                if ("/api/fs/move".equals(path)) {
+                    String dir = bodyJson != null ? bodyJson.optString("dir", "") : "";
+                    return moveTreeItemJson(docPath, dir);
                 }
                 return nativeApi(method, path, body == null ? "" : body);
             } catch (Throwable t) {

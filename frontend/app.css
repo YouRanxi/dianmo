@@ -2231,13 +2231,41 @@ body.embed .tabs { display: none; }
 
 /* ---------- drag to move in the file tree ---------- */
 
+.tree-row { touch-action: pan-y; }
+
 .tree-row.is-dragging { opacity: .45; }
 
-.tree-row.is-drop-target {
+.tree-row.is-drop-target,
+.files-root-name.is-drop-target {
   background: rgba(47, 111, 235, .18);
   box-shadow: inset 0 0 0 1px var(--accent);
   border-radius: 5px;
 }
+
+/* the chip that follows the finger while a row is lifted */
+.drag-ghost {
+  position: fixed;
+  z-index: 60;
+  transform: translate(-50%, -60%);
+  max-width: 60vw;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font: 600 12px var(--ui);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .35);
+  pointer-events: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.is-tree-dragging {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.is-tree-dragging .tree-row { touch-action: none; }
 
 /* ---------- phone UI (embedded shell) ----------
    The desktop chrome assumes a mouse and a 1400px window; on a phone it reads
@@ -2487,13 +2515,41 @@ body.embed #conn.is-on::after { content: '●'; font-size: 11px; }
 
 /* ---------- drag to move in the file tree ---------- */
 
+.tree-row { touch-action: pan-y; }
+
 .tree-row.is-dragging { opacity: .45; }
 
-.tree-row.is-drop-target {
+.tree-row.is-drop-target,
+.files-root-name.is-drop-target {
   background: rgba(47, 111, 235, .18);
   box-shadow: inset 0 0 0 1px var(--accent);
   border-radius: 5px;
 }
+
+/* the chip that follows the finger while a row is lifted */
+.drag-ghost {
+  position: fixed;
+  z-index: 60;
+  transform: translate(-50%, -60%);
+  max-width: 60vw;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font: 600 12px var(--ui);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .35);
+  pointer-events: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.is-tree-dragging {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.is-tree-dragging .tree-row { touch-action: none; }
 
 /* ---------- phone UI (embedded shell) ----------
    The desktop chrome assumes a mouse and a 1400px window; on a phone it reads
