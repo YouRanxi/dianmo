@@ -3669,7 +3669,7 @@
 
   /// Create a note or a folder in the folder the panel is showing.
   function createEntry(kind) {
-    var base = state.folder || (state.meta && state.meta.path ? parentOf(state.meta.path) : "");
+    var base = state.folder || (state.meta && state.meta.path ? folderOf(state.meta.path) : "");
     if (!base) {
       openFolder();
       return;
@@ -3683,14 +3683,13 @@
         alert("创建失败：" + ((r && r.error) || "未知错误"));
         return;
       }
-      if (embedMode) state.treeCache = {};
       if (isDir) {
         state.expanded[base] = true;
-        if (embedMode) expandToCurrent(); else refreshDir(base);
+        refreshFolder(base);
         return;
       }
-      if (embedMode) { openPath(r.path); return; }
-      refreshDir(base).then(function () { openPath(r.path); });
+      // the new note appears in its folder first, then opens
+      refreshFolder(base).then(function () { openPath(r.path); });
     });
   }
 
@@ -3719,8 +3718,7 @@
         return;
       }
       if (r.state) paintMeta(state.view, r.state);
-      var dir = oldPath.replace(/[\\/][^\\/]*$/, "");
-      loadDir(dir).then(renderTree);
+      refreshFolder(folderOf(oldPath));
     });
   }
 
@@ -3732,8 +3730,7 @@
         alert("删除失败：" + ((r && r.error) || "未知错误"));
         return;
       }
-      var dir = targetPath.replace(/[\\/][^\\/]*$/, "");
-      loadDir(dir).then(renderTree);
+      refreshFolder(folderOf(targetPath));
     });
   }
 
@@ -3950,8 +3947,8 @@
       if (!targetDir || !moving) return;
       api("/api/fs/move", { path: moving, dir: targetDir }).then(function (r) {
         if (r && r.error) { alert(r.error); return; }
-        refreshDir(targetDir);
-        if (state.folder && state.folder !== targetDir) refreshDir(state.folder);
+        refreshFolder(targetDir);
+        if (state.folder && state.folder !== targetDir) refreshFolder(state.folder);
         if (r && r.path && state.meta && state.meta.path === moving) {
           paintMeta(state.view, { path: r.path, dirty: state.meta.dirty });
         }
@@ -3990,7 +3987,7 @@
           api("/api/trash/restore", { path: item.path, dir: dir }).then(function (res) {
             if (res && res.error) { alert(res.error); return; }
             loadTrash();
-            refreshDir(dir);
+            refreshFolder(dir);
           });
         });
         row.appendChild(back);
@@ -4027,18 +4024,50 @@
   /// is not a directory URI at all, so asking for it returned nothing and the
   /// tree kept showing the old state. There the whole tree is cheap: drop the
   /// cache and re-expand to the open document.
-  function refreshDir(dir) {
-    if (embedMode) {
-      state.treeCache = {};
-      expandToCurrent();
+  /// Re-read one folder after a change and re-render the tree.
+  ///
+  /// Only that folder's cache entry is dropped, so the rest of the tree (which
+  /// folders are open, what they contain) stays exactly as it was. Reloading
+  /// everything from the root after each create/rename/delete looked like the
+  /// panel "re-opening" the directory.
+  function refreshFolder(dir) {
+    if (!dir) {
+      renderTree();
       return Promise.resolve();
     }
     delete state.treeCache[dir];
-    return loadDir(dir).then(renderTree);
+    return loadDir(dir).then(function (r) {
+      if (!r || r.error) { renderTree(); return; }
+      state.expanded[dir] = true;
+      renderTree();
+    });
   }
 
   function parentOf(path) {
     return String(path || "").replace(/[\\/][^\\/]*$/, "");
+  }
+
+  /// The folder that contains `filePath`, as an identity the tree can list.
+  ///
+  /// For SAF (`content://…/tree/<tree>/document/primary:A/B/file.md`) the parent
+  /// is another document URI, which plain string trimming cannot build; for
+  /// ordinary paths it is simply the parent directory.
+  function folderOf(filePath) {
+    var p = String(filePath || "");
+    if (p.indexOf("content://") !== 0) return parentOf(p);
+    try {
+      var decoded = decodeURIComponent(p);
+      var mark = "/document/";
+      var i = decoded.lastIndexOf(mark);
+      if (i < 0) return "";
+      var prefix = decoded.slice(0, i + mark.length);
+      var id = decoded.slice(i + mark.length);
+      var cut = id.lastIndexOf("/");
+      if (cut < 0) return "";
+      return prefix + encodeURIComponent(id.slice(0, cut));
+    } catch (e) {
+      return "";
+    }
   }
 
   function showTreeMenu(x, y, row) {
@@ -4047,7 +4076,7 @@
     var pathAttr = row ? (row.getAttribute("data-dir") || row.getAttribute("data-file") || row.title || "") : "";
     var isDirRow = !!row && !row.classList.contains("tree-file");
     var fileAttr = isDirRow ? "" : pathAttr;
-    var targetDir = isDirRow ? pathAttr : (fileAttr ? parentOf(fileAttr) : state.folder);
+    var targetDir = isDirRow ? pathAttr : (fileAttr ? folderOf(fileAttr) : state.folder);
     if (!targetDir) return;
 
     var items = [];
@@ -4056,7 +4085,7 @@
       if (!name) return;
       api("/api/fs/new", { dir: targetDir, name: name, kind: "file" }).then(function (r) {
         if (r && r.error) { alert(r.error); return; }
-        refreshDir(targetDir);
+        refreshFolder(targetDir);
       });
     }]);
     items.push(["新建文件夹", function () {
@@ -4064,7 +4093,7 @@
       if (!name) return;
       api("/api/fs/new", { dir: targetDir, name: name, kind: "dir" }).then(function (r) {
         if (r && r.error) { alert(r.error); return; }
-        refreshDir(targetDir);
+        refreshFolder(targetDir);
       });
     }]);
     if (fileAttr) {
@@ -4074,14 +4103,14 @@
         if (!name) return;
         api("/api/fs/rename", { path: fileAttr, name: name }).then(function (r) {
           if (r && r.error) { alert(r.error); return; }
-          refreshDir(parentOf(fileAttr));
+          refreshFolder(folderOf(fileAttr));
         });
       }]);
       items.push(["删除到回收站", function () {
         if (!window.confirm("删除「" + leaf + "」？会移到应用回收站，可手动找回。")) return;
         api("/api/fs/delete", { path: fileAttr }).then(function (r) {
           if (r && r.error) { alert(r.error); return; }
-          refreshDir(parentOf(fileAttr));
+          refreshFolder(folderOf(fileAttr));
         });
       }]);
     }
