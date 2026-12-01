@@ -2231,7 +2231,10 @@ body.embed .tabs { display: none; }
 
 /* ---------- drag to move in the file tree ---------- */
 
-.tree-row { touch-action: pan-y; }
+.tree-row {
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+}
 
 .tree-row.is-dragging { opacity: .45; }
 
@@ -2515,7 +2518,10 @@ body.embed #conn.is-on::after { content: '●'; font-size: 11px; }
 
 /* ---------- drag to move in the file tree ---------- */
 
-.tree-row { touch-action: pan-y; }
+.tree-row {
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+}
 
 .tree-row.is-dragging { opacity: .45; }
 

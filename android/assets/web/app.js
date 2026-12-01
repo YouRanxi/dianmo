@@ -3521,6 +3521,21 @@
     step();
   }
 
+  /// One row for the open document, for the case the tree cannot show it:
+  /// its folder is outside the picked folder (SAF only lists the granted tree)
+  /// or no folder is open at all. The panel still contains your file.
+  function renderSoloCurrentFile() {
+    var meta = state.meta || {};
+    if (!meta.path) return false;
+    var shown = readablePath(meta.path);
+    var name = shown.split(/[\\/]/).pop() || "未命名";
+    var row = treeRow("tree-row tree-file is-current", TREE_ICON_FILE, name, 6);
+    row.setAttribute("data-file", meta.path);
+    row.title = shown;
+    filesRoot.appendChild(row);
+    return true;
+  }
+
   function renderTree() {
     if (!filesRoot) return;
     filesRoot.replaceChildren();
@@ -3537,7 +3552,7 @@
           });
           filesRoot.appendChild(row);
         });
-      } else {
+      } else if (!renderSoloCurrentFile()) {
         filesRoot.appendChild(el("div", "files-empty", embedMode
           ? "还没有打开文件夹，点上方「文件夹」选一个目录"
           : "还没有打开文件夹，可以点上方「打开文件夹」，或用 Ctrl+P 搜索"));
@@ -3548,6 +3563,13 @@
     head.title = state.folder;
     filesRoot.appendChild(head);
     renderDir(state.folder, 0);
+    // the document lives outside this folder: still list it, so the panel
+    // always contains what the editor is showing
+    var path = state.meta && state.meta.path;
+    if (path && !isUnderRoot(folderOf(path))) {
+      filesRoot.appendChild(el("div", "files-root-name", "当前文件"));
+      renderSoloCurrentFile();
+    }
   }
 
   /// Turn the document identity into something a person can read.
@@ -4037,14 +4059,18 @@
     });
   }
 
-  // The phone has no HTML5 drag: press a row for ~420 ms, move it over a folder
-  // and release. The browser's own long-press menu is suppressed while dragging.
+  // The phone has no HTML5 drag: press a row for ~320 ms, then move it over a
+  // folder and release. Touch events drive this, not pointer events — Android
+  // cancels the pointer stream as soon as it claims the gesture for its own
+  // long-press/selection, which is why the pointer version never got off the
+  // ground on a real device. touchmove keeps flowing while a drag is carried,
+  // and preventDefault there also stops the drawer from scrolling.
   (function installTouchDrag() {
     if (!filesRoot) return;
-    var HOLD = 420;
+    var HOLD = 320;      // must beat the browser's ~500 ms long press
+    var SLOP = 14;       // a finger wobbles; do not read that as scrolling
     var timer = 0;
     var drag = null;
-
 
     function clearMarks() {
       var nodes = filesRoot.querySelectorAll(".is-dragging, .is-drop-target");
@@ -4054,8 +4080,13 @@
     function stop() {
       clearTimeout(timer);
       timer = 0;
-      if (!drag) return;
-      if (drag.ghost && drag.ghost.parentNode) drag.ghost.parentNode.removeChild(drag.ghost);
+      // remove every chip, not just the tracked one: a gesture that ends in a
+      // way we did not see (system cancel, backgrounded tab) must not leave one
+      // stuck on the screen
+      var chips = document.querySelectorAll(".drag-ghost");
+      for (var i = 0; i < chips.length; i++) {
+        if (chips[i].parentNode) chips[i].parentNode.removeChild(chips[i]);
+      }
       clearMarks();
       document.body.classList.remove("is-tree-dragging");
       drag = null;
@@ -4075,61 +4106,76 @@
       }
     }
 
-    filesRoot.addEventListener("pointerdown", function (ev) {
-      if (ev.pointerType === "mouse") return;             // desktop uses HTML5 drag
+    function finish(point) {
+      if (!drag) return;
+      var moving = drag.path;
+      var row = drag.row;
+      var x = point ? point.clientX : 0;
+      var y = point ? point.clientY : 0;
+      var dir = "";
+      try {
+        var hit = point ? document.elementFromPoint(x, y) : null;
+        dir = dirOfDropNode(hit);
+      } catch (e) {
+        dir = "";
+      } finally {
+        stop();   // never leave the chip behind, even if the hit test blew up
+      }
+      if (dir) { moveEntryTo(moving, dir); return; }
+      if (point && row) showTreeMenu(x, y, row);
+    }
+
+    filesRoot.addEventListener("touchstart", function (ev) {
+      if (ev.touches.length !== 1) return;
       if (ev.target.closest && ev.target.closest(".tree-act")) return;
       var row = ev.target.closest && ev.target.closest(".tree-row");
       if (!row) return;
       var path = row.getAttribute("data-file") || row.getAttribute("data-dir") || "";
       if (!path) return;
-      var sx = ev.clientX, sy = ev.clientY;
+      var t = ev.touches[0];
+      var sx = t.clientX, sy = t.clientY;
       clearTimeout(timer);
       timer = setTimeout(function () {
         timer = 0;
         begin(sx, sy, row, path);
       }, HOLD);
       var cancelOnMove = function (mv) {
-        if (Math.abs(mv.clientX - sx) > 8 || Math.abs(mv.clientY - sy) > 8) {
+        var p = mv.touches && mv.touches[0];
+        if (!p) return;
+        if (Math.abs(p.clientX - sx) > SLOP || Math.abs(p.clientY - sy) > SLOP) {
           clearTimeout(timer);
           timer = 0;
-          filesRoot.removeEventListener("pointermove", cancelOnMove);
+          filesRoot.removeEventListener("touchmove", cancelOnMove);
         }
       };
-      filesRoot.addEventListener("pointermove", cancelOnMove);
-      filesRoot.addEventListener("pointerup", function up() {
-        filesRoot.removeEventListener("pointermove", cancelOnMove);
-        filesRoot.removeEventListener("pointerup", up);
+      filesRoot.addEventListener("touchmove", cancelOnMove);
+      filesRoot.addEventListener("touchend", function up() {
+        filesRoot.removeEventListener("touchmove", cancelOnMove);
+        filesRoot.removeEventListener("touchend", up);
       }, { once: true });
-    });
+    }, { passive: true });
 
-    document.addEventListener("pointermove", function (ev) {
-      if (!drag) return;
-      ev.preventDefault();
-      drag.ghost.style.left = ev.clientX + "px";
-      drag.ghost.style.top = ev.clientY + "px";
-      markDropTarget(document.elementFromPoint(ev.clientX, ev.clientY));
-    }, { passive: false });
-
-    // a backgrounded page must not leave a chip stuck on screen
     document.addEventListener("touchmove", function (ev) {
-      if (drag) ev.preventDefault();
+      if (!drag) return;
+      if (ev.cancelable) ev.preventDefault();   // keep the drawer still
+      var p = ev.touches && ev.touches[0];
+      if (!p) return;
+      drag.ghost.style.left = p.clientX + "px";
+      drag.ghost.style.top = p.clientY + "px";
+      markDropTarget(document.elementFromPoint(p.clientX, p.clientY));
     }, { passive: false });
 
-    document.addEventListener("pointerup", function (ev) {
-      if (!drag) return;
-      var dir = dirOfDropNode(document.elementFromPoint(ev.clientX, ev.clientY));
-      var moving = drag.path;
-      var row = drag.row;
-      stop();
-      if (dir) {
-        moveEntryTo(moving, dir);
-        return;
-      }
-      // dropped on nothing: behave like the long-press menu did
-      if (row) showTreeMenu(ev.clientX, ev.clientY, row);
+    document.addEventListener("touchend", function (ev) {
+      finish(ev.changedTouches && ev.changedTouches[0]);
     });
 
-    document.addEventListener("pointercancel", stop);
+    document.addEventListener("touchcancel", function (ev) {
+      finish(ev.changedTouches && ev.changedTouches[0]);
+    });
+
+    // leaving the app mid-drag must not leave a chip floating on top
+    document.addEventListener("visibilitychange", stop);
+    window.addEventListener("blur", stop);
   })();
 
   // ----- trash panel -----
