@@ -49,6 +49,7 @@
     table: null, tableLines: {}, blockLines: {},
     keymap: {}, keymapDefaults: null, accelToCmd: {},
     folder: "", treeCache: {}, expanded: {}, focus: false, typewriter: false, recent: [],
+  treeFilter: "",
     autosave: true, token: ""
   };
   var autosaveTimer = 0;
@@ -3529,6 +3530,7 @@
     if (!meta.path) return false;
     var shown = readablePath(meta.path);
     var name = shown.split(/[\\/]/).pop() || "未命名";
+    if (state.treeFilter && name.toLowerCase().indexOf(state.treeFilter) < 0) return false;
     var row = treeRow("tree-row tree-file is-current", TREE_ICON_FILE, name, 6);
     row.setAttribute("data-file", meta.path);
     row.title = shown;
@@ -3544,7 +3546,9 @@
       if (state.recent && state.recent.length) {
         filesRoot.appendChild(el("div", "files-root-name", "最近打开"));
         state.recent.forEach(function (p) {
-          var row = treeRow("tree-row tree-file", TREE_ICON_FILE, readablePath(p).split(/[\\/]/).pop() || p, 6);
+          var name = readablePath(p).split(/[\\/]/).pop() || p;
+          if (state.treeFilter && name.toLowerCase().indexOf(state.treeFilter) < 0) return;
+          var row = treeRow("tree-row tree-file", TREE_ICON_FILE, name, 6);
           row.title = readablePath(p);
           row.addEventListener("click", function () {
             closeSidebarOnMobile();
@@ -3569,6 +3573,9 @@
     if (path && !isUnderRoot(folderOf(path))) {
       filesRoot.appendChild(el("div", "files-root-name", "当前文件"));
       renderSoloCurrentFile();
+    }
+    if (state.treeFilter && !filesRoot.querySelector(".tree-row")) {
+      filesRoot.appendChild(el("div", "files-empty", "没有匹配「" + state.treeFilter + "」的文件"));
     }
   }
 
@@ -3649,23 +3656,57 @@
     return row;
   }
 
+  /// True when this folder (or anything below it we have loaded) matches the
+  /// filter, so a deep hit keeps its ancestors on screen.
+  function dirMatches(path, q) {
+    var cache = state.treeCache[path];
+    if (!cache) return false;
+    var i;
+    for (i = 0; i < cache.files.length; i++) {
+      if (cache.files[i].name.toLowerCase().indexOf(q) >= 0) return true;
+    }
+    for (i = 0; i < cache.dirs.length; i++) {
+      if (cache.dirs[i].name.toLowerCase().indexOf(q) >= 0) return true;
+      if (dirMatches(cache.dirs[i].path, q)) return true;
+    }
+    return false;
+  }
+
+  // A filter has to look inside folders that were never opened; load them one
+  // at a time and re-render, so a deep hit keeps its ancestors on screen.
+  var filterLoading = {};
+  function ensureLoaded(path) {
+    if (filterLoading[path] || state.treeCache[path]) return;
+    filterLoading[path] = true;
+    loadDir(path).then(function (r) {
+      delete filterLoading[path];
+      if (r && !r.error && state.treeFilter) renderTree();
+    }).catch(function () { delete filterLoading[path]; });
+  }
+
   function renderDir(path, depth) {
     var cache = state.treeCache[path];
     if (!cache) return;
+    var q = state.treeFilter;
     var expanded = !!state.expanded[path];
     cache.dirs.forEach(function (d) {
-      var open = expandedMap(d.path);
+      if (q && !dirMatches(d.path, q) && d.name.toLowerCase().indexOf(q) < 0) {
+        ensureLoaded(d.path);   // it may hold a match we have not seen yet
+        return;
+      }
+      var open = expandedMap(d.path) || (q && dirMatches(d.path, q));
       var row = treeRow("tree-row" + (open ? " is-open" : ""),
         open ? TREE_ICON_FOLDER_OPEN : TREE_ICON_FOLDER, d.name, 6 + depth * 12);
       row.setAttribute("data-dir", d.path);
       row.setAttribute("draggable", "true");
       filesRoot.appendChild(row);
-      if (expandedMap(d.path)) {
+      if (open) {
         if (!state.treeCache[d.path]) loadDir(d.path).then(renderTree);
         else renderDir(d.path, depth + 1);
       }
     });
     cache.files.forEach(function (f) {
+      if (q && f.name.toLowerCase().indexOf(q) < 0) return;
       var current = isCurrentFile(f);
       var wrap = el("div", "tree-file-wrap" + (current ? " is-current" : ""));
       var row = treeRow("tree-row tree-file" + (current ? " is-current" : ""),
@@ -4134,9 +4175,11 @@
       if (!path) return;
       var t = ev.touches[0];
       var sx = t.clientX, sy = t.clientY;
+      var still = true;              // false once the finger lifts
       clearTimeout(timer);
       timer = setTimeout(function () {
         timer = 0;
+        if (!still) return;          // a tap is not a hold
         begin(sx, sy, row, path);
       }, HOLD);
       var cancelOnMove = function (mv) {
@@ -4150,8 +4193,18 @@
       };
       filesRoot.addEventListener("touchmove", cancelOnMove);
       filesRoot.addEventListener("touchend", function up() {
+        still = false;
+        clearTimeout(timer);         // lifting before HOLD means "tap", not "drag"
+        timer = 0;
         filesRoot.removeEventListener("touchmove", cancelOnMove);
         filesRoot.removeEventListener("touchend", up);
+      }, { once: true });
+      filesRoot.addEventListener("touchcancel", function cancel() {
+        still = false;
+        clearTimeout(timer);
+        timer = 0;
+        filesRoot.removeEventListener("touchmove", cancelOnMove);
+        filesRoot.removeEventListener("touchcancel", cancel);
       }, { once: true });
     }, { passive: true });
 
@@ -4962,7 +5015,21 @@
     ev.stopPropagation();
     openNewMenu(newFileBtn);
   });
-  document.getElementById("btn-quick").addEventListener("click", openQuick);
+  var filterInput = document.getElementById("files-filter");
+  if (filterInput) {
+    filterInput.addEventListener("input", function () {
+      state.treeFilter = filterInput.value.trim().toLowerCase();
+      renderTree();
+    });
+    filterInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") {
+        filterInput.value = "";
+        state.treeFilter = "";
+        renderTree();
+        filterInput.blur();
+      }
+    });
+  }
 
   filesRoot.addEventListener("click", function (ev) {
     // A touch hold already decided what happens (move, or the row menu); the
