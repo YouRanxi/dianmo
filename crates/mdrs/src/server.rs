@@ -89,6 +89,10 @@ pub struct Session {
     parked: Vec<Option<ParkedDoc>>,
     /// Recently opened / saved paths, newest first.
     pub recent: Vec<String>,
+    /// Listening port of the local HTTP server (0 for embedded JNI sessions).
+    pub port: u16,
+    /// Short-lived staged HTML pages for headless PDF rendering.
+    pdf_stage: std::collections::HashMap<String, String>,
 }
 
 fn generate_token() -> String {
@@ -124,6 +128,8 @@ impl Session {
             active: 0,
             parked: vec![None],
             recent: crate::recent::load(),
+            port: 0,
+            pdf_stage: std::collections::HashMap::new(),
         };
         s.hydrate_history();
         s.record_snapshot();
@@ -253,6 +259,63 @@ impl Session {
             }
         }
         None
+    }
+
+    fn norm_cmp_path(p: &std::path::Path) -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let s = s.trim_end_matches('/');
+        if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
+    }
+
+    fn rewrite_engine_path(engine: &mut Engine, old_norm: &str, old_raw: &str, new_raw: &str) {
+        let Some(cur) = engine.path().map(|p| p.to_path_buf()) else { return };
+        let cur_norm = Self::norm_cmp_path(&cur);
+        if cur_norm == old_norm {
+            engine.set_path_preserving_state(Some(PathBuf::from(new_raw)));
+            return;
+        }
+        let prefix = format!("{}/", old_norm);
+        if cur_norm.starts_with(&prefix) {
+            let cur_str = cur.to_string_lossy().replace('\\', "/");
+            let old_prefix_len = old_raw.replace('\\', "/").trim_end_matches('/').len();
+            if cur_str.len() > old_prefix_len {
+                let tail = cur_str[old_prefix_len..].trim_start_matches('/');
+                engine.set_path_preserving_state(Some(PathBuf::from(new_raw).join(tail)));
+            }
+        }
+    }
+
+    /// Keep open tabs (foreground + parked) aligned when a file or folder is renamed/moved.
+    fn repath_open_tabs(&mut self, old_path: &str, new_path: &str) {
+        let old_norm = Self::norm_cmp_path(std::path::Path::new(old_path));
+        Self::rewrite_engine_path(&mut self.engine, &old_norm, old_path, new_path);
+        for slot in &mut self.parked {
+            if let Some(p) = slot.as_mut() {
+                Self::rewrite_engine_path(&mut p.engine, &old_norm, old_path, new_path);
+            }
+        }
+    }
+
+    /// Detach any open tab backed by a deleted file or folder so autosave cannot recreate it.
+    fn detach_deleted_tabs(&mut self, deleted_path: &str) {
+        let del_norm = Self::norm_cmp_path(std::path::Path::new(deleted_path));
+        let prefix = format!("{}/", del_norm);
+        let matches = |e: &Engine| {
+            e.path().map(|p| {
+                let n = Self::norm_cmp_path(p);
+                n == del_norm || n.starts_with(&prefix)
+            }).unwrap_or(false)
+        };
+        if matches(&self.engine) {
+            self.engine.set_path_preserving_state(None);
+        }
+        for slot in &mut self.parked {
+            if let Some(p) = slot.as_mut() {
+                if matches(&p.engine) {
+                    p.engine.set_path_preserving_state(None);
+                }
+            }
+        }
     }
 
     pub fn remember_recent(&mut self, path: &str) {
@@ -422,6 +485,12 @@ fn lock_session(session: &Arc<Mutex<Session>>) -> std::sync::MutexGuard<'_, Sess
 }
 
 pub fn serve(engine: Engine, port: u16, open: bool) -> std::io::Result<String> {
+    // Startup housekeeping: the trash has a retention window, so an item
+    // deleted weeks ago must not sit there forever. `0` means the user asked
+    // for it to stay until they empty it by hand.
+    let startup = crate::prefs::load();
+    let _ = crate::files::purge_trash(startup.trash_keep_days);
+
     let mut actual_port = port;
     let listener = loop {
         match TcpListener::bind(("127.0.0.1", actual_port)) {
@@ -433,7 +502,9 @@ pub fn serve(engine: Engine, port: u16, open: bool) -> std::io::Result<String> {
         }
     };
     let url = format!("http://127.0.0.1:{}", actual_port);
-    let shared = Arc::new(Mutex::new(Session::new(engine)));
+    let session_init = Session::new(engine);
+    let shared = Arc::new(Mutex::new(session_init));
+    lock_session(&shared).port = actual_port;
 
     if open {
         let target = url.clone();
@@ -758,10 +829,12 @@ fn handle(mut stream: TcpStream, session: Arc<Mutex<Session>>) -> std::io::Resul
                 .split('&')
                 .find_map(|kv| kv.strip_prefix("path="))
                 .map(|v| v.to_string())
-        } else if !matches!(
-            clean,
-            "/" | "/index.html" | "/app.css" | "/app.js" | "/vendor/katex.min.js" | "/vendor/katex.min.css" | "/vendor/hljs.min.js" | "/api/boot"
-        ) {
+        } else if !clean.starts_with("/api/pdf-stage/")
+            && !matches!(
+                clean,
+                "/" | "/index.html" | "/app.css" | "/app.js" | "/vendor/katex.min.js" | "/vendor/katex.min.css" | "/vendor/hljs.min.js" | "/api/boot"
+            )
+        {
             Some(clean.trim_start_matches('/').to_string())
         } else {
             None
@@ -844,6 +917,10 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("version".into(), serde_json::json!(crate::version::VERSION));
                 obj.insert("repo".into(), serde_json::json!(crate::version::REPO));
+                // The shell paints the settings rows from boot, so the first
+                // frame already shows the saved retention choice.
+                obj.insert("prefs".into(), serde_json::json!(crate::prefs::load()));
+                obj.insert("pins".into(), serde_json::json!(crate::pins::list()));
                 if let Some(text) = draft {
                     obj.insert("draft".into(), serde_json::json!(text));
                 }
@@ -996,6 +1073,12 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         ("POST", "/api/tab/new") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             let mut s = lock_session(&session);
+            if !path.is_empty() {
+                if let Some(index) = s.find_open_tab(path) {
+                    s.switch_to(index);
+                    return (200, "application/json", s.snapshot(Some(0)).to_string());
+                }
+            }
             let engine = if path.is_empty() {
                 Engine::new("")
             } else {
@@ -1064,15 +1147,29 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             }
             let base = doc_base_dir(&s);
             match crate::files::resolve_wikilink(folder, &base, target) {
-                Ok(p) => match Engine::open(&p) {
-                    Ok(e) => {
-                        s.engine = e;
-                        s.snapshots.clear();
-                        s.record_snapshot();
-                        (200, "application/json", s.snapshot(Some(0)).to_string())
+                Ok(p) => {
+                    let p_str = p.display().to_string();
+                    if let Some(index) = s.find_open_tab(&p_str) {
+                        s.switch_to(index);
+                        return (200, "application/json", s.snapshot(Some(0)).to_string());
                     }
-                    Err(err) => (400, "application/json", json!({ "error": err.to_string() }).to_string()),
-                },
+                    match Engine::open(&p) {
+                        Ok(e) => {
+                            let blank = s.engine.path().is_none() && s.engine.text().trim().is_empty();
+                            if blank {
+                                s.engine = e;
+                                s.snapshots.clear();
+                            } else {
+                                s.new_tab(e);
+                            }
+                            s.hydrate_history();
+                            s.record_snapshot();
+                            s.remember_recent(&p_str);
+                            (200, "application/json", s.snapshot(Some(0)).to_string())
+                        }
+                        Err(err) => (400, "application/json", json!({ "error": err.to_string() }).to_string()),
+                    }
+                }
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
         }),
@@ -1109,13 +1206,10 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             let name = v.get("name").and_then(Value::as_str).unwrap_or("");
             match crate::files::rename(path, name) {
                 Ok(next) => {
-                    // if the renamed file is the one on screen, follow it
+                    crate::pins::repath(path, &next);
                     let mut s = lock_session(&session);
-                    let open = s.engine.path().map(|cur| cur == std::path::Path::new(path)).unwrap_or(false);
-                    if open {
-                        let _ = s.engine.save(Some(std::path::Path::new(&next)));
-                    }
-                    (200, "application/json", json!({ "path": next, "state": s.state_json() }).to_string())
+                    s.repath_open_tabs(path, &next);
+                    (200, "application/json", json!({ "path": next, "state": s.state_json(), "tabs": s.tabs_json() }).to_string())
                 }
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
@@ -1123,7 +1217,12 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         ("POST", "/api/fs/delete") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             match crate::files::delete(path) {
-                Ok(trash) => (200, "application/json", json!({ "trash": trash }).to_string()),
+                Ok(trash) => {
+                    crate::pins::forget(path);
+                    let mut s = lock_session(&session);
+                    s.detach_deleted_tabs(path);
+                    (200, "application/json", json!({ "trash": trash, "state": s.state_json(), "tabs": s.tabs_json() }).to_string())
+                }
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
         }),
@@ -1131,7 +1230,11 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             let dir = v.get("dir").and_then(Value::as_str).unwrap_or("");
             match crate::files::move_to(path, dir) {
-                Ok(next) => (200, "application/json", json!({ "path": next }).to_string()),
+                Ok(next) => {
+                    let mut s = lock_session(&session);
+                    s.repath_open_tabs(path, &next);
+                    (200, "application/json", json!({ "path": next, "state": s.state_json(), "tabs": s.tabs_json() }).to_string())
+                }
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
         }),
@@ -1153,6 +1256,47 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             "application/json",
             json!({ "removed": crate::files::empty_trash() }).to_string(),
         ),
+        ("POST", "/api/pin") => with_json(body, |v| {
+            let path = v.get("path").and_then(Value::as_str).unwrap_or("");
+            let pinned = v.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+            crate::pins::set_pinned(path, pinned);
+            // report what is actually stored: an empty path is refused above
+            // rather than silently "pinned"
+            (
+                200,
+                "application/json",
+                json!({ "pinned": crate::pins::is_pinned(path), "pins": crate::pins::list() }).to_string(),
+            )
+        }),
+        ("GET", "/api/pins") | ("POST", "/api/pins") => (
+            200,
+            "application/json",
+            json!({ "pins": crate::pins::list() }).to_string(),
+        ),
+        ("GET", "/api/prefs") => (
+            200,
+            "application/json",
+            json!({ "prefs": crate::prefs::load() }).to_string(),
+        ),
+        ("POST", "/api/prefs") => with_json(body, |v| {
+            let mut prefs = crate::prefs::load();
+            if let Some(raw) = v.get("trashKeepDays").and_then(Value::as_u64) {
+                prefs.trash_keep_days = raw as u32;
+            }
+            prefs = prefs.normalized();
+            match crate::prefs::save(&prefs) {
+                Ok(()) => (
+                    200,
+                    "application/json",
+                    json!({ "prefs": prefs, "path": crate::prefs::path().display().to_string() }).to_string(),
+                ),
+                Err(e) => (
+                    500,
+                    "application/json",
+                    json!({ "error": format!("写入失败: {}", e), "prefs": prefs }).to_string(),
+                ),
+            }
+        }),
         ("POST", "/api/fs/find") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             let q = v.get("q").and_then(Value::as_str).unwrap_or("");
@@ -1312,6 +1456,39 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
             }
         }),
+        // Whole-library search: same matching rules as /api/search, applied to
+        // every markdown file under a folder (the open one by default).
+        ("POST", "/api/search/all") => with_json(body, |v| {
+            let q = v.get("q").and_then(Value::as_str).unwrap_or("");
+            let opts = search::Options {
+                case_sensitive: v.get("case").and_then(Value::as_bool).unwrap_or(false),
+                whole_word: v.get("word").and_then(Value::as_bool).unwrap_or(false),
+                regex: v.get("regex").and_then(Value::as_bool).unwrap_or(false),
+            };
+            let limit = v.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+            let per_file = v
+                .get("perFile")
+                .or_else(|| v.get("hitsPerFile"))
+                .and_then(Value::as_u64)
+                .unwrap_or(5) as usize;
+            let requested = v.get("root").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            // The lock is released before the sweep: walking a library takes
+            // long enough that holding the session would freeze the editor.
+            let root = if requested.is_empty() {
+                let s = lock_session(&session);
+                doc_base_dir(&s).display().to_string()
+            } else {
+                requested
+            };
+            match crate::files::search_tree(&root, q, opts, limit, per_file) {
+                Ok(files) => (
+                    200,
+                    "application/json",
+                    json!({ "root": root, "files": files }).to_string(),
+                ),
+                Err(e) => (400, "application/json", json!({ "error": e }).to_string()),
+            }
+        }),
         ("POST", "/api/replace") => with_json(body, |v| {
             let q = v.get("q").and_then(Value::as_str).unwrap_or("").to_string();
             let with = v.get("with").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1348,6 +1525,64 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 Err(e) => (400, "application/json", json!({ "error": e.to_string() }).to_string()),
             }
         }),
+        ("GET", p) if p.starts_with("/api/pdf-stage/") => {
+            let token = p.trim_start_matches("/api/pdf-stage/");
+            let html = lock_session(&session).pdf_stage.remove(token);
+            match html {
+                Some(doc) => (200, "text/html; charset=utf-8", doc),
+                None => (404, "text/plain; charset=utf-8", "stage not found".to_string()),
+            }
+        }
+        ("POST", "/api/export/pdf-preview") => with_json(body, |v| {
+            let s = lock_session(&session);
+            let opts = pdf_opts_from_json(&v, &s);
+            let html = s.engine.pdf_html(&opts);
+            let suggested = default_pdf_path(&s);
+            (200, "application/json", json!({ "html": html, "suggestedPath": suggested }).to_string())
+        }),
+        ("POST", "/api/export/pdf") => with_json(body, |v| {
+            let (html, port, out_path, stage_id) = {
+                let mut s = lock_session(&session);
+                if s.port == 0 {
+                    return (
+                        400,
+                        "application/json",
+                        json!({ "error": "当前环境不支持服务端 PDF 导出" }).to_string(),
+                    );
+                }
+                let opts = pdf_opts_from_json(&v, &s);
+                let html = s.engine.pdf_html(&opts);
+                let raw_path = v
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| default_pdf_path(&s));
+                let mut out = PathBuf::from(&raw_path);
+                if out.is_relative() {
+                    out = doc_base_dir(&s).join(out);
+                }
+                if out.extension().is_none() {
+                    out.set_extension("pdf");
+                }
+                let stage_id = generate_token();
+                s.pdf_stage.insert(stage_id.clone(), html.clone());
+                (html, s.port, out, stage_id)
+            };
+            // IMPORTANT: the session mutex is now dropped so headless Chromium can
+            // fetch /api/pdf-stage/<id>, /vendor/* and /api/asset without deadlocking.
+            let res = render_pdf_via_browser(port, &stage_id, &html, &out_path, &session);
+            lock_session(&session).pdf_stage.remove(&stage_id);
+            match res {
+                Ok(bytes_len) => (
+                    200,
+                    "application/json",
+                    json!({ "exported": out_path.display().to_string(), "size": bytes_len }).to_string(),
+                ),
+                Err(err) => (400, "application/json", json!({ "error": err }).to_string()),
+            }
+        }),
         ("GET", _) => (404, "text/plain; charset=utf-8", "not found".to_string()),
         _ => (405, "text/plain; charset=utf-8", "method not allowed".to_string()),
     }
@@ -1381,6 +1616,175 @@ fn window_of(v: &Value, s: &Session) -> (usize, usize, bool) {
 
 fn active_of(v: &Value) -> Option<usize> {
     v.get("active").and_then(Value::as_u64).map(|n| n as usize)
+}
+
+fn pdf_opts_from_json(v: &Value, s: &Session) -> mdcore::export::PdfHtmlOptions {
+    let raw_title = Session::doc_title(&s.engine);
+    let stem = raw_title
+        .strip_suffix(".md")
+        .or_else(|| raw_title.strip_suffix(".markdown"))
+        .or_else(|| raw_title.strip_suffix(".mdown"))
+        .or_else(|| raw_title.strip_suffix(".txt"))
+        .unwrap_or(&raw_title)
+        .to_string();
+    let title = v
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_string())
+        .or(Some(stem));
+    mdcore::export::PdfHtmlOptions {
+        title,
+        page_size: v.get("pageSize").and_then(Value::as_str).unwrap_or("A4").to_string(),
+        landscape: v.get("landscape").and_then(Value::as_bool).unwrap_or(false),
+        margin_mm: v.get("marginMm").and_then(Value::as_u64).unwrap_or(18) as u32,
+        scale: v.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+        show_title: v.get("showTitle").and_then(Value::as_bool).unwrap_or(true),
+        include_toc: v.get("includeToc").and_then(Value::as_bool).unwrap_or(false),
+        header_footer: v.get("headerFooter").and_then(Value::as_bool).unwrap_or(true),
+        allow_raw_html: v.get("allowRawHtml").and_then(Value::as_bool).unwrap_or(false),
+        vendor_prefix: "/vendor".to_string(),
+        date_text: v
+            .get("date")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| d.to_string()),
+    }
+}
+
+fn default_pdf_path(s: &Session) -> String {
+    if let Some(p) = s.engine.path() {
+        let raw = p.to_string_lossy();
+        if !raw.contains("://") {
+            let mut pdf = p.to_path_buf();
+            pdf.set_extension("pdf");
+            return pdf.display().to_string();
+        }
+    }
+    let name = Session::doc_title(&s.engine);
+    let stem = name
+        .strip_suffix(".md")
+        .or_else(|| name.strip_suffix(".markdown"))
+        .or_else(|| name.strip_suffix(".mdown"))
+        .or_else(|| name.strip_suffix(".txt"))
+        .unwrap_or(&name);
+    let safe: String = stem
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .collect();
+    let file = if safe.trim().is_empty() { "export.pdf".to_string() } else { format!("{}.pdf", safe.trim()) };
+    doc_base_dir(s).join(file).display().to_string()
+}
+
+fn find_headless_browser() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut candidates = vec![
+            PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+            PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+        ];
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(&local).join(r"Google\Chrome\Application\chrome.exe"));
+            candidates.push(PathBuf::from(&local).join(r"Microsoft\Edge\Application\msedge.exe"));
+        }
+        return candidates.into_iter().find(|p| p.is_file());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let candidates = [
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ];
+        return candidates.iter().map(PathBuf::from).find(|p| p.is_file());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for bin in ["microsoft-edge", "google-chrome", "chromium", "chromium-browser"] {
+            if let Ok(out) = std::process::Command::new("which").arg(bin).output() {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        return Some(PathBuf::from(s));
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+fn render_pdf_via_browser(
+    port: u16,
+    stage_id: &str,
+    html: &str,
+    out_path: &std::path::Path,
+    session: &Arc<Mutex<Session>>,
+) -> Result<u64, String> {
+    let browser = find_headless_browser()
+        .ok_or_else(|| "未检测到 Edge 或 Chrome，无法直接生成 PDF".to_string())?;
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建输出目录: {}", e))?;
+        }
+    }
+    let abs_out = if out_path.is_absolute() {
+        out_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(out_path)
+    };
+    let _ = std::fs::remove_file(&abs_out);
+
+    let profile_dir = std::env::temp_dir().join(format!("mdrs-pdf-{}", generate_token()));
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let url = format!("http://127.0.0.1:{}/api/pdf-stage/{}", port, stage_id);
+
+    let run_with_flag = |headless_flag: &str| {
+        std::process::Command::new(&browser)
+            .arg(headless_flag)
+            .arg("--disable-gpu")
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .arg("--no-pdf-header-footer")
+            .arg("--virtual-time-budget=4000")
+            .arg(format!("--user-data-dir={}", profile_dir.display()))
+            .arg(format!("--print-to-pdf={}", abs_out.display()))
+            .arg(&url)
+            .output()
+    };
+
+    let first = run_with_flag("--headless=new");
+    let mut ok = first.as_ref().map(|o| o.status.success()).unwrap_or(false) && abs_out.is_file();
+    if !ok {
+        lock_session(session).pdf_stage.insert(stage_id.to_string(), html.to_string());
+        let second = run_with_flag("--headless");
+        ok = second.as_ref().map(|o| o.status.success()).unwrap_or(false) && abs_out.is_file();
+        if !ok {
+            let _ = std::fs::remove_dir_all(&profile_dir);
+            let msg = second
+                .or(first)
+                .map(|o| String::from_utf8_lossy(&o.stderr).trim().to_string())
+                .unwrap_or_else(|e| e.to_string());
+            return Err(if msg.is_empty() {
+                "浏览器生成 PDF 失败".to_string()
+            } else {
+                format!("生成 PDF 失败: {}", msg)
+            });
+        }
+    }
+    let _ = std::fs::remove_dir_all(&profile_dir);
+
+    let bytes = std::fs::read(&abs_out).map_err(|e| format!("读取生成文件失败: {}", e))?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("生成的输出不是有效的 PDF 文件".to_string());
+    }
+    Ok(bytes.len() as u64)
 }
 
 fn with_json(body: &str, f: impl FnOnce(Value) -> (u16, &'static str, String)) -> (u16, &'static str, String) {
@@ -1468,4 +1872,236 @@ mod asset_tests {
         assert_eq!(code, 200);
         let marked: Value = serde_json::from_str(&marked).expect("json");
         assert_eq!(marked["state"]["dirty"], false);
+    }
+
+    #[test]
+    fn repath_and_detach_keep_foreground_and_parked_tabs_aligned() {
+        use std::sync::{Arc, Mutex};
+        let base = std::env::temp_dir().join(format!("mdrs-repath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sub = base.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let f1 = sub.join("a.md");
+        let f2 = base.join("b.md");
+        std::fs::write(&f1, "# A").unwrap();
+        std::fs::write(&f2, "# B").unwrap();
+
+        let s = Arc::new(Mutex::new(Session::new(Engine::open(&f1).unwrap())));
+        {
+            let mut g = lock_session(&s);
+            g.new_tab(Engine::open(&f2).unwrap()); // f1 is parked at index 0, f2 is active at index 1
+            let new_sub = base.join("renamed-sub");
+            g.repath_open_tabs(&sub.display().to_string(), &new_sub.display().to_string());
+            assert!(g.parked[0].as_ref().unwrap().engine.path().unwrap().ends_with("renamed-sub\\a.md")
+                || g.parked[0].as_ref().unwrap().engine.path().unwrap().ends_with("renamed-sub/a.md"));
+            g.detach_deleted_tabs(&f2.display().to_string());
+            assert!(g.engine.path().is_none());
+            assert!(g.engine.dirty());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tab_new_deduplicates_already_open_path() {
+        use std::sync::{Arc, Mutex};
+        let base = std::env::temp_dir().join(format!("mdrs-tabdup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let f1 = base.join("one.md");
+        let f2 = base.join("two.md");
+        std::fs::write(&f1, "one").unwrap();
+        std::fs::write(&f2, "two").unwrap();
+
+        let s = Arc::new(Mutex::new(Session::new(Engine::open(&f1).unwrap())));
+        route("POST", "/api/tab/new", &json!({ "path": f2.display().to_string() }).to_string(), &s);
+        let (code, _, p) = route("POST", "/api/tab/new", &json!({ "path": f1.display().to_string() }).to_string(), &s);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&p).unwrap();
+        assert_eq!(v["text"], "one");
+        let (_, _, tabs_raw) = route("POST", "/api/tabs", "{}", &s);
+        let tabs: Value = serde_json::from_str(&tabs_raw).unwrap();
+        assert_eq!(tabs["tabs"].as_array().map(|a| a.len()), Some(2));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pdf_preview_and_direct_pdf_generation() {
+        let mut eng = Engine::new("# PDF Test\n\n## Section\n\nBody with `code`.\n");
+        let base = std::env::temp_dir().join(format!("mdrs-pdf-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let note = base.join("sample.md");
+        std::fs::write(&note, eng.text()).unwrap();
+        eng.attach_path(&note);
+
+        let url = serve(eng, 17910, false).expect("serve");
+        let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+
+        // Use a standalone Session to verify /api/export/pdf-preview route
+        let s = Arc::new(Mutex::new(Session::new(Engine::open(&note).unwrap())));
+        let (code, _, body) = route("POST", "/api/export/pdf-preview", r#"{"includeToc":true}"#, &s);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert!(v["html"].as_str().unwrap_or("").contains("pdf-toc"));
+
+        // If Edge or Chrome is installed, test real headless PDF output over HTTP
+        if find_headless_browser().is_some() {
+            let out_pdf = base.join("sample.pdf");
+            let token = {
+                // Fetch token from GET /api/boot over TCP
+                use std::io::{Read, Write};
+                let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                stream.write_all(b"GET /api/boot HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+                let mut resp = String::new();
+                stream.read_to_string(&mut resp).unwrap();
+                let json_part = resp.split("\r\n\r\n").nth(1).unwrap();
+                let boot: Value = serde_json::from_str(json_part).unwrap();
+                boot["token"].as_str().unwrap().to_string()
+            };
+            let req_body = json!({
+                "path": out_pdf.display().to_string(),
+                "includeToc": true,
+                "headerFooter": true,
+                "date": "2026-12-02"
+            }).to_string();
+            use std::io::{Read, Write};
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!(
+                "POST /api/export/pdf HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Mdrs-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                token, req_body.len(), req_body
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            let json_part = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+            let res_v: Value = serde_json::from_str(json_part).expect(json_part);
+            assert!(res_v.get("exported").is_some(), "{}", json_part);
+            let bytes = std::fs::read(&out_pdf).unwrap();
+            assert!(bytes.starts_with(b"%PDF-"), "generated file is not PDF");
+            assert!(bytes.len() > 1000, "PDF unexpectedly small: {}", bytes.len());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn prefs_route_round_trips_the_trash_retention() {
+        use std::sync::{Arc, Mutex};
+        let _guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("mdrs-prefs-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("DIANMO_HOME", &home);
+
+        let s = Arc::new(Mutex::new(Session::new(Engine::new("x"))));
+        let (code, _, p) = route("POST", "/api/prefs", r#"{"trashKeepDays":7}"#, &s);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&p).expect("json");
+        assert_eq!(v["prefs"]["trashKeepDays"], 7);
+        assert!(home.join("prefs.json").is_file(), "{}", p);
+
+        // a value the dropdown cannot produce is normalised, not stored
+        let (_, _, p) = route("POST", "/api/prefs", r#"{"trashKeepDays":2}"#, &s);
+        let v: Value = serde_json::from_str(&p).expect("json");
+        assert_eq!(v["prefs"]["trashKeepDays"], crate::prefs::DEFAULT_TRASH_KEEP_DAYS);
+
+        // GET and the boot payload both report the stored choice
+        let (_, _, p) = route("GET", "/api/prefs", "", &s);
+        let v: Value = serde_json::from_str(&p).expect("json");
+        assert_eq!(v["prefs"]["trashKeepDays"], crate::prefs::DEFAULT_TRASH_KEEP_DAYS);
+        let (_, _, boot) = route("GET", "/api/boot", "", &s);
+        let boot: Value = serde_json::from_str(&boot).expect("json");
+        assert_eq!(boot["prefs"]["trashKeepDays"], crate::prefs::DEFAULT_TRASH_KEEP_DAYS);
+
+        // 0 = keep forever is a legal choice, not "missing"
+        let (_, _, p) = route("POST", "/api/prefs", r#"{"trashKeepDays":0}"#, &s);
+        let v: Value = serde_json::from_str(&p).expect("json");
+        assert_eq!(v["prefs"]["trashKeepDays"], 0);
+
+        std::env::remove_var("DIANMO_HOME");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn pin_routes_keep_one_list_per_path() {
+        use std::sync::{Arc, Mutex};
+        let _guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("mdrs-pin-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("DIANMO_HOME", &home);
+        let note = home.join("a.md");
+        std::fs::write(&note, "# a").unwrap();
+        let note = note.display().to_string();
+
+        let s = Arc::new(Mutex::new(Session::new(Engine::new("x"))));
+        let (code, _, p) = route("POST", "/api/pin", &json!({ "path": note, "pinned": true }).to_string(), &s);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&p).expect("json");
+        assert_eq!(v["pinned"], true);
+        assert_eq!(v["pins"][0]["name"], "a.md");
+        assert_eq!(v["pins"][0]["isDir"], false);
+        assert_eq!(v["pins"][0]["exists"], true);
+
+        // both verbs list, and a repeat pin does not duplicate
+        route("POST", "/api/pin", &json!({ "path": note, "pinned": true }).to_string(), &s);
+        for (method, body) in [("GET", ""), ("POST", "{}")] {
+            let (_, _, p) = route(method, "/api/pins", body, &s);
+            let v: Value = serde_json::from_str(&p).expect("json");
+            assert_eq!(v["pins"].as_array().map(|a| a.len()), Some(1), "{}", p);
+        }
+        let (_, _, boot) = route("GET", "/api/boot", "", &s);
+        let boot: Value = serde_json::from_str(&boot).expect("json");
+        assert_eq!(boot["pins"].as_array().map(|a| a.len()), Some(1));
+
+        // deleting the note drops its pin instead of leaving a dead row
+        let (code, _, _) = route("POST", "/api/fs/delete", &json!({ "path": note }).to_string(), &s);
+        assert_eq!(code, 200);
+        let (_, _, p) = route("GET", "/api/pins", "", &s);
+        let v: Value = serde_json::from_str(&p).expect("json");
+        assert_eq!(v["pins"].as_array().map(|a| a.len()), Some(0), "{}", p);
+
+        std::env::remove_var("DIANMO_HOME");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn search_all_route_walks_the_folder_and_reports_the_root() {
+        use std::sync::{Arc, Mutex};
+        let base = std::env::temp_dir().join(format!("mdrs-searchall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::write(base.join("a.md"), "alpha needle\n").unwrap();
+        std::fs::write(base.join("sub").join("b.md"), "needle needle\n").unwrap();
+        let note = base.join("a.md");
+        let s = Arc::new(Mutex::new(Session::new(Engine::open(&note).unwrap())));
+
+        // no root: the folder of the open document is the default
+        let (code, _, p) = route("POST", "/api/search/all", r#"{"q":"needle"}"#, &s);
+        assert_eq!(code, 200, "{}", p);
+        let v: Value = serde_json::from_str(&p).expect("json");
+        assert_eq!(v["files"].as_array().map(|a| a.len()), Some(2), "{}", p);
+        assert_eq!(v["files"][0]["name"], "b.md", "most hits first: {}", p);
+        assert_eq!(v["files"][0]["hits"][0]["line"], 0);
+        assert_eq!(v["files"][0]["hits"][0]["matched"], "needle");
+        assert!(!v["root"].as_str().unwrap_or("").is_empty());
+
+        // explicit root, regex and a file cap
+        let body = json!({
+            "q": "^a",
+            "regex": true,
+            "root": base.display().to_string(),
+            "limit": 1
+        })
+        .to_string();
+        let (code, _, p) = route("POST", "/api/search/all", &body, &s);
+        assert_eq!(code, 200, "{}", p);
+        let v: Value = serde_json::from_str(&p).expect("json");
+        assert_eq!(v["files"].as_array().map(|a| a.len()), Some(1), "{}", p);
+
+        // a folder that is not there is an error, not an empty result
+        let body = json!({ "q": "x", "root": "Z:\\definitely-not-here" }).to_string();
+        let (code, _, _) = route("POST", "/api/search/all", &body, &s);
+        assert_eq!(code, 400);
+
+        let _ = std::fs::remove_dir_all(&base);
     }

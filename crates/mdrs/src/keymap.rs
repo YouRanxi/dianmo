@@ -138,7 +138,11 @@ pub struct Payload {
     pub bindings: BTreeMap<String, String>,
 }
 
-pub fn path() -> PathBuf {
+/// The app's settings directory (`%APPDATA%\mdrs`, `~/.config/mdrs`, …).
+///
+/// Every non-document file the editor owns (keymap, prefs) lives here, so a
+/// backup of one directory captures the whole configuration.
+pub fn dir() -> PathBuf {
     let dir = if cfg!(windows) {
         std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."))
     } else if cfg!(target_os = "macos") {
@@ -151,7 +155,11 @@ pub fn path() -> PathBuf {
             .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
             .unwrap_or_else(|_| PathBuf::from("."))
     };
-    dir.join("mdrs").join("keymap.json")
+    dir.join("mdrs")
+}
+
+pub fn path() -> PathBuf {
+    dir().join("keymap.json")
 }
 
 pub fn load() -> BTreeMap<String, String> {

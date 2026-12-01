@@ -5,6 +5,8 @@ pub mod recent;
 pub mod update;
 pub mod version;
 pub mod keymap;
+pub mod pins;
+pub mod prefs;
 pub mod server;
 
 use std::ffi::c_void;
@@ -149,6 +151,7 @@ unsafe fn rust_to_jstring(env: *mut *const JNINativeInterface, s: &str) -> *mut 
 /// JNI: Parse markdown text using Rust `mdcore` and return structured JSON for native Android Views
 /// (blocks, runs, parsed tables, outline headings, and CJK-aware word/char/minute stats).
 #[no_mangle]
+#[allow(private_interfaces)]
 pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeParse(
     env: *mut *const JNINativeInterface,
     _class: *mut c_void,
@@ -205,6 +208,7 @@ pub fn open_in_session(path: &str) -> String {
 
 /// JNI: whole HTTP surface for the WebView bridge.
 #[no_mangle]
+#[allow(private_interfaces)]
 pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeApi(
     env: *mut *const JNINativeInterface,
     _class: *mut c_void,
@@ -240,6 +244,7 @@ pub fn open_text_in_session(text: &str, path: Option<&str>) -> String {
 
 /// JNI: hand over document text read from a content URI.
 #[no_mangle]
+#[allow(private_interfaces)]
 pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeOpenText(
     env: *mut *const JNINativeInterface,
     _class: *mut c_void,
@@ -251,6 +256,7 @@ pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeOpenText(
 
 /// JNI: hand over document text plus the identity it was opened through.
 #[no_mangle]
+#[allow(private_interfaces)]
 pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeOpenTextAt(
     env: *mut *const JNINativeInterface,
     _class: *mut c_void,
@@ -264,6 +270,7 @@ pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeOpenTextAt(
 
 /// JNI: open a note file before the WebView starts.
 #[no_mangle]
+#[allow(private_interfaces)]
 pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeOpen(
     env: *mut *const JNINativeInterface,
     _class: *mut c_void,
@@ -275,6 +282,7 @@ pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeOpen(
 
 /// JNI: Default welcome markdown document.
 #[no_mangle]
+#[allow(private_interfaces)]
 pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeDefaultDoc(
     env: *mut *const JNINativeInterface,
     _class: *mut c_void,

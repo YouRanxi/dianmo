@@ -15,12 +15,13 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.pdf.PdfDocument;
 import android.os.Bundle;
-import android.print.PrintAttributes;
-import android.print.PrintManager;
 import android.text.Editable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -127,6 +128,7 @@ public class MainActivity extends Activity {
     private TextView modeBtn;
     private TextView themeBtn;
     private WebView webView;
+    private FrameLayout webHost;
     private Uri currentDocUri;
     private String currentDocName = "";
     private static final int REQ_OPEN = 41;
@@ -134,7 +136,9 @@ public class MainActivity extends Activity {
     private static final int REQ_TREE = 43;
     private static final int REQ_INSTALL_PERMISSION = 44;
     private static final int REQ_EXPORT = 45;
+    private static final int REQ_EXPORT_PDF = 46;
     private String pendingExportText;
+    private File pendingExportPdfFile;
     private String pendingUpdateUrl;
     private String pendingUpdateVersion;
     private String pendingUpdateSha;
@@ -147,6 +151,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        WebView.enableSlowWholeDocumentDraw();
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (!libLoaded) {
@@ -420,9 +425,47 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_EXPORT_PDF && (resultCode != RESULT_OK || data == null || data.getData() == null)) {
+            if (pendingExportPdfFile != null) {
+                pendingExportPdfFile.delete();
+                pendingExportPdfFile = null;
+            }
+            if (webView != null) {
+                webView.evaluateJavascript("window.__mdrsPdfDone && window.__mdrsPdfDone(false, '已取消')", null);
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (requestCode == REQ_EXPORT) {
+        if (requestCode == REQ_EXPORT_PDF) {
+            File pdfFile = pendingExportPdfFile;
+            pendingExportPdfFile = null;
+            if (pdfFile == null || !pdfFile.isFile()) {
+                Toast.makeText(this, "导出失败：PDF 临时文件不存在", Toast.LENGTH_LONG).show();
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__mdrsPdfDone && window.__mdrsPdfDone(false, 'PDF 临时文件不存在')", null);
+                }
+                return;
+            }
+            try (java.io.InputStream in = new FileInputStream(pdfFile);
+                 java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new java.io.IOException("无法打开输出流");
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                Toast.makeText(this, "已导出 PDF", Toast.LENGTH_SHORT).show();
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__mdrsPdfDone && window.__mdrsPdfDone(true, '已导出 PDF')", null);
+                }
+            } catch (Throwable t) {
+                Toast.makeText(this, "导出 PDF 失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__mdrsPdfDone && window.__mdrsPdfDone(false, '" + jsonEscape(t.getMessage()) + "')", null);
+                }
+            } finally {
+                pdfFile.delete();
+            }
+        } else if (requestCode == REQ_EXPORT) {
             try {
                 writeUriText(uri, pendingExportText == null ? "" : pendingExportText);
                 Toast.makeText(this, "已导出", Toast.LENGTH_SHORT).show();
@@ -1044,23 +1087,33 @@ public class MainActivity extends Activity {
             return "{\"error\":\"路径无效\"}";
         }
         try {
-            Uri src = Uri.parse(srcPath);
-            Uri target = Uri.parse(dirPath);
-            if (!isKnownDocument(src) || !isKnownDocument(target)) {
-                return "{\"error\":\"路径不在已授权的文件夹内\"}";
-            }
             String tree = treeRoot();
             if (tree.isEmpty()) return "{\"error\":\"还没有选择文件夹\"}";
             Uri treeDoc = Uri.parse(tree);
+            Uri src = Uri.parse(srcPath);
+            String targetId = docIdForPath(treeDoc, tree, dirPath);
+            Uri target = DocumentsContract.buildDocumentUriUsingTree(treeDoc, targetId);
+            if (!isKnownDocument(src) || !isKnownDocument(target)) {
+                return "{\"error\":\"路径不在已授权的文件夹内\"}";
+            }
             String srcId = DocumentsContract.getDocumentId(src);
+            if (targetId.equals(srcId) || targetId.startsWith(srcId + "/")) {
+                return "{\"error\":\"不能移动到自身或其子目录\"}";
+            }
             int cut = srcId.lastIndexOf('/');
             String parentId = cut > 0 ? srcId.substring(0, cut) : DocumentsContract.getTreeDocumentId(treeDoc);
+            if (parentId.equals(targetId)) {
+                org.json.JSONObject out = new org.json.JSONObject();
+                out.put("path", srcPath);
+                return out.toString();
+            }
             Uri srcParent = DocumentsContract.buildDocumentUriUsingTree(treeDoc, parentId);
             Uri moved = DocumentsContract.moveDocument(getContentResolver(), src, srcParent, target);
             if (moved == null) return "{\"error\":\"移动失败\"}";
             if (currentDocUri != null && currentDocUri.toString().equals(srcPath)) {
                 currentDocUri = moved;
                 currentDocName = displayNameOf(moved);
+                prefs().edit().putString("lastDocUri", moved.toString()).apply();
             }
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("path", moved.toString());
@@ -1083,6 +1136,7 @@ public class MainActivity extends Activity {
             if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
                 currentDocUri = renamed;
                 currentDocName = clean;
+                prefs().edit().putString("lastDocUri", renamed.toString()).apply();
             }
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("path", renamed.toString());
@@ -1237,25 +1291,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void exportPdf() {
-            runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    try {
-                        // the system print spooler writes a real vector PDF, so no
-                        // font embedding or layout engine is needed here
-                        PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);
-                        String job = (currentDocName == null || currentDocName.isEmpty())
-                                ? "点墨文档"
-                                : currentDocName.replaceAll("\\.[^.]+$", "");
-                        PrintAttributes attrs = new PrintAttributes.Builder()
-                                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
-                                .build();
-                        pm.print(job, webView.createPrintDocumentAdapter(job), attrs);
-                    } catch (Throwable t) {
-                        Toast.makeText(MainActivity.this,
-                                "无法打开打印界面：" + t.getMessage(), Toast.LENGTH_LONG).show();
-                    }
-                }
-            });
+            exportPdf("{}");
+        }
+
+        @JavascriptInterface
+        public void exportPdf(final String optsJson) {
+            renderDirectPdf(optsJson == null || optsJson.isEmpty() ? "{}" : optsJson);
         }
 
         @JavascriptInterface
@@ -1436,22 +1477,7 @@ public class MainActivity extends Activity {
 
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    Uri u = request.getUrl();
-                    if (u == null) return null;
-                    // Only the bundled page is served from the APK. Any other
-                    // host (an <img src="https://…"> in a note, say) has to go
-                    // to the network unchanged instead of reading our assets.
-                    String host = u.getHost();
-                    if (host == null || !"mdrs.local".equals(host)) return null;
-                    String path = u.getPath();
-                    if (path == null || path.equals("/") || path.startsWith("/api/")) return null;
-                    if (path.contains("..")) return null;
-                    try {
-                        java.io.InputStream in = getAssets().open("web" + path);
-                        return new WebResourceResponse(mimeOf(path), null, in);
-                    } catch (Exception e) {
-                        return null;
-                    }
+                    return interceptLocalAsset(request);
                 }
 
                 @Override
@@ -1466,7 +1492,10 @@ public class MainActivity extends Activity {
                 }
             });
             webView.loadDataWithBaseURL("https://mdrs.local/", html, "text/html", "utf-8", null);
-            setContentView(webView);
+            webHost = new FrameLayout(this);
+            webHost.addView(webView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            setContentView(webHost);
             return true;
         } catch (Throwable t) {
             return false;
@@ -3100,6 +3129,227 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    private WebResourceResponse interceptLocalAsset(WebResourceRequest request) {
+        Uri u = request.getUrl();
+        if (u == null) return null;
+        String host = u.getHost();
+        if (host == null || !"mdrs.local".equals(host)) return null;
+        String path = u.getPath();
+        if (path == null || path.equals("/") || path.startsWith("/api/")) return null;
+        if (path.contains("..")) return null;
+        try {
+            java.io.InputStream in = getAssets().open("web" + path);
+            return new WebResourceResponse(mimeOf(path), null, in);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void notifyPdfDone(final boolean ok, final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (webView != null && alive()) {
+                    webView.evaluateJavascript(
+                            "window.__mdrsPdfDone && window.__mdrsPdfDone(" + (ok ? "true" : "false")
+                                    + ",\"" + jsonEscape(msg) + "\")",
+                            null);
+                }
+            }
+        });
+    }
+
+    private void renderDirectPdf(final String optsJson) {
+        String html = "";
+        String pageSize = "A4";
+        boolean landscape = false;
+        int marginMm = 18;
+        boolean headerFooter = true;
+        String titleText = (currentDocName == null || currentDocName.isEmpty())
+                ? "点墨文档"
+                : currentDocName.replaceAll("\\.[^.]+$", "");
+        String fileName = titleText + ".pdf";
+        try {
+            JSONObject opts = new JSONObject(optsJson);
+            pageSize = opts.optString("pageSize", "A4");
+            landscape = opts.optBoolean("landscape", false);
+            marginMm = Math.max(0, Math.min(40, opts.optInt("marginMm", 18)));
+            headerFooter = opts.optBoolean("headerFooter", true);
+            String customTitle = opts.optString("title", "").trim();
+            if (!customTitle.isEmpty()) titleText = customTitle;
+            String customFile = opts.optString("fileName", "").trim();
+            if (!customFile.isEmpty()) {
+                fileName = customFile.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")
+                        ? customFile : (customFile + ".pdf");
+            }
+            JSONObject res = new JSONObject(nativeApi("POST", "/api/export/pdf-preview", optsJson));
+            html = res.optString("html", "");
+        } catch (Throwable t) {
+            notifyPdfDone(false, "准备 PDF 内容失败：" + t.getMessage());
+            return;
+        }
+        if (html.isEmpty()) {
+            notifyPdfDone(false, "PDF 内容为空");
+            return;
+        }
+
+        int baseW = 595, baseH = 842; // A4 @ 72pt/in
+        String upper = pageSize.toUpperCase(java.util.Locale.ROOT);
+        if ("LETTER".equals(upper)) { baseW = 612; baseH = 792; }
+        else if ("LEGAL".equals(upper)) { baseW = 612; baseH = 1008; }
+        else if ("A5".equals(upper)) { baseW = 420; baseH = 595; }
+        else if ("A3".equals(upper)) { baseW = 842; baseH = 1191; }
+        final int pageW = landscape ? baseH : baseW;
+        final int pageH = landscape ? baseW : baseH;
+        final int marginPt = Math.round(marginMm * 72f / 25.4f);
+        final int headerPad = headerFooter ? Math.max(marginPt, 26) : marginPt;
+        final int footerPad = headerFooter ? Math.max(marginPt, 26) : marginPt;
+        final int contentW = Math.max(120, pageW - 2 * marginPt);
+        final int contentH = Math.max(120, pageH - headerPad - footerPad);
+        final int cssW = Math.max(240, Math.round(contentW * 96f / 72f));
+        final int cssPageH = Math.max(240, Math.round(contentH * 96f / 72f));
+        final String finalHtml = html;
+        final boolean finalHf = headerFooter;
+        final String finalTitle = titleText;
+        final String finalFileName = fileName;
+
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!alive() || webHost == null) {
+                    notifyPdfDone(false, "页面已关闭");
+                    return;
+                }
+                try {
+                    final WebView exportView = new WebView(MainActivity.this);
+                    exportView.setVisibility(View.INVISIBLE);
+                    exportView.setBackgroundColor(Color.WHITE);
+                    WebSettings es = exportView.getSettings();
+                    es.setJavaScriptEnabled(true);
+                    es.setAllowFileAccess(false);
+                    es.setAllowContentAccess(false);
+                    es.setTextZoom(100);
+
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(cssW, cssPageH);
+                    webHost.addView(exportView, 0, lp);
+
+                    exportView.setWebViewClient(new WebViewClient() {
+                        private boolean handled = false;
+
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                            return interceptLocalAsset(request);
+                        }
+
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            if (handled) return;
+                            handled = true;
+                            exportView.postDelayed(new Runnable() {
+                                @Override public void run() {
+                                    if (!alive()) {
+                                        cleanupExportView(exportView);
+                                        return;
+                                    }
+                                    String paginateJs = "(function(){var ph=" + cssPageH
+                                            + ";var els=document.querySelectorAll('h1,h2,h3,h4,h5,h6,pre,table,blockquote,img,.pdf-toc,.pdf-math-block');"
+                                            + "for(var i=0;i<els.length;i++){var e=els[i];var r=e.getBoundingClientRect();"
+                                            + "var top=r.top+window.scrollY;var bot=top+r.height;"
+                                            + "if(r.height>0&&r.height<ph*0.85&&Math.floor(top/ph)!==Math.floor((bot-1)/ph)){"
+                                            + "var nextTop=(Math.floor(top/ph)+1)*ph;var pad=nextTop-top;"
+                                            + "if(pad>0&&pad<ph){var cur=parseFloat(getComputedStyle(e).marginTop)||0;e.style.marginTop=(cur+pad)+'px';}}}"
+                                            + "return Math.max(ph,document.documentElement.scrollHeight);})();";
+                                    exportView.evaluateJavascript(paginateJs, new ValueCallback<String>() {
+                                        @Override public void onReceiveValue(String val) {
+                                            int totalH = cssPageH;
+                                            try {
+                                                totalH = Math.max(cssPageH, (int) Math.ceil(Double.parseDouble(val)));
+                                            } catch (Throwable ignored) {
+                                            }
+                                            drawWebViewToPdf(exportView, cssW, cssPageH, totalH,
+                                                    pageW, pageH, marginPt, headerPad, contentW, contentH,
+                                                    finalHf, finalTitle, finalFileName);
+                                        }
+                                    });
+                                }
+                            }, 360);
+                        }
+                    });
+                    exportView.loadDataWithBaseURL("https://mdrs.local/", finalHtml, "text/html", "utf-8", null);
+                } catch (Throwable t) {
+                    notifyPdfDone(false, "渲染 PDF 失败：" + t.getMessage());
+                }
+            }
+        });
+    }
+
+    private void cleanupExportView(WebView exportView) {
+        if (exportView == null) return;
+        try {
+            if (webHost != null) webHost.removeView(exportView);
+        } catch (Throwable ignored) {
+        }
+        destroyWebView(exportView);
+    }
+
+    private void drawWebViewToPdf(
+            WebView exportView, int cssW, int cssPageH, int totalH,
+            int pageW, int pageH, int marginPt, int headerPad, int contentW, int contentH,
+            boolean headerFooter, String titleText, String fileName) {
+        PdfDocument pdf = new PdfDocument();
+        try {
+            int wSpec = View.MeasureSpec.makeMeasureSpec(cssW, View.MeasureSpec.EXACTLY);
+            int hSpec = View.MeasureSpec.makeMeasureSpec(totalH, View.MeasureSpec.EXACTLY);
+            exportView.measure(wSpec, hSpec);
+            exportView.layout(0, 0, cssW, totalH);
+
+            int pageCount = Math.max(1, (int) Math.ceil(totalH / (double) cssPageH));
+            float scale = 72f / 96f;
+            Paint metaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            metaPaint.setColor(0xFF7A828E);
+            metaPaint.setTextSize(8.5f);
+
+            for (int p = 0; p < pageCount; p++) {
+                PdfDocument.Page page = pdf.startPage(
+                        new PdfDocument.PageInfo.Builder(pageW, pageH, p + 1).create());
+                Canvas c = page.getCanvas();
+                c.drawColor(Color.WHITE);
+                c.save();
+                c.clipRect(marginPt, headerPad, marginPt + contentW, headerPad + contentH);
+                c.translate(marginPt, headerPad - p * contentH);
+                c.scale(scale, scale);
+                exportView.draw(c);
+                c.restore();
+
+                if (headerFooter) {
+                    if (p > 0 && titleText != null && !titleText.isEmpty()) {
+                        metaPaint.setTextAlign(Paint.Align.LEFT);
+                        c.drawText(titleText, marginPt, Math.max(14f, headerPad - 8f), metaPaint);
+                    }
+                    metaPaint.setTextAlign(Paint.Align.CENTER);
+                    c.drawText((p + 1) + " / " + pageCount, pageW / 2f, pageH - 10f, metaPaint);
+                }
+                pdf.finishPage(page);
+            }
+
+            File outFile = new File(getCacheDir(), "export-out.pdf");
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                pdf.writeTo(fos);
+            }
+            pdf.close();
+            cleanupExportView(exportView);
+
+            pendingExportPdfFile = outFile;
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/pdf");
+            intent.putExtra(Intent.EXTRA_TITLE, fileName);
+            startActivityForResult(intent, REQ_EXPORT_PDF);
+        } catch (Throwable t) {
+            try { pdf.close(); } catch (Throwable ignored) {}
+            cleanupExportView(exportView);
+            notifyPdfDone(false, "生成 PDF 失败：" + t.getMessage());
+        }
     }
 
 }

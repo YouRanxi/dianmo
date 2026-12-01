@@ -448,14 +448,21 @@ pub fn delete(path: &str) -> Result<String, String> {
         .unwrap_or(0);
     let trash = trash_root();
     std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
-    let target = trash.join(format!("{}-{}", stamp, name));
+    let mut target = trash.join(format!("{}-{}", stamp, name));
+    let mut seq = 1usize;
+    while target.exists() {
+        target = trash.join(format!("{}-{}-{}", stamp, seq, name));
+        seq += 1;
+    }
     if std::fs::rename(&src, &target).is_err() {
-        // different volume: copy then remove (files only)
+        // different volume: copy then remove
         if src.is_dir() {
-            return Err("跨磁盘删除文件夹暂不支持".to_string());
+            copy_dir(&src, &target).map_err(|e| e.to_string())?;
+            std::fs::remove_dir_all(&src).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::copy(&src, &target).map_err(|e| e.to_string())?;
+            std::fs::remove_file(&src).map_err(|e| e.to_string())?;
         }
-        std::fs::copy(&src, &target).map_err(|e| e.to_string())?;
-        std::fs::remove_file(&src).map_err(|e| e.to_string())?;
     }
     Ok(target.display().to_string())
 }
@@ -489,6 +496,23 @@ mod ops_tests {
         assert!(std::path::Path::new(&trashed).exists());
 
         assert!(create(&dirs, "../escape", false).is_err());
+
+        // Same-second trash collision disambiguation and directory deletion
+        let f1 = create(&dirs, "dup", false).unwrap();
+        let t1 = delete(&f1).unwrap();
+        let f2 = create(&dirs, "dup", false).unwrap();
+        let t2 = delete(&f2).unwrap();
+        assert_ne!(t1, t2);
+        assert!(std::path::Path::new(&t1).exists());
+        assert!(std::path::Path::new(&t2).exists());
+
+        let sub = create(&dirs, "sub-folder", true).unwrap();
+        let inside = create(&sub, "inner", false).unwrap();
+        assert!(std::path::Path::new(&inside).exists());
+        let sub_trash = delete(&sub).unwrap();
+        assert!(!std::path::Path::new(&sub).exists());
+        assert!(std::path::Path::new(&sub_trash).is_dir());
+
         let _ = std::fs::remove_dir_all(&home);
         std::env::remove_var("DIANMO_HOME");
     }
@@ -525,10 +549,12 @@ pub fn move_to(path: &str, dir: &str) -> Result<String, String> {
     }
     if std::fs::rename(&src, &target).is_err() {
         if src.is_dir() {
-            return Err("跨磁盘移动文件夹暂不支持".to_string());
+            copy_dir(&src, &target).map_err(|e| e.to_string())?;
+            std::fs::remove_dir_all(&src).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::copy(&src, &target).map_err(|e| e.to_string())?;
+            std::fs::remove_file(&src).map_err(|e| e.to_string())?;
         }
-        std::fs::copy(&src, &target).map_err(|e| e.to_string())?;
-        std::fs::remove_file(&src).map_err(|e| e.to_string())?;
     }
     Ok(target.display().to_string())
 }
@@ -604,6 +630,344 @@ pub fn restore(path: &str, dir: &str) -> Result<String, String> {
         }
     }
     Ok(dest.display().to_string())
+}
+
+
+// ----- whole-library text search -----
+
+/// One match inside a file, shaped for the result list.
+#[derive(Serialize)]
+pub struct LibraryHit {
+    pub line: usize,
+    pub col: usize,
+    /// The line around the match, already windowed by the engine.
+    pub text: String,
+    pub before: String,
+    pub matched: String,
+    pub after: String,
+}
+
+/// Every hit in one file.
+#[derive(Serialize)]
+pub struct LibraryFile {
+    pub path: String,
+    pub name: String,
+    pub hits: Vec<LibraryHit>,
+    /// Hits found (capped at `per_file + 1` once the list is cut), used to rank.
+    pub total: usize,
+    pub truncated: bool,
+}
+
+/// Search every markdown file under `root` for `q`.
+///
+/// The matching itself is [`mdcore::search::search`], so a library-wide hit
+/// and an in-document hit agree on what "whole word" or a regex means. Hidden
+/// folders, the app's own trash and the attachment folder are skipped: a
+/// search that walks `assets/` would report binary noise and take forever.
+pub fn search_tree(
+    root: &str,
+    q: &str,
+    opts: mdcore::search::Options,
+    max_files: usize,
+    per_file: usize,
+) -> Result<Vec<LibraryFile>, String> {
+    let base = PathBuf::from(root);
+    if !base.is_dir() {
+        return Err(format!("不是文件夹: {}", root));
+    }
+    if q.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let max_files = if max_files == 0 { 200 } else { max_files.min(2000) };
+    let per_file = if per_file == 0 { 5 } else { per_file.min(200) };
+
+    let mut out: Vec<LibraryFile> = Vec::new();
+    let mut stack = vec![base.clone()];
+    let mut seen = 0usize;
+
+    while let Some(dir) = stack.pop() {
+        if seen >= MAX_ENTRIES {
+            break;
+        }
+        let reader = match std::fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for item in reader.flatten() {
+            seen += 1;
+            if seen >= MAX_ENTRIES {
+                break;
+            }
+            let path = item.path();
+            let name = item.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.ends_with('~') {
+                continue;
+            }
+            let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if is_dir {
+                if name == "assets" || SKIP_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                stack.push(path);
+                continue;
+            }
+            if !is_markdown(&path) {
+                continue;
+            }
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(_) => continue,   // unreadable or not UTF-8: skip, do not fail the sweep
+            };
+            // one extra hit tells us whether the file had more than we show
+            let hits = mdcore::search::search(&text, q, &opts, per_file + 1)?;
+            if hits.is_empty() {
+                continue;
+            }
+            let truncated = hits.len() > per_file;
+            let total = hits.len();
+            let hits: Vec<LibraryHit> = hits
+                .into_iter()
+                .take(per_file)
+                .map(|h| LibraryHit {
+                    line: h.line,
+                    col: h.col,
+                    text: h.preview,
+                    before: h.before,
+                    matched: h.matched,
+                    after: h.after,
+                })
+                .collect();
+            out.push(LibraryFile {
+                path: path.display().to_string(),
+                name,
+                hits,
+                total,
+                truncated,
+            });
+        }
+    }
+
+    // most hits first; the path breaks ties so the list is stable
+    out.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.path.cmp(&b.path)));
+    out.truncate(max_files);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+    use mdcore::search::Options;
+
+    fn lit() -> Options {
+        Options { case_sensitive: false, whole_word: false, regex: false }
+    }
+
+    /// A small tree with a sub-folder, a hidden folder and an assets folder.
+    fn corpus(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("mdrs-lib-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::create_dir_all(base.join(".hidden")).unwrap();
+        std::fs::create_dir_all(base.join("assets")).unwrap();
+        std::fs::write(base.join("a.md"), "# Alpha\n\nneedle once\n").unwrap();
+        std::fs::write(base.join("sub").join("b.md"), "needle twice\nneedle again\n").unwrap();
+        std::fs::write(base.join("sub").join("c.md"), "Needle in caps\n").unwrap();
+        std::fs::write(base.join("notes.txt"), "needle in text\n").unwrap();
+        std::fs::write(base.join("other.md"), "nothing here\n").unwrap();
+        std::fs::write(base.join(".hidden").join("h.md"), "needle hidden\n").unwrap();
+        std::fs::write(base.join("assets").join("x.md"), "needle asset\n").unwrap();
+        base
+    }
+
+    #[test]
+    fn finds_across_files_and_ranks_by_hit_count() {
+        let base = corpus("rank");
+        let found = search_tree(&base.display().to_string(), "needle", lit(), 200, 5).unwrap();
+        // most hits first, then by path (c.md lives in sub/, so it sorts last)
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["b.md", "a.md", "notes.txt", "c.md"], "{:?}", names);
+        assert_eq!(found[0].hits.len(), 2);
+        assert_eq!(found[0].hits[0].line, 0);
+        assert_eq!(found[0].hits[0].matched, "needle");
+        // case-insensitive by default: "Needle" in sub/c.md is a hit
+        assert!(found.iter().any(|f| f.name == "c.md"));
+        // the hidden folder and assets/ are never searched
+        assert!(found.iter().all(|f| !f.path.contains(".hidden")));
+        assert!(found.iter().all(|f| !f.path.contains("assets")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn honours_case_word_and_regex_modes() {
+        let base = corpus("modes");
+        let root = base.display().to_string();
+
+        let cased = Options { case_sensitive: true, ..lit() };
+        let found = search_tree(&root, "needle", cased, 200, 5).unwrap();
+        assert!(found.iter().all(|f| f.name != "c.md"), "Needle must not match when case matters");
+
+        // whole word: "need" is inside "needle" and must not match
+        let word = Options { whole_word: true, ..lit() };
+        assert!(search_tree(&root, "need", word, 200, 5).unwrap().is_empty());
+        let word_needle = Options { whole_word: true, ..lit() };
+        assert_eq!(search_tree(&root, "needle", word_needle, 200, 5).unwrap().len(), 4);
+
+        // regex: alternation across the same files
+        let re = Options { regex: true, ..lit() };
+        let found = search_tree(&root, "needle (once|twice)", re, 200, 5).unwrap();
+        assert_eq!(found.len(), 2, "{:?}", found.iter().map(|f| &f.name).collect::<Vec<_>>());
+
+        // a broken pattern is reported, not silently empty
+        assert!(search_tree(&root, "needle (", re, 200, 5).is_err());
+        // an empty query is not a search of everything
+        assert!(search_tree(&root, "   ", lit(), 200, 5).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn caps_hits_per_file_and_files_in_total() {
+        let base = std::env::temp_dir().join(format!("mdrs-lib-caps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut many = String::new();
+        for i in 0..20 {
+            many.push_str(&format!("hit {}\n", i));
+        }
+        std::fs::write(base.join("many.md"), &many).unwrap();
+        std::fs::write(base.join("one.md"), "hit\n").unwrap();
+
+        let found = search_tree(&base.display().to_string(), "hit", lit(), 200, 5).unwrap();
+        assert_eq!(found[0].name, "many.md");
+        assert_eq!(found[0].hits.len(), 5, "only 5 hits are sent");
+        assert!(found[0].truncated, "and the list says it was cut");
+        assert_eq!(found[1].hits.len(), 1);
+        assert!(!found[1].truncated);
+
+        let one = search_tree(&base.display().to_string(), "hit", lit(), 1, 5).unwrap();
+        assert_eq!(one.len(), 1, "limit caps the number of files");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stays_under_half_a_second_on_a_ten_thousand_line_corpus() {
+        let base = std::env::temp_dir().join(format!("mdrs-lib-perf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        for f in 0..10 {
+            let mut text = String::with_capacity(64 * 1024);
+            for line in 0..1000 {
+                text.push_str(&format!("第 {} 行，普通的一段中文内容，没有关键词。\n", line));
+            }
+            text.push_str("最后一行 needle 命中\n");
+            std::fs::write(base.join(format!("doc-{}.md", f)), text).unwrap();
+        }
+
+        let started = std::time::Instant::now();
+        let found = search_tree(&base.display().to_string(), "needle", lit(), 200, 5).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(found.len(), 10);
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "10k lines took {:?}",
+            elapsed
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// Seconds since the Unix epoch, or 0 if the clock is before it.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Age the trash out: delete every entry whose mtime is older than
+/// `keep_days` days. `0` means "keep everything" (the user empties it).
+///
+/// mtime is what the file system reports for the trashed entry. A rename keeps
+/// it, so for a file that *is* the moment it was deleted; a folder's mtime
+/// moves with its contents, which is close enough for a retention rule and
+/// never surprises the user by deleting something they just touched.
+pub fn purge_trash(keep_days: u32) -> usize {
+    purge_trash_at(keep_days, now_secs())
+}
+
+/// The testable core of [`purge_trash`]: "now" is a parameter so a test can
+/// age a file without writing timestamps into the file system.
+fn purge_trash_at(keep_days: u32, now: u64) -> usize {
+    if keep_days == 0 {
+        return 0;
+    }
+    let cutoff = now.saturating_sub(u64::from(keep_days).saturating_mul(86_400));
+    let mut removed = 0;
+    if let Ok(rd) = std::fs::read_dir(trash_root()) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let stamp = entry
+                .metadata()
+                .or_else(|_| std::fs::metadata(&path))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            // A stamp of 0 means "unknown", which must never be read as
+            // "ancient": leave it for the user to clear.
+            if stamp == 0 || stamp >= cutoff {
+                continue;
+            }
+            let ok = if path.is_dir() {
+                std::fs::remove_dir_all(&path).is_ok()
+            } else {
+                std::fs::remove_file(&path).is_ok()
+            };
+            if ok {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+#[cfg(test)]
+mod purge_tests {
+    use super::*;
+
+    #[test]
+    fn purge_trash_drops_only_items_past_the_retention_window() {
+        let _guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("mdrs-purge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let trash = home.join("trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::env::set_var("DIANMO_HOME", &home);
+
+        std::fs::write(trash.join("1000-old.md"), "old").unwrap();
+        std::fs::write(trash.join("1001-fresh.md"), "fresh").unwrap();
+
+        // freshly written entries are younger than the window
+        assert_eq!(purge_trash(7), 0);
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 2);
+
+        // 0 = never clean up
+        assert_eq!(purge_trash_at(0, now_secs() + 9_000 * 86_400), 0);
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 2);
+
+        // eight days later both are past a 7-day window
+        assert_eq!(purge_trash_at(7, now_secs() + 8 * 86_400), 2);
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+
+        // a clock that cannot resolve the window must not sweep everything:
+        // the cutoff saturates at 0 and every real entry stays above it
+        std::fs::write(trash.join("1002-again.md"), "again").unwrap();
+        assert_eq!(purge_trash_at(30, 0), 0);
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 1);
+
+        std::env::remove_var("DIANMO_HOME");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
 
 /// Permanently delete everything in the trash; returns how many items went.

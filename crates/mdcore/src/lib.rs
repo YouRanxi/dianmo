@@ -180,6 +180,18 @@ impl Engine {
         self.dirty_cache.set(Some(false));
     }
 
+    /// Update the document path without resetting history or dirty state
+    /// (used when a file/folder is renamed or moved, or detached after deletion).
+    pub fn set_path_preserving_state(&mut self, path: Option<PathBuf>) {
+        self.path = path;
+        self.version += 1;
+        if self.path.is_none() {
+            // Detached from disk: ensure dirty() reports true so the user knows it's unsaved.
+            self.saved_hash = digest(self.doc.text()).wrapping_add(1);
+            self.dirty_cache.set(Some(true));
+        }
+    }
+
     /// Save to the given path, or to the document path when omitted.
     pub fn save(&mut self, path: Option<&Path>) -> io::Result<PathBuf> {
         let target = match path {
@@ -294,6 +306,11 @@ impl Engine {
         export::to_html(self.doc.text(), &opts)
     }
 
+    /// Print-grade HTML prepared for direct vector PDF rendering (headless Chromium or Android PdfDocument).
+    pub fn pdf_html(&self, opts: &export::PdfHtmlOptions) -> String {
+        export::to_pdf_html(self.doc.text(), opts)
+    }
+
     /// Bounds and kind of the block containing a line.
     pub fn block_at(&self, line: usize) -> Option<(usize, usize, &'static str)> {
         self.blocks
@@ -324,8 +341,7 @@ impl Engine {
             return;
         }
         lines.splice(start..=end, new_lines.iter().cloned());
-        self.apply(&lines.join("
-"));
+        self.apply(&lines.join("\n"));
     }
 
     pub fn search(&self, q: &str, opts: search::Options) -> Result<Vec<search::Hit>, String> {

@@ -46,13 +46,18 @@
 
   var state = {
     view: null, meta: null, active: -1, source: false,
-    table: null, tableLines: {}, blockLines: {},
+    table: null, tableLines: {}, blockLines: {}, docLines: null,
     keymap: {}, keymapDefaults: null, accelToCmd: {},
-    folder: "", treeCache: {}, expanded: {}, focus: false, typewriter: false, readonly: false, recent: [],
+    folder: "", treeCache: {}, expanded: {}, focus: false, typewriter: false, readonly: false, recent: [], pins: [],
   treeFilter: "",
   sortBy: (localStorage.getItem("mdrs.sort") || "name"),
     autosave: true, token: ""
   };
+
+  function setDocLinesFromText(text) {
+    if (typeof text !== "string") return;
+    state.docLines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  }
   var autosaveTimer = 0;
   var recordingCmd = null;
   var lastActive = -1;
@@ -183,6 +188,7 @@
   // Android calls this after a SAF pick loaded the document into the engine.
   window.__mdrsPicked = function () {
     fetch("/api/boot").then(function (r) { return r.json(); }).then(function (r) {
+      if (typeof r.text === "string") setDocLinesFromText(r.text);
       paint(r.view);
       paintMeta(r.view, r.state);
       setCaret(0, 0);
@@ -197,6 +203,7 @@
     if (state.table) { commitTable(); return true; }
     if (slashMenu && slashMenu.className.indexOf("is-hidden") < 0) { hideSlashMenu(); return true; }
     if (lineMenuEl && lineMenuEl.className.indexOf("is-hidden") < 0) { hideLineMenu(); return true; }
+    if (pdfModalEl && pdfModalEl.className.indexOf("is-hidden") < 0) { closePdfModal(); return true; }
     if (quickEl && quickEl.className.indexOf("is-hidden") < 0) { closeQuick(); return true; }
     if (settingsOpen) { closeSettings(); return true; }
     if (window.innerWidth <= 768 && sidebar.className.indexOf("is-hidden") < 0) { toggleSidebar(); return true; }
@@ -245,7 +252,7 @@
     // Whole-document calls on a many-thousand-line file can legitimately take
     // seconds; aborting them mid-flight looked like "engine disconnected".
     var budget = (opts && opts.timeout) ||
-      (/^\/api\/(edit|view|open|save|undo|redo|replace|table\/set|snapshots\/restore)$/.test(path) ? 20000 : 2500);
+      (/^\/api\/(edit|view|open|save|undo|redo|replace|table\/set|snapshots\/restore|search\/all)$/.test(path) ? 20000 : 2500);
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, budget) : 0;
     var done = function () { if (timer) clearTimeout(timer); };
@@ -410,12 +417,19 @@
   function mergeViewWindow(win) {
     var v = state.view;
     if (!v || !v.lines || !win || !win.windowed) return v;
-    var from = Math.max(0, Math.min(win.from || 0, v.lines.length));
-    var to = Math.max(from, Math.min(win.to || 0, v.lines.length));
-    var merged = v.lines.slice(0, from).concat(win.lines || [], v.lines.slice(to));
-    if (win.total !== merged.length) {
-      // the line count moved: what we knew below the window no longer lines up,
-      // so mark it unknown and fetch it when it scrolls into view
+    var oldLen = v.lines.length;
+    var from = Math.max(0, Math.min(win.from || 0, oldLen));
+    var to = Math.max(from, Math.min(win.to || 0, win.total));
+    var delta = win.total - oldLen;
+    var oldTo = Math.max(from, Math.min(oldLen, to - delta));
+    var tail = v.lines.slice(oldTo);
+    if (delta !== 0) {
+      for (var t = 0; t < tail.length; t++) {
+        tail[t] = Object.assign({}, tail[t], { n: tail[t].n + delta });
+      }
+    }
+    var merged = v.lines.slice(0, from).concat(win.lines || [], tail);
+    if (merged.length !== win.total) {
       merged = merged.slice(0, win.total);
       for (var i = merged.length; i < win.total; i++) {
         merged.push({ n: i, cls: "", runs: [], unknown: true });
@@ -423,7 +437,16 @@
     }
     v.lines = merged;
     var splice = function (oldArr, newArr) {
-      var kept = (oldArr || []).filter(function (x) { return x.end <= from || x.start >= to; });
+      var kept = [];
+      var src = oldArr || [];
+      for (var j = 0; j < src.length; j++) {
+        var x = src[j];
+        if (x.end < from) {
+          kept.push(x);
+        } else if (x.start >= oldTo) {
+          kept.push(delta === 0 ? x : Object.assign({}, x, { start: x.start + delta, end: x.end + delta }));
+        }
+      }
       return kept.concat(newArr || []).sort(function (a, b) { return a.start - b.start; });
     };
     v.blocks = splice(v.blocks, win.blocks);
@@ -664,7 +687,11 @@
       api("/api/save", { path: state.meta.path }).then(function (r) {
         if (r && !r.error && r.state) {
           state.meta = r.state;
-          dirtyEl.className = "dirty" + (r.state.dirty ? " is-on" : "");
+          dirtyEl.className = "dirty" + (r.state.dirty && !embedMode ? " is-on" : "");
+          var docName = state.view && state.view.title ? state.view.title : "未命名";
+          if (embedMode) titleEl.textContent = docName + (r.state.dirty ? " •" : "");
+          var fname = r.state.path ? r.state.path.split(/[\\/]/).pop() : "未命名";
+          document.title = (r.state.dirty ? "• " : "") + fname + " — 点墨";
         }
       });
     }, 1800);
@@ -703,42 +730,75 @@
     return keys;
   }
 
+  function outlineDescendantCounts(outline) {
+    var counts = [];
+    for (var i = 0; i < outline.length; i++) {
+      var n = 0;
+      for (var j = i + 1; j < outline.length; j++) {
+        if (outline[j].level <= outline[i].level) break;
+        n += 1;
+      }
+      counts.push(n);
+    }
+    return counts;
+  }
+
+  function outlineActiveIndex(outline, srcLineNo) {
+    var activeIdx = -1;
+    for (var a = 0; a < outline.length; a++) {
+      if (outline[a].line <= srcLineNo) activeIdx = a;
+    }
+    return activeIdx;
+  }
+
   function renderOutline(view) {
     if (!view || !view.outline) return;
     lastOutlineView = view;
     var outline = view.outline;
     outlineEl.replaceChildren();
     if (!outline.length) {
-      outlineEl.appendChild(el("div", "outline-empty", "暂无标题"));
+      var empty = el("div", "outline-empty");
+      empty.innerHTML = '<svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h7M3 12h8.5"/></svg>'
+        + '<div class="outline-empty-title">暂无标题</div>'
+        + '<div class="outline-empty-sub">输入 # 创建文档标题</div>';
+      outlineEl.appendChild(empty);
       return;
     }
 
     var keys = outlineHeadingKeys(outline);
+    var subCounts = outlineDescendantCounts(outline);
+    var minLevel = 6;
     var hasCollapsible = false;
     var anyExpanded = false;
     for (var k = 0; k < outline.length; k++) {
-      if (k + 1 < outline.length && outline[k + 1].level > outline[k].level) {
+      if (outline[k].level < minLevel) minLevel = outline[k].level;
+      if (subCounts[k] > 0) {
         hasCollapsible = true;
         if (!collapsedOutline[keys[k]]) anyExpanded = true;
       }
     }
 
+    var bar = el("div", "outline-bar");
+    var barTop = el("div", "outline-bar-top");
+    var countLabel = el("span", "outline-count");
+    countLabel.innerHTML = '<svg viewBox="0 0 16 16"><path d="M3 4h10M5 8h8M7 12h6"/></svg><span></span>';
+    countLabel.lastChild.textContent = outline.length + " 节";
+    barTop.appendChild(countLabel);
     if (hasCollapsible) {
-      var bar = el("div", "outline-bar");
-      var countLabel = el("span", "outline-count", outline.length + " 个标题");
       var allBtn = el("button", "outline-all", anyExpanded ? "全部收起" : "全部展开");
       allBtn.setAttribute("type", "button");
       allBtn.setAttribute("data-action", anyExpanded ? "collapse" : "expand");
-      bar.appendChild(countLabel);
-      bar.appendChild(allBtn);
-      outlineEl.appendChild(bar);
+      barTop.appendChild(allBtn);
     }
+    bar.appendChild(barTop);
+    var prog = el("div", "outline-progress");
+    var progFill = document.createElement("i");
+    prog.appendChild(progFill);
+    bar.appendChild(prog);
+    outlineEl.appendChild(bar);
 
     var activeSrc = typeof state.active === "number" ? state.active : -1;
-    var activeIdx = -1;
-    for (var a = 0; a < outline.length; a++) {
-      if (outline[a].line <= activeSrc) activeIdx = a;
-    }
+    var activeIdx = outlineActiveIndex(outline, activeSrc);
 
     var list = el("div", "outline-list");
     var collapseFloor = 99;
@@ -747,36 +807,84 @@
       if (h.level > collapseFloor) continue;
       collapseFloor = 99;
 
-      var hasChildren = i + 1 < outline.length && outline[i + 1].level > h.level;
+      var hasChildren = subCounts[i] > 0;
       var isCollapsed = hasChildren && !!collapsedOutline[keys[i]];
       if (isCollapsed) collapseFloor = h.level;
+      var hasActiveChild = isCollapsed && activeIdx > i && activeIdx <= i + subCounts[i];
+      var depth = Math.min(5, Math.max(0, h.level - minLevel));
 
-      var row = el("div", "outline-row lv" + h.level + (i === activeIdx ? " is-active" : "") + (isCollapsed ? " is-collapsed" : ""));
+      var row = el(
+        "div",
+        "outline-row lv" + h.level
+          + (i === activeIdx ? " is-active" : "")
+          + (isCollapsed ? " is-collapsed" : "")
+          + (hasActiveChild ? " has-active-child" : "")
+      );
       row.setAttribute("data-line", String(h.line));
       row.setAttribute("data-key", keys[i]);
+      row.setAttribute("data-idx", String(i));
+      row.setAttribute("data-sub", String(subCounts[i]));
+      row.setAttribute("data-depth", String(depth));
+      row.style.setProperty("--od", String(depth));
 
       if (hasChildren) {
         var tog = el("button", "outline-toggle");
         tog.setAttribute("type", "button");
         tog.setAttribute("aria-label", isCollapsed ? "展开子标题" : "收起子标题");
-        tog.innerHTML = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6l3 3.5L11 6"/></svg>';
+        tog.innerHTML = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6l3.5 4 3.5-4"/></svg>';
         row.appendChild(tog);
       } else {
-        var dot = el("span", "outline-dot");
-        row.appendChild(dot);
+        row.appendChild(el("span", "outline-dot"));
       }
 
       var b = el("button", "outline-item lv" + h.level);
       b.setAttribute("type", "button");
       b.setAttribute("data-line", String(h.line));
-      var badge = el("span", "outline-lv", "H" + h.level);
-      var txt = el("span", "outline-text", h.text);
-      b.appendChild(badge);
-      b.appendChild(txt);
+      b.title = "H" + h.level + " · " + h.text;
+      b.appendChild(el("span", "outline-text", h.text));
+      if (isCollapsed) {
+        b.appendChild(el("span", "outline-folded-badge", "+" + subCounts[i]));
+      }
       row.appendChild(b);
       list.appendChild(row);
     }
     outlineEl.appendChild(list);
+    updateOutlineProgress(activeSrc);
+  }
+
+  function updateOutlineProgress(srcNo) {
+    var fill = outlineEl.querySelector(".outline-progress i");
+    if (!fill || !state.view || !state.view.lines) return;
+    var total = Math.max(1, state.view.lines.length - 1);
+    var cur = Math.max(0, typeof srcNo === "number" ? srcNo : (state.active >= 0 ? state.active : 0));
+    fill.style.width = Math.min(100, Math.round((cur / total) * 100)) + "%";
+  }
+
+  function syncActiveOutline(srcOverride) {
+    if (!lastOutlineView || !lastOutlineView.outline || !lastOutlineView.outline.length) return;
+    var src = typeof srcOverride === "number" ? srcOverride : (typeof state.active === "number" ? state.active : -1);
+    updateOutlineProgress(src);
+    var activeIdx = outlineActiveIndex(lastOutlineView.outline, src);
+    var rows = outlineEl.querySelectorAll(".outline-row");
+    var activeRow = null;
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var idx = parseInt(r.getAttribute("data-idx"), 10);
+      var sub = parseInt(r.getAttribute("data-sub"), 10) || 0;
+      var isAct = idx === activeIdx;
+      var isParent = r.classList.contains("is-collapsed") && activeIdx > idx && activeIdx <= idx + sub;
+      r.classList.toggle("is-active", isAct);
+      r.classList.toggle("has-active-child", isParent);
+      if (isAct || isParent) activeRow = r;
+    }
+    var panel = document.getElementById("panel-outline");
+    if (activeRow && panel && panel.classList.contains("is-on") && activeRow.scrollIntoView) {
+      var pr = panel.getBoundingClientRect();
+      var rr = activeRow.getBoundingClientRect();
+      if (rr.top < pr.top + 36 || rr.bottom > pr.bottom - 12) {
+        activeRow.scrollIntoView({ block: "nearest" });
+      }
+    }
   }
 
   // ----- caret -----
@@ -970,7 +1078,21 @@
     });
   }
 
+  var outlineScrollTimer = 0;
   scroller.addEventListener("scroll", function () {
+    clearTimeout(outlineScrollTimer);
+    outlineScrollTimer = setTimeout(function () {
+      var rows = write.children;
+      var topY = scroller.getBoundingClientRect().top + 24;
+      for (var i = 0; i < rows.length; i++) {
+        var node = rows[i];
+        if (!node.getBoundingClientRect || (node.getAttribute && node.getAttribute("data-spacer"))) continue;
+        if (node.getBoundingClientRect().bottom >= topY) {
+          syncActiveOutline(srcLine(lineIndex(node)));
+          break;
+        }
+      }
+    }, 120);
     if (!state.window) return;
     clearTimeout(windowScrollTimer);
     windowScrollTimer = setTimeout(maybeRewindow, 90);
@@ -1011,6 +1133,7 @@
     // windowing), so convert here instead of storing the DOM ordinal.
     state.active = srcLine(line);
     lastActive = state.active;
+    syncActiveOutline(state.active);
     if (!noScroll) {
       row.scrollIntoView({ block: state.typewriter ? "center" : "nearest" });
     }
@@ -1019,16 +1142,24 @@
 
   // ----- model read-back -----
 
+  function lineTextFallback(idx) {
+    if (state.docLines && state.docLines[idx] !== undefined) return state.docLines[idx];
+    var v = state.view;
+    if (v && v.lines && v.lines[idx] && !v.lines[idx].unknown) {
+      return v.lines[idx].runs.map(function (r) { return r.t; }).join("");
+    }
+    return "";
+  }
+
   function readText() {
     var out = [];
     var view = state.view;
     var win = state.window;
-    var pending = 0;
-    if (win && view) {
-      // lines above the window were never rendered: take them from the payload
-      for (var h = 0; h < win.start && h < view.lines.length; h++) {
-        out.push(view.lines[h].runs.map(function (r) { return r.t; }).join(""));
-        pending = h + 1;
+    var total = win ? win.total : (view && view.lines ? view.lines.length : 0);
+    if (win) {
+      // lines above the window were never rendered: read from authoritative full docLines
+      for (var h = 0; h < win.start && h < total; h++) {
+        out.push(lineTextFallback(h));
       }
     }
     for (var i = 0; i < write.children.length; i++) {
@@ -1048,10 +1179,10 @@
       }
       out.push(rowText(child));
     }
-    if (win && view) {
+    if (win) {
       // and the lines below it likewise
-      for (var t = win.end; t < view.lines.length; t++) {
-        out.push(view.lines[t].runs.map(function (r) { return r.t; }).join(""));
+      for (var t = win.end; t < total; t++) {
+        out.push(lineTextFallback(t));
       }
     }
     return out.join("\n");
@@ -1088,9 +1219,9 @@
         // The leading spacer stands for every line above the window. Measure
         // them from the payload — the same source readText() falls back to — so
         // the offsets stay aligned with the text we hand to the engine.
-        if (i === 0 && win && view && win.start > 0) {
-          for (var h = 0; h < win.start && h < view.lines.length; h++) {
-            total += view.lines[h].runs.map(function (x) { return x.t; }).join("").length + 1;
+        if (i === 0 && win && win.start > 0) {
+          for (var h = 0; h < win.start; h++) {
+            total += lineTextFallback(h).length + 1;
           }
         }
         continue;
@@ -1136,6 +1267,7 @@
 
   /// Send a whole-document edit and put the caret back.
   function submitText(text, caret) {
+    setDocLinesFromText(text);
     var my = ++editSeq;
     inFlight = true;
     waiting = false;
@@ -1606,7 +1738,17 @@
     window.__mdrsDebug = { state: state, caretPos: caretPos, refreshInlineMarkers: refreshInlineMarkers, showLineMenu: showLineMenu };
   }
 
+  var READONLY_ALLOWED_CMDS = {
+    save: 1, saveAs: 1, open: 1, exportHtml: 1,
+    find: 1, findNext: 1, findPrev: 1, quickOpen: 1,
+    toggleSource: 1, focusMode: 1, readonlyMode: 1, toggleSidebar: 1
+  };
+
   function runCommand(id) {
+    if (state.readonly && !READONLY_ALLOWED_CMDS[id]) {
+      if (typeof showToast === "function") showToast("当前为只读模式");
+      return;
+    }
     var fn = COMMAND_FN[id];
     if (fn) fn();
   }
@@ -1663,6 +1805,7 @@
     var pos = caretPos();
     var src = srcLine(pos.line);
     var body = readText();
+    setDocLinesFromText(body);
     var win = state.view && state.view.lines ? computeWindow(state.view, src) : null;
     var payload = { text: body, active: src };
     if (win) { payload.from = win.start; payload.to = win.end; }
@@ -1689,6 +1832,7 @@
   // ----- structural edits (DOM first, then sync) -----
 
   function insertMultiline(str) {
+    if (state.readonly) return;
     var pos = caretPos();
     var row = lineRow(pos.line);
     if (!row) return;
@@ -1720,6 +1864,7 @@
   }
 
   function enterKey() {
+    if (state.readonly) return;
     var pos = caretPos();
     var row = lineRow(pos.line);
     if (!row) return;
@@ -1824,6 +1969,7 @@
     }
     var checkbox = ev.target.closest && ev.target.closest(".md-checkbox");
     if (checkbox && !state.table) {
+      if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
       var taskRow = rowOf(checkbox);
       if (taskRow) {
         ev.preventDefault();
@@ -1851,6 +1997,7 @@
             alert("打开双链笔记失败：" + ((r && r.error) || "未知错误"));
             return;
           }
+          if (typeof r.text === "string") setDocLinesFromText(r.text);
           paint(r.view);
           paintMeta(r.view, r.state);
           setCaret(0, 0);
@@ -1879,6 +2026,7 @@
     }
     var rich = ev.target.closest && ev.target.closest(".md-render");
     if (rich && !state.table) {
+      if (state.readonly) return;
       ev.preventDefault();
       var rs = parseInt(rich.getAttribute("data-start"), 10);
       var re = parseInt(rich.getAttribute("data-end"), 10);
@@ -1890,7 +2038,7 @@
       jumpTo(targetSrc, 0, true);
       return;
     }
-    if (state.table) return;
+    if (state.table || state.readonly) return;
     var view = ev.target.closest && ev.target.closest(".md-table-shell.view");
     if (view) {
       ev.preventDefault();
@@ -2060,6 +2208,7 @@
 
   write.addEventListener("keydown", function (ev) {
     if (insideTable(ev.target)) return;
+    if (state.readonly) return;
 
     if (ev.key === "Enter") {
       ev.preventDefault();
@@ -2131,6 +2280,7 @@
   }
 
   write.addEventListener("paste", function (ev) {
+    if (state.readonly) { ev.preventDefault(); return; }
     var cd = ev.clipboardData || window.clipboardData;
     if (!cd) return;
     var items = cd.items;
@@ -2151,6 +2301,7 @@
 
   write.addEventListener("drop", function (ev) {
     ev.preventDefault();
+    if (state.readonly) return;
     var files = ev.dataTransfer && ev.dataTransfer.files;
     if (!files || !files.length) return;
     var f = files[0];
@@ -2286,6 +2437,7 @@
     editSeq += 1;
     api("/api/undo", { active: tableHint ? tableHint.start : prev.line }).then(function (r) {
       if (!r || r.text === null || r.text === undefined) return;
+      setDocLinesFromText(r.text);
       paint(r.view); paintMeta(r.view, r.state);
       scroller.scrollTop = savedTop;
       if (tableHint) {
@@ -2311,6 +2463,7 @@
     editSeq += 1;
     api("/api/redo", { active: tableHint ? tableHint.start : prev.line }).then(function (r) {
       if (!r || r.text === null || r.text === undefined) return;
+      setDocLinesFromText(r.text);
       paint(r.view); paintMeta(r.view, r.state);
       scroller.scrollTop = savedTop;
       if (tableHint) {
@@ -2370,6 +2523,7 @@
     editSeq += 1;
     api("/api/open", { path: p }).then(function (r) {
       if (r.error) { alert("打开失败：" + r.error); return; }
+      if (typeof r.text === "string") setDocLinesFromText(r.text);
       paint(r.view); paintMeta(r.view, r.state);
       setCaret(0, 0);
     });
@@ -2386,6 +2540,97 @@
     });
   }
 
+  // ----- search scope: the open document, or every note under the folder -----
+
+  var searchScope = "doc";   // "doc" | "all"
+
+  /// The folder a library search walks: the panel's folder, else the one the
+  /// open note lives in (the server falls back to the same place).
+  function searchScopeRoot() {
+    if (state.folder) return state.folder;
+    var p = state.meta && state.meta.path;
+    return p ? folderOf(p) : "";
+  }
+
+  function syncSearchScopeUi() {
+    var box = document.getElementById("search-scope");
+    if (box) {
+      var kids = box.querySelectorAll("button[data-scope]");
+      for (var i = 0; i < kids.length; i++) {
+        kids[i].className = kids[i].getAttribute("data-scope") === searchScope ? "is-on" : "";
+      }
+    }
+    if (qInput) {
+      qInput.placeholder = searchScope === "all" ? "在整个文件夹中查找" : "在文档中查找";
+    }
+  }
+
+  /// Open a note and put the caret on the matching line/column.
+  function openPathAt(path, line, col) {
+    var cur = state.meta && state.meta.path;
+    var same = !!cur && pinPathNorm(cur).toLowerCase() === pinPathNorm(path).toLowerCase();
+    if (same) {
+      jumpTo(line, col);
+      return Promise.resolve();
+    }
+    return Promise.resolve(openPath(path)).then(function () {
+      jumpTo(line, col);
+    });
+  }
+
+  /// Keep the tail of a long context without starting mid-word.
+  function tailContext(text, max) {
+    var s = String(text || "");
+    if (s.length <= max) return s;
+    var tail = s.slice(-max);
+    var cut = tail.search(/[\s，。、；：]/);
+    if (cut >= 0 && cut < 8) tail = tail.slice(cut + 1);
+    return "…" + tail;
+  }
+
+  /// Results grouped by file: name, then its matching lines.
+  function renderAllResults(r) {
+    resultsEl.replaceChildren();
+    if (!r || r.error) {
+      resultsEl.appendChild(el("div", "result", (r && r.error) || "搜索失败"));
+      return;
+    }
+    var files = r.files || [];
+    if (!files.length) {
+      resultsEl.appendChild(el("div", "result", "没有匹配"));
+      return;
+    }
+    var where = el("div", "search-root", "在 " + (r.root || "") + " 中搜索");
+    where.title = r.root || "";
+    resultsEl.appendChild(where);
+    files.forEach(function (f) {
+      var head = el("div", "result-file");
+      head.title = f.path;
+      head.appendChild(el("span", "result-file-name", f.name));
+      head.appendChild(el("span", "result-file-count", f.truncated ? f.total + "+" : String(f.total)));
+      resultsEl.appendChild(head);
+      f.hits.forEach(function (h) {
+        var btn = el("button", "result result-in-file");
+        btn.appendChild(el("span", "ln", String(h.line + 1)));
+        var text = el("span");
+        // The engine hands over 60 characters of context on each side, which is
+        // right for the document panel but pushes the keyword out of a narrow
+        // list; keep enough to place the hit, never enough to hide it.
+        var before = tailContext(h.before, 14);
+        var after = String(h.after || "");
+        if (after.length > 30) after = after.slice(0, 30) + "…";
+        text.appendChild(document.createTextNode(before));
+        text.appendChild(el("b", null, h.matched));
+        text.appendChild(document.createTextNode(after));
+        btn.appendChild(text);
+        btn.setAttribute("data-path", f.path);
+        btn.setAttribute("data-line", String(h.line));
+        btn.setAttribute("data-col", String(h.col));
+        resultsEl.appendChild(btn);
+      });
+    });
+  }
+
   function searchPanel() {
     var q = qInput.value;
     if (!q) { resultsEl.replaceChildren(); return; }
@@ -2395,6 +2640,14 @@
       word: document.getElementById("opt-word").checked,
       regex: document.getElementById("opt-regex").checked
     };
+    if (searchScope === "all") {
+      var root = searchScopeRoot();
+      if (root) body.root = root;
+      body.limit = 200;
+      body.perFile = 5;
+      api("/api/search/all", body).then(renderAllResults);
+      return;
+    }
     api("/api/search", body).then(function (r) {
       resultsEl.replaceChildren();
       if (r.error) {
@@ -2419,6 +2672,7 @@
   }
 
   function replaceAll() {
+    if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
     var q = qInput.value;
     if (!q) return;
     var body = {
@@ -2431,6 +2685,7 @@
     editSeq += 1;
     api("/api/replace", body).then(function (r) {
       if (r.error) { alert(r.error); return; }
+      if (typeof r.text === "string") setDocLinesFromText(r.text);
       paint(r.view); paintMeta(r.view, r.state);
       searchPanel();
       setCaret(0, 0);
@@ -2754,6 +3009,7 @@
         rebuildLineMap();
         return;
       }
+      if (typeof r.text === "string") setDocLinesFromText(r.text);
       paint(r.view);
       paintMeta(r.view, r.state);
       scroller.scrollTop = savedTop;
@@ -3040,9 +3296,11 @@
         var btn = el("button", "mini", "恢复此版本");
         btn.setAttribute("type", "button");
         btn.addEventListener("click", function () {
+          if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
           editSeq += 1;
           api("/api/snapshots/restore", { id: s.id }).then(function (res) {
             if (res && !res.error && res.view) {
+              if (typeof res.text === "string") setDocLinesFromText(res.text);
               paint(res.view);
               paintMeta(res.view, res.state);
               closeSettings();
@@ -3564,11 +3822,34 @@
     return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
   }
 
+  /// Extract the tree's root document id (`primary:NOTES`) from a SAF tree URI.
+  function treeRootDocId(p) {
+    if (!p || p.indexOf("content://") !== 0) return null;
+    try {
+      var decoded = decodeURIComponent(p);
+      var mark = "/tree/";
+      var i = decoded.indexOf(mark);
+      if (i < 0) return null;
+      var rest = decoded.slice(i + mark.length);
+      var docIdx = rest.indexOf("/document/");
+      return docIdx >= 0 ? rest.slice(0, docIdx) : rest;
+    } catch (e) {
+      return null;
+    }
+  }
+
   /// True when `dir` is the folder the panel shows, or one below it.
   function isUnderRoot(dir) {
+    if (!state.folder || !dir) return false;
+    if (state.folder.indexOf("content://") === 0 && dir.indexOf("content://") === 0) {
+      var rootId = treeRootDocId(state.folder);
+      var dirId = docIdOf(dir) || treeRootDocId(dir);
+      if (rootId && dirId) {
+        return dirId === rootId || dirId.indexOf(rootId + "/") === 0;
+      }
+    }
     var root = normPath(state.folder).toLowerCase();
     var d = normPath(dir).toLowerCase();
-    if (!root || !d) return false;
     return d === root || d.indexOf(root + "/") === 0;
   }
 
@@ -3640,12 +3921,20 @@
     var shown = readablePath(meta.path);
     if (!shown) return;
     var name = shown.split(/[\\/]/).pop() || "未命名";
-    var box = el("div", "files-current");
-    box.appendChild(el("div", "files-current-label", "当前文件"));
+    var outside = !!(state.folder && meta.path && !isUnderRoot(folderOf(meta.path)));
+    var box = el("button", "files-current");
+    box.setAttribute("type", "button");
+    box.title = shown + "\n点击定位到文件";
+    var top = el("div", "files-current-top");
+    top.appendChild(el("div", "files-current-label", "当前文件"));
+    if (outside) top.appendChild(el("span", "files-current-ext", "外部文件"));
+    box.appendChild(top);
     box.appendChild(el("div", "files-current-name", name));
     var p = el("div", "files-current-path", shown);
-    p.title = shown;
     box.appendChild(p);
+    box.addEventListener("click", function () {
+      revealCurrentFile();
+    });
     filesRoot.appendChild(box);
   }
 
@@ -3684,10 +3973,82 @@
     return true;
   }
 
+  /// Compare two note paths the way the pin list has to: slashes are unified
+  /// (a pin written on one platform still matches the same file) and case is
+  /// ignored, which is what Windows does anyway.
+  function pinPathNorm(p) {
+    return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  }
+
+  function isPinnedPath(path) {
+    var want = pinPathNorm(path).toLowerCase();
+    if (!want) return false;
+    for (var i = 0; i < (state.pins || []).length; i++) {
+      if (pinPathNorm(state.pins[i].path).toLowerCase() === want) return true;
+    }
+    return false;
+  }
+
+  /// Pin or unpin one path; the server answers with the whole list.
+  function setPinned(path, pinned) {
+    return api("/api/pin", { path: path, pinned: !!pinned }).then(function (r) {
+      if (r && r.pins) {
+        state.pins = r.pins;
+        renderTree();
+      }
+      if (r && r.error) showToast("置顶失败：" + r.error);
+      return r;
+    });
+  }
+
+  /// Show a folder in the panel: root the tree there when it sits outside it.
+  function openFolderInTree(dir) {
+    if (!dir) return;
+    if (!isUnderRoot(dir)) {
+      rememberFolder(dir);
+      state.treeCache = {};
+      state.expanded = {};
+      state.expanded[dir] = true;
+      loadDir(dir).then(renderTree);
+      return;
+    }
+    state.expanded[dir] = true;
+    if (!state.treeCache[dir]) loadDir(dir).then(renderTree);
+    else renderTree();
+  }
+
+  /// The pinned notes, directly under the current-file block.
+  ///
+  /// A pin is an absolute path, so it may point outside the folder the panel
+  /// shows — that is the point: the notes you keep coming back to stay on top
+  /// no matter which folder is open.
+  function renderPinnedBlock() {
+    if (!state.pins || !state.pins.length) return;
+    var box = el("div", "files-pinned");
+    box.appendChild(el("div", "files-pinned-label", "置顶"));
+    state.pins.forEach(function (pin) {
+      var wrap = el("div", "tree-file-wrap files-pin-wrap" + (pin.exists ? "" : " is-missing"));
+      var row = treeRow("tree-row tree-file", pin.isDir ? TREE_ICON_FOLDER : TREE_ICON_FILE, pin.name, 6);
+      row.setAttribute("data-pin", pin.path);
+      row.title = pin.path + (pin.exists ? "" : "\n（已不存在，点 ✕ 取消置顶）");
+      var actions = el("span", "tree-actions");
+      var un = el("button", "tree-act", "✕");
+      un.setAttribute("type", "button");
+      un.setAttribute("data-unpin", pin.path);
+      un.title = "取消置顶";
+      actions.appendChild(un);
+      wrap.appendChild(row);
+      wrap.appendChild(actions);
+      box.appendChild(wrap);
+    });
+    filesRoot.appendChild(box);
+  }
+
   function renderTree() {
     if (!filesRoot) return;
     filesRoot.replaceChildren();
     renderCurrentFileBlock();
+    renderPinnedBlock();
     if (!state.folder) {
       if (state.recent && state.recent.length) {
         filesRoot.appendChild(el("div", "files-root-name", "最近打开"));
@@ -3709,17 +4070,40 @@
       }
       return;
     }
+    var rootHead = el("div", "files-root-head");
     var head = el("div", "files-root-name", baseName(state.folder));
     head.title = state.folder;
-    filesRoot.appendChild(head);
+    rootHead.appendChild(head);
+    var rootActs = el("div", "files-root-acts");
+    var refreshBtn = el("button", "files-root-act");
+    refreshBtn.setAttribute("type", "button");
+    refreshBtn.title = "刷新目录";
+    refreshBtn.setAttribute("aria-label", "刷新目录");
+    refreshBtn.innerHTML = '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.3-3.3L13 6"/><path d="M13 3v3h-3"/></svg>';
+    refreshBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var root = state.folder;
+      state.treeCache = {};
+      if (!root) return;
+      state.expanded[root] = true;
+      loadDir(root).then(renderTree);
+    });
+    var collapseBtn = el("button", "files-root-act");
+    collapseBtn.setAttribute("type", "button");
+    collapseBtn.title = "全部折叠";
+    collapseBtn.setAttribute("aria-label", "全部折叠");
+    collapseBtn.innerHTML = '<svg viewBox="0 0 16 16"><path d="M4.5 6l3.5-3.2L11.5 6M4.5 10l3.5 3.2L11.5 10"/></svg>';
+    collapseBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      state.expanded = {};
+      if (state.folder) state.expanded[state.folder] = true;
+      renderTree();
+    });
+    rootActs.appendChild(refreshBtn);
+    rootActs.appendChild(collapseBtn);
+    rootHead.appendChild(rootActs);
+    filesRoot.appendChild(rootHead);
     renderDir(state.folder, 0);
-    // the document lives outside this folder: still list it, so the panel
-    // always contains what the editor is showing
-    var path = state.meta && state.meta.path;
-    if (path && !isUnderRoot(folderOf(path))) {
-      filesRoot.appendChild(el("div", "files-root-name", "当前文件"));
-      renderSoloCurrentFile();
-    }
     if (state.treeFilter && !filesRoot.querySelector(".tree-row")) {
       filesRoot.appendChild(el("div", "files-empty", "没有匹配「" + state.treeFilter + "」的文件"));
     }
@@ -3848,9 +4232,15 @@
     return copy;
   }
 
-  function renderDir(path, depth) {
+  /// Paint one folder's children into `parent` (the tree root by default).
+  ///
+  /// The optional container is what lets a folder be opened *while a drag is in
+  /// flight*: re-rendering the whole tree would throw away the element being
+  /// dragged, and the browser cancels a drag whose source left the document.
+  function renderDir(path, depth, parent) {
     var cache = state.treeCache[path];
     if (!cache) return;
+    parent = parent || filesRoot;
     var q = state.treeFilter;
     cache = { dirs: sortEntries(cache.dirs), files: sortEntries(cache.files) };
     var expanded = !!state.expanded[path];
@@ -3873,10 +4263,10 @@
       actions.appendChild(more);
       wrap.appendChild(row);
       wrap.appendChild(actions);
-      filesRoot.appendChild(wrap);
+      parent.appendChild(wrap);
       if (open) {
         if (!state.treeCache[d.path]) loadDir(d.path).then(renderTree);
-        else renderDir(d.path, depth + 1);
+        else renderDir(d.path, depth + 1, parent);
       }
     });
     cache.files.forEach(function (f) {
@@ -3901,7 +4291,7 @@
       actions.appendChild(delBtn);
       wrap.appendChild(row);
       wrap.appendChild(actions);
-      filesRoot.appendChild(wrap);
+      parent.appendChild(wrap);
     });
   }
 
@@ -3936,6 +4326,7 @@
       editSeq += 1;
       return api("/api/open", { path: path }).then(function (r) {
         if (r.error) { alert("打开失败：" + r.error); return; }
+        if (typeof r.text === "string") setDocLinesFromText(r.text);
         paint(r.view);
         paintMeta(r.view, r.state);
         setCaret(0, 0);
@@ -3991,6 +4382,33 @@
     ]);
   }
 
+  function applyFileRenameState(oldPath, r) {
+    if (r && r.state) {
+      paintMeta(state.view, r.state);
+      if (r.tabs && typeof renderTabs === "function") renderTabs(r.tabs);
+    } else if (state.meta && state.meta.path === oldPath && r && r.path) {
+      paintMeta(state.view, { path: r.path, dirty: state.meta.dirty, docId: docIdOf(r.path) });
+    }
+  }
+
+  function applyFileDeleteState(targetPath, r) {
+    if (r && r.state) {
+      paintMeta(state.view, r.state);
+      if (r.tabs && typeof renderTabs === "function") renderTabs(r.tabs);
+    } else if (state.meta && state.meta.path && (state.meta.path === targetPath || isSubtreePath(state.meta.path, targetPath))) {
+      paintMeta(state.view, { path: "", dirty: true, docId: null });
+    }
+  }
+
+  function isSubtreePath(candidate, rootPath) {
+    if (!candidate || !rootPath) return false;
+    if (candidate === rootPath) return true;
+    var cid = docIdOf(candidate), rid = docIdOf(rootPath);
+    if (cid && rid) return cid.indexOf(rid + "/") === 0;
+    var cn = normPath(candidate).toLowerCase(), rn = normPath(rootPath).toLowerCase();
+    return cn.indexOf(rn + "/") === 0;
+  }
+
   function renameFileEntry(oldPath) {
     var oldName = baseName(oldPath);
     var nextName = window.prompt("重命名文件", oldName);
@@ -4000,19 +4418,23 @@
         alert("重命名失败：" + ((r && r.error) || "未知错误"));
         return;
       }
-      if (r.state) paintMeta(state.view, r.state);
+      applyFileRenameState(oldPath, r);
       refreshFolder(folderOf(oldPath));
     });
   }
 
   function deleteFileEntry(targetPath) {
     var name = baseName(targetPath);
-    if (!window.confirm("确定要删除「" + name + "」吗？")) return;
+    var msg = embedMode
+      ? "确定要永久删除「" + name + "」吗？此操作无法撤销。"
+      : "删除「" + name + "」？会移到应用回收站，可手动找回。";
+    if (!window.confirm(msg)) return;
     api("/api/fs/delete", { path: targetPath }).then(function (r) {
       if (!r || r.error) {
         alert("删除失败：" + ((r && r.error) || "未知错误"));
         return;
       }
+      applyFileDeleteState(targetPath, r);
       refreshFolder(folderOf(targetPath));
     });
   }
@@ -4181,7 +4603,11 @@
     var btn = ev.target.closest(".result");
     if (!btn || !btn.getAttribute("data-line")) return;
     closeSidebarOnMobile();
-    jumpTo(parseInt(btn.getAttribute("data-line"), 10), parseInt(btn.getAttribute("data-col"), 10));
+    var line = parseInt(btn.getAttribute("data-line"), 10);
+    var col = parseInt(btn.getAttribute("data-col"), 10) || 0;
+    var path = btn.getAttribute("data-path");
+    if (path) openPathAt(path, line, col);
+    else jumpTo(line, col);
   });
 
   qInput.addEventListener("input", searchPanel);
@@ -4196,6 +4622,18 @@
     }
   });
   document.getElementById("btn-replace").addEventListener("click", replaceAll);
+
+  var searchScopeBox = document.getElementById("search-scope");
+  if (searchScopeBox) {
+    searchScopeBox.addEventListener("click", function (ev) {
+      var btn = ev.target.closest && ev.target.closest("button[data-scope]");
+      if (!btn) return;
+      searchScope = btn.getAttribute("data-scope") === "all" ? "all" : "doc";
+      syncSearchScopeUi();
+      searchPanel();
+    });
+  }
+  syncSearchScopeUi();
 
   // ----- drag a file onto a folder to move it -----
 
@@ -4224,6 +4662,87 @@
     if (!dir || !node) return;
     var row = node.closest(".tree-row") || node.closest(".files-root-name");
     if (row) row.classList.add("is-drop-target");
+  }
+
+  // ----- hover a collapsed folder to open it while dragging -----
+  //
+  // Dropping a note into a closed folder used to be a dead end: the row only
+  // opened on a click, which ends the drag. Hovering it for 600 ms opens it.
+  // The children are spliced in below the folder's own row (renderDir with an
+  // explicit container) instead of re-rendering the tree, because taking the
+  // element a drag started on out of the document cancels the drag.
+
+  var HOVER_OPEN_MS = 600;
+  var hoverOpenTimer = 0;
+  var hoverOpenDir = "";
+
+  function cancelHoverOpen() {
+    if (hoverOpenTimer) {
+      clearTimeout(hoverOpenTimer);
+      hoverOpenTimer = 0;
+    }
+    hoverOpenDir = "";
+  }
+
+  /// The row element of one folder, or null when it is not on screen.
+  function treeDirRow(dir) {
+    if (!filesRoot) return null;
+    var rows = filesRoot.querySelectorAll(".tree-row[data-dir]");
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute("data-dir") === dir) return rows[i];
+    }
+    return null;
+  }
+
+  /// Open one folder where it stands: flip the flag, paint its children under
+  /// its row. Used by the drag hover; a click still goes through renderTree.
+  function openFolderInPlace(dir) {
+    state.expanded[dir] = true;
+    var row = treeDirRow(dir);
+    if (!row || row.className.indexOf("is-open") >= 0) {
+      if (row) return;                       // already open: nothing to add
+      if (!state.treeCache[dir]) loadDir(dir).then(renderTree);
+      else renderTree();
+      return;
+    }
+    if (!state.treeCache[dir]) {
+      loadDir(dir).then(function () {
+        if (state.expanded[dir]) openFolderInPlace(dir);
+      });
+      return;
+    }
+    var icon = row.querySelector(".tree-icon");
+    row.className = "tree-row is-open";
+    if (icon) icon.innerHTML = TREE_ICON_FOLDER_OPEN;
+    var pad = parseFloat(row.style.paddingLeft || "6");
+    var depth = Math.max(0, Math.round((pad - 6) / 12));
+    var wrap = row.parentNode;
+    var host = wrap ? wrap.parentNode : null;
+    if (!host) return;
+    var frag = document.createDocumentFragment();
+    renderDir(dir, depth + 1, frag);
+    host.insertBefore(frag, wrap.nextSibling);
+  }
+
+  /// Arm the 600 ms timer for the collapsed folder under `node`.
+  function scheduleHoverOpen(node) {
+    var dir = dirOfDropNode(node);
+    var row = node && node.closest ? node.closest(".tree-row") : null;
+    var shownOpen = !!row && row.className.indexOf("is-open") >= 0;
+    if (!dir || shownOpen || state.expanded[dir]) {
+      cancelHoverOpen();
+      return;
+    }
+    if (dir === hoverOpenDir && hoverOpenTimer) return;   // already armed for it
+    cancelHoverOpen();
+    hoverOpenDir = dir;
+    hoverOpenTimer = setTimeout(function () {
+      hoverOpenTimer = 0;
+      var target = hoverOpenDir;
+      hoverOpenDir = "";
+      if (!target || state.expanded[target]) return;
+      openFolderInPlace(target);
+    }, HOVER_OPEN_MS);
   }
 
   /// Move an entry and refresh only the two folders involved.
@@ -4257,17 +4776,23 @@
 
     filesRoot.addEventListener("dragover", function (ev) {
       if (!draggingPath) return;
-      if (!dirOfDropNode(ev.target)) return;
+      if (!dirOfDropNode(ev.target)) {
+        cancelHoverOpen();
+        return;
+      }
       ev.preventDefault();
       if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
       markDropTarget(ev.target);
+      scheduleHoverOpen(ev.target);
     });
 
     filesRoot.addEventListener("dragleave", function () {
       markDropTarget(null);
+      cancelHoverOpen();
     });
 
     filesRoot.addEventListener("drop", function (ev) {
+      cancelHoverOpen();
       var dir = dirOfDropNode(ev.target);
       markDropTarget(null);
       var moving = draggingPath;
@@ -4279,6 +4804,7 @@
 
     filesRoot.addEventListener("dragend", function () {
       draggingPath = "";
+      cancelHoverOpen();
       var marked = filesRoot.querySelectorAll(".is-dragging, .is-drop-target");
       for (var i = 0; i < marked.length; i++) marked[i].classList.remove("is-dragging", "is-drop-target");
     });
@@ -4305,6 +4831,7 @@
     function stop() {
       clearTimeout(timer);
       timer = 0;
+      cancelHoverOpen();
       // remove every chip, not just the tracked one: a gesture that ends in a
       // way we did not see (system cancel, backgrounded tab) must not leave one
       // stuck on the screen
@@ -4399,7 +4926,9 @@
       if (!p) return;
       drag.ghost.style.left = p.clientX + "px";
       drag.ghost.style.top = p.clientY + "px";
-      markDropTarget(document.elementFromPoint(p.clientX, p.clientY));
+      var hit = document.elementFromPoint(p.clientX, p.clientY);
+      markDropTarget(hit);
+      scheduleHoverOpen(hit);
     }, { passive: false });
 
     document.addEventListener("touchend", function (ev) {
@@ -4417,6 +4946,14 @@
 
   // ----- trash panel -----
 
+  /// "2026-12-02" — a date is all the trash list needs, and it lines up.
+  function trashDate(stamp) {
+    var d = new Date(Number(stamp) * 1000);
+    if (!d || isNaN(d.getTime())) return "";
+    var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
   function loadTrash() {
     var box = document.getElementById("trash-list");
     if (!box) return;
@@ -4430,8 +4967,9 @@
       }
       list.forEach(function (item) {
         var row = el("div", "kmap-row");
-        var when = item.time ? new Date(item.time * 1000).toLocaleString() : "";
-        row.appendChild(el("span", "kmap-label", item.name + "  ·  " + when));
+        var when = item.time ? trashDate(item.time) : "";
+        row.appendChild(el("span", "kmap-label", item.name + (when ? "  ·  删除于 " + when : "")));
+        if (item.time) row.title = new Date(item.time * 1000).toLocaleString();
         var back = el("button", "mini", "恢复");
         back.setAttribute("type", "button");
         back.addEventListener("click", function () {
@@ -4517,7 +5055,11 @@
       var id = decoded.slice(i + mark.length);
       var cut = id.lastIndexOf("/");
       if (cut < 0) return "";
-      return prefix + encodeURIComponent(id.slice(0, cut));
+      var parentId = id.slice(0, cut);
+      if (state.folder && treeRootDocId(state.folder) === parentId) {
+        return state.folder;
+      }
+      return prefix + encodeURIComponent(parentId);
     } catch (e) {
       return "";
     }
@@ -4538,7 +5080,7 @@
       if (!name) return;
       api("/api/fs/new", { dir: targetDir, name: name, kind: "file" }).then(function (r) {
         if (r && r.error) { alert(r.error); return; }
-        refreshFolder(targetDir);
+        refreshFolder(targetDir).then(function () { if (r && r.path) openPath(r.path); });
       });
     }]);
     items.push(["新建文件夹", function () {
@@ -4549,54 +5091,72 @@
         refreshFolder(targetDir);
       });
     }]);
-    /// Drop every cached listing below a folder that just moved away.
+    /// Drop every cached listing and expanded flag below a folder that moved/renamed/deleted.
     var forgetSubtree = function (oldPath) {
-      var slash = oldPath.indexOf("/") >= 0 ? "/" : "\\\\";
       Object.keys(state.treeCache).forEach(function (k) {
-        if (k === oldPath || k.indexOf(oldPath + slash) === 0) delete state.treeCache[k];
+        if (isSubtreePath(k, oldPath)) delete state.treeCache[k];
+      });
+      Object.keys(state.expanded).forEach(function (k) {
+        if (isSubtreePath(k, oldPath)) delete state.expanded[k];
       });
     };
 
+    items.push([isPinnedPath(pathAttr) ? "取消置顶" : "置顶", function () {
+      setPinned(pathAttr, !isPinnedPath(pathAttr));
+    }]);
+
     if (isDirRow) {
-      var dirLeaf = pathAttr.split(/[\\/]/).pop() || pathAttr;
+      var dirLeaf = baseName(pathAttr);
       items.push(["重命名文件夹", function () {
         var name = window.prompt("重命名为", dirLeaf);
         if (!name || name === dirLeaf) return;
         api("/api/fs/rename", { path: pathAttr, name: name }).then(function (r) {
           if (r && r.error) { alert("重命名失败：" + r.error); return; }
           forgetSubtree(pathAttr);
+          if (r && r.state) {
+            paintMeta(state.view, r.state);
+            if (r.tabs && typeof renderTabs === "function") renderTabs(r.tabs);
+          }
           refreshFolder(folderOf(pathAttr));
         });
       }]);
       items.push(["删除文件夹", function () {
-        var holdsCurrent = state.meta && state.meta.path && folderOf(state.meta.path) &&
-          (folderOf(state.meta.path) === pathAttr ||
-           folderOf(state.meta.path).indexOf(pathAttr + "/") === 0 ||
-           folderOf(state.meta.path).indexOf(pathAttr + "\\\\") === 0);
-        var warn = holdsCurrent ? "\n其中的笔记也会一起移入回收站。" : "";
-        if (!window.confirm("删除「" + dirLeaf + "」？会移到应用回收站，可手动找回。" + warn)) return;
+        var holdsCurrent = state.meta && state.meta.path && isSubtreePath(state.meta.path, pathAttr);
+        var warn = embedMode
+          ? (holdsCurrent ? "\n其中的笔记也会被永久删除，无法撤销。" : "\n此操作无法撤销。")
+          : (holdsCurrent ? "\n其中的笔记也会一起移入回收站。" : "");
+        var msg = embedMode
+          ? "确定要永久删除文件夹「" + dirLeaf + "」吗？" + warn
+          : "删除「" + dirLeaf + "」？会移到应用回收站，可手动找回。" + warn;
+        if (!window.confirm(msg)) return;
         api("/api/fs/delete", { path: pathAttr }).then(function (r) {
           if (r && r.error) { alert("删除失败：" + r.error); return; }
           forgetSubtree(pathAttr);
+          applyFileDeleteState(pathAttr, r);
           refreshFolder(folderOf(pathAttr));
         });
       }]);
     }
 
     if (fileAttr) {
-      var leaf = fileAttr.split(/[\\/]/).pop();
+      var leaf = baseName(fileAttr);
       items.push(["重命名", function () {
         var name = window.prompt("重命名为", leaf);
-        if (!name) return;
+        if (!name || name === leaf) return;
         api("/api/fs/rename", { path: fileAttr, name: name }).then(function (r) {
           if (r && r.error) { alert(r.error); return; }
+          applyFileRenameState(fileAttr, r);
           refreshFolder(folderOf(fileAttr));
         });
       }]);
-      items.push(["删除到回收站", function () {
-        if (!window.confirm("删除「" + leaf + "」？会移到应用回收站，可手动找回。")) return;
+      items.push([embedMode ? "删除" : "删除到回收站", function () {
+        var msg = embedMode
+          ? "确定要永久删除「" + leaf + "」吗？此操作无法撤销。"
+          : "删除「" + leaf + "」？会移到应用回收站，可手动找回。";
+        if (!window.confirm(msg)) return;
         api("/api/fs/delete", { path: fileAttr }).then(function (r) {
           if (r && r.error) { alert(r.error); return; }
+          applyFileDeleteState(fileAttr, r);
           refreshFolder(folderOf(fileAttr));
         });
       }]);
@@ -4640,6 +5200,7 @@
 
   function refreshView(r) {
     if (!r || !r.view) return;
+    if (typeof r.text === "string") setDocLinesFromText(r.text);
     paint(r.view);
     paintMeta(r.view, r.state);
     loadRecent();
@@ -5023,44 +5584,226 @@
     });
   }
 
-  /// Print the document as a sheet, not as a screenshot of the app.
-  ///
-  /// @media print does the layout (A4, serif sizes, no split blocks); this only
-  /// adds the title line and a date, and names the file so "save as PDF"
-  /// suggests the note instead of "document".
-  function printDoc() {
-    var raw = (state.meta && state.meta.path) ? baseName(state.meta.path) : (document.title || "");
-    var title = raw.replace(/\.md$/i, "");
-    var head = document.getElementById("print-head");
-    if (!head) {
-      head = el("div", "print-head");
-      head.id = "print-head";
-      document.body.appendChild(head);
+  // ----- Better Export PDF modal (direct vector PDF, no printer dialog) -----
+
+  var pdfModalEl = document.getElementById("pdf-modal");
+  var pdfCloseEl = document.getElementById("pdf-close");
+  var pdfPreviewFrame = document.getElementById("pdf-preview-frame");
+  var pdfSheetFrame = document.getElementById("pdf-sheet-frame");
+  var pdfPreviewMeta = document.getElementById("pdf-preview-meta");
+  var pdfOutPathEl = document.getElementById("pdf-out-path");
+  var pdfPathLabelEl = document.getElementById("pdf-path-label");
+  var pdfStatusEl = document.getElementById("pdf-status");
+  var pdfDoBtn = document.getElementById("btn-pdf-do");
+  var pdfShowTitleEl = document.getElementById("pdf-show-title");
+  var pdfIncludeTocEl = document.getElementById("pdf-include-toc");
+  var pdfHeaderFooterEl = document.getElementById("pdf-header-footer");
+  var pdfRawHtmlEl = document.getElementById("pdf-raw-html");
+  var pdfPreviewTimer = 0;
+
+  var pdfOpts = {
+    pageSize: "A4",
+    landscape: false,
+    marginMm: 18,
+    scale: 1,
+    showTitle: true,
+    includeToc: false,
+    headerFooter: true,
+    allowRawHtml: false
+  };
+
+  try {
+    var savedPdf = JSON.parse(localStorage.getItem("mdrs.pdfOpts") || "null");
+    if (savedPdf && typeof savedPdf === "object") {
+      if (savedPdf.pageSize) pdfOpts.pageSize = String(savedPdf.pageSize);
+      if (typeof savedPdf.landscape === "boolean") pdfOpts.landscape = savedPdf.landscape;
+      if (typeof savedPdf.marginMm === "number") pdfOpts.marginMm = savedPdf.marginMm;
+      if (typeof savedPdf.scale === "number") pdfOpts.scale = savedPdf.scale;
+      if (typeof savedPdf.showTitle === "boolean") pdfOpts.showTitle = savedPdf.showTitle;
+      if (typeof savedPdf.includeToc === "boolean") pdfOpts.includeToc = savedPdf.includeToc;
+      if (typeof savedPdf.headerFooter === "boolean") pdfOpts.headerFooter = savedPdf.headerFooter;
+      if (typeof savedPdf.allowRawHtml === "boolean") pdfOpts.allowRawHtml = savedPdf.allowRawHtml;
     }
+  } catch (e) {}
+
+  function savePdfOpts() {
+    try { localStorage.setItem("mdrs.pdfOpts", JSON.stringify(pdfOpts)); } catch (e) {}
+  }
+
+  function todayIso() {
     var d = new Date();
     var pad = function (n) { return (n < 10 ? "0" : "") + n; };
-    head.textContent = title + "\u2003\u00b7\u2003" + d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-    var before = document.title;
-    if (title) document.title = title;
-    var restore = function () {
-      document.title = before;
-      window.removeEventListener("afterprint", restore);
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
+  function defaultPdfName() {
+    var raw = (state.meta && state.meta.path) ? baseName(state.meta.path) : ((state.view && state.view.title) || "export");
+    var stem = String(raw).replace(/\.(md|markdown|mdown|txt)$/i, "").trim() || "export";
+    return stem + ".pdf";
+  }
+
+  function syncPdfModalUi() {
+    var setActive = function (sel, attr, matchFn) {
+      var btns = document.querySelectorAll(sel);
+      for (var i = 0; i < btns.length; i++) {
+        var on = matchFn(btns[i].getAttribute(attr));
+        btns[i].className = "mini" + (on ? " is-on" : "");
+      }
     };
-    window.addEventListener("afterprint", restore);
-    setTimeout(function () { window.print(); }, 30);
+    setActive("#pdf-size [data-size]", "data-size", function (v) { return v === pdfOpts.pageSize; });
+    setActive("#pdf-orient [data-land]", "data-land", function (v) { return (v === "1") === !!pdfOpts.landscape; });
+    setActive("#pdf-margin [data-margin]", "data-margin", function (v) { return Number(v) === pdfOpts.marginMm; });
+    setActive("#pdf-scale [data-scale]", "data-scale", function (v) { return Math.abs(Number(v) - pdfOpts.scale) < 0.01; });
+    if (pdfShowTitleEl) pdfShowTitleEl.checked = !!pdfOpts.showTitle;
+    if (pdfIncludeTocEl) pdfIncludeTocEl.checked = !!pdfOpts.includeToc;
+    if (pdfHeaderFooterEl) pdfHeaderFooterEl.checked = !!pdfOpts.headerFooter;
+    if (pdfRawHtmlEl) pdfRawHtmlEl.checked = !!pdfOpts.allowRawHtml;
+    if (pdfSheetFrame) {
+      pdfSheetFrame.classList.toggle("is-landscape", !!pdfOpts.landscape);
+      var ratios = { A4: [210, 297], Letter: [216, 279], Legal: [216, 356], A5: [148, 210], A3: [297, 420] };
+      var dim = ratios[pdfOpts.pageSize] || ratios.A4;
+      pdfSheetFrame.style.aspectRatio = pdfOpts.landscape ? (dim[1] + " / " + dim[0]) : (dim[0] + " / " + dim[1]);
+    }
+    if (pdfPreviewMeta) {
+      pdfPreviewMeta.textContent = pdfOpts.pageSize + " · " + (pdfOpts.landscape ? "横向" : "纵向")
+        + " · 边距 " + pdfOpts.marginMm + "mm · " + Math.round(pdfOpts.scale * 100) + "%";
+    }
+  }
+
+  function refreshPdfPreview(fillPath) {
+    if (!pdfModalEl || pdfModalEl.classList.contains("is-hidden")) return;
+    var payload = Object.assign({}, pdfOpts, { date: todayIso() });
+    api("/api/export/pdf-preview", payload).then(function (r) {
+      if (!r || r.error) return;
+      if (fillPath && pdfOutPathEl) {
+        pdfOutPathEl.value = embedMode ? defaultPdfName() : (r.suggestedPath || defaultPdfName());
+      }
+      if (pdfPreviewFrame && typeof r.html === "string") {
+        pdfPreviewFrame.srcdoc = r.html;
+      }
+    }).catch(function () {});
+  }
+
+  function schedulePdfPreview() {
+    clearTimeout(pdfPreviewTimer);
+    pdfPreviewTimer = setTimeout(function () { refreshPdfPreview(false); }, 160);
+  }
+
+  function openPdfModal() {
+    if (!pdfModalEl) return;
+    if (settingsOpen) closeSettings();
+    if (pdfPathLabelEl) pdfPathLabelEl.textContent = embedMode ? "文件名" : "输出路径";
+    if (pdfStatusEl) { pdfStatusEl.textContent = ""; pdfStatusEl.className = "pdf-status"; }
+    if (pdfDoBtn) { pdfDoBtn.disabled = false; pdfDoBtn.textContent = "直接导出 PDF"; }
+    if (pdfOutPathEl) pdfOutPathEl.value = defaultPdfName();
+    syncPdfModalUi();
+    pdfModalEl.className = "pdf-modal";
+    pdfModalEl.setAttribute("aria-hidden", "false");
+    refreshPdfPreview(true);
+  }
+
+  function closePdfModal() {
+    if (!pdfModalEl || pdfModalEl.classList.contains("is-hidden")) return;
+    pdfModalEl.className = "pdf-modal is-hidden";
+    pdfModalEl.setAttribute("aria-hidden", "true");
+    write.focus({ preventScroll: true });
+  }
+
+  window.__mdrsPdfDone = function (ok, msg) {
+    if (pdfDoBtn) { pdfDoBtn.disabled = false; pdfDoBtn.textContent = "直接导出 PDF"; }
+    if (pdfStatusEl) {
+      pdfStatusEl.textContent = msg || (ok ? "已导出 PDF" : "导出失败");
+      pdfStatusEl.className = "pdf-status " + (ok ? "is-ok" : "is-error");
+    }
+    if (ok) showToast(msg || "已导出 PDF");
+  };
+
+  function runPdfExport() {
+    if (!pdfDoBtn) return;
+    pdfDoBtn.disabled = true;
+    pdfDoBtn.textContent = "正在生成 PDF…";
+    if (pdfStatusEl) { pdfStatusEl.textContent = "正在渲染排版，请稍候…"; pdfStatusEl.className = "pdf-status"; }
+    var target = pdfOutPathEl ? pdfOutPathEl.value.trim() : "";
+    var payload = Object.assign({}, pdfOpts, {
+      date: todayIso(),
+      path: target,
+      fileName: target || defaultPdfName()
+    });
+    if (embedMode && nativeBridge && nativeBridge.exportPdf) {
+      nativeBridge.exportPdf(JSON.stringify(payload));
+      return;
+    }
+    api("/api/export/pdf", payload).then(function (r) {
+      pdfDoBtn.disabled = false;
+      pdfDoBtn.textContent = "直接导出 PDF";
+      if (!r || r.error) {
+        if (pdfStatusEl) {
+          pdfStatusEl.textContent = (r && r.error) || "导出失败";
+          pdfStatusEl.className = "pdf-status is-error";
+        }
+        return;
+      }
+      var kb = r.size ? " (" + Math.max(1, Math.round(r.size / 1024)) + " KB)" : "";
+      if (pdfStatusEl) {
+        pdfStatusEl.textContent = "已导出：" + r.exported + kb;
+        pdfStatusEl.className = "pdf-status is-ok";
+      }
+      showToast("PDF 已保存" + kb);
+    }).catch(function () {
+      pdfDoBtn.disabled = false;
+      pdfDoBtn.textContent = "直接导出 PDF";
+      if (pdfStatusEl) { pdfStatusEl.textContent = "导出失败：连接超时"; pdfStatusEl.className = "pdf-status is-error"; }
+    });
+  }
+
+  if (pdfModalEl) {
+    if (pdfCloseEl) pdfCloseEl.addEventListener("click", closePdfModal);
+    pdfModalEl.addEventListener("mousedown", function (ev) {
+      if (ev.target === pdfModalEl) closePdfModal();
+    });
+    var bindSeg = function (id, attr, setter) {
+      var box = document.getElementById(id);
+      if (!box) return;
+      box.addEventListener("click", function (ev) {
+        var btn = ev.target.closest("button[" + attr + "]");
+        if (!btn) return;
+        setter(btn.getAttribute(attr));
+        savePdfOpts();
+        syncPdfModalUi();
+        schedulePdfPreview();
+      });
+    };
+    bindSeg("pdf-size", "data-size", function (v) { pdfOpts.pageSize = v; });
+    bindSeg("pdf-orient", "data-land", function (v) { pdfOpts.landscape = v === "1"; });
+    bindSeg("pdf-margin", "data-margin", function (v) { pdfOpts.marginMm = Number(v); });
+    bindSeg("pdf-scale", "data-scale", function (v) { pdfOpts.scale = Number(v) || 1; });
+    [
+      [pdfShowTitleEl, "showTitle"],
+      [pdfIncludeTocEl, "includeToc"],
+      [pdfHeaderFooterEl, "headerFooter"],
+      [pdfRawHtmlEl, "allowRawHtml"]
+    ].forEach(function (pair) {
+      if (!pair[0]) return;
+      pair[0].addEventListener("change", function () {
+        pdfOpts[pair[1]] = !!pair[0].checked;
+        savePdfOpts();
+        syncPdfModalUi();
+        schedulePdfPreview();
+      });
+    });
+    if (pdfDoBtn) pdfDoBtn.addEventListener("click", runPdfExport);
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !pdfModalEl.classList.contains("is-hidden")) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePdfModal();
+      }
+    }, true);
   }
 
   var exportPdfBtn = document.getElementById("btn-export-pdf");
   if (exportPdfBtn) {
-    exportPdfBtn.addEventListener("click", function () {
-      // Android spools through the system print service, which renders the same
-      // page (and therefore the same @media print layout).
-      if (embedMode && nativeBridge && nativeBridge.exportPdf) {
-        nativeBridge.exportPdf();
-        return;
-      }
-      printDoc();
-    });
+    exportPdfBtn.addEventListener("click", openPdfModal);
   }
 
   if (checkUpdateBtn) checkUpdateBtn.addEventListener("click", checkUpdate);
@@ -5147,6 +5890,29 @@
     spellBox.addEventListener("change", function () { applySpellcheck(spellBox.checked); });
   }
 
+  // ----- app preferences kept by the server (not per document) -----
+
+  var trashKeepSel = document.getElementById("trash-keep");
+  var appPrefs = { trashKeepDays: 30 };
+
+  function applyPrefs(p) {
+    if (!p) return;
+    if (typeof p.trashKeepDays === "number") appPrefs.trashKeepDays = p.trashKeepDays;
+    if (trashKeepSel) trashKeepSel.value = String(appPrefs.trashKeepDays);
+  }
+
+  if (trashKeepSel) {
+    trashKeepSel.addEventListener("change", function () {
+      var days = parseInt(trashKeepSel.value, 10);
+      if (isNaN(days)) return;
+      api("/api/prefs", { trashKeepDays: days }).then(function (r) {
+        if (r && r.prefs) applyPrefs(r.prefs);
+        if (r && r.error) { showToast("保存失败：" + r.error); return; }
+        showToast(days === 0 ? "回收站不再自动清理" : "回收站保留 " + days + " 天");
+      });
+    });
+  }
+
   var rawHtmlBox = document.getElementById("opt-raw-html");
   if (rawHtmlBox) {
     try { rawHtmlBox.checked = localStorage.getItem("mdrs.rawHtml") === "1"; } catch (e) {}
@@ -5173,6 +5939,7 @@
     mobileBar.addEventListener("click", function (ev) {
       var btn = ev.target.closest("button[data-cmd]");
       if (!btn) return;
+      if (state.readonly) { showToast("当前为只读模式"); return; }
       if (btn.id === "qbar-heading") {
         // one button walks the heading levels, so a phone needs no keyboard
         var next = (qbarHeading % 5) + 1;
@@ -5281,19 +6048,28 @@
   }
 
   var filterInput = document.getElementById("files-filter");
+  var filterClear = document.getElementById("files-filter-clear");
   if (filterInput) {
-    filterInput.addEventListener("input", function () {
+    var syncFilterUi = function () {
       state.treeFilter = filterInput.value.trim().toLowerCase();
+      if (filterClear) filterClear.classList.toggle("is-hidden", !filterInput.value);
       renderTree();
-    });
+    };
+    filterInput.addEventListener("input", syncFilterUi);
     filterInput.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") {
         filterInput.value = "";
-        state.treeFilter = "";
-        renderTree();
+        syncFilterUi();
         filterInput.blur();
       }
     });
+    if (filterClear) {
+      filterClear.addEventListener("click", function () {
+        filterInput.value = "";
+        syncFilterUi();
+        filterInput.focus();
+      });
+    }
   }
 
   filesRoot.addEventListener("click", function (ev) {
@@ -5302,6 +6078,25 @@
     if (touchHoldAt && Date.now() - touchHoldAt < 700) {
       ev.stopPropagation();
       ev.preventDefault();
+      return;
+    }
+    var unBtn = ev.target.closest && ev.target.closest("[data-unpin]");
+    if (unBtn) {
+      ev.stopPropagation();
+      setPinned(unBtn.getAttribute("data-unpin"), false);
+      return;
+    }
+    var pinRow = ev.target.closest && ev.target.closest("[data-pin]");
+    if (pinRow) {
+      ev.stopPropagation();
+      var pin = null;
+      for (var pi = 0; pi < (state.pins || []).length; pi++) {
+        if (state.pins[pi].path === pinRow.getAttribute("data-pin")) pin = state.pins[pi];
+      }
+      if (!pin || !pin.exists) { showToast("这个文件已经不在了"); return; }
+      closeSidebarOnMobile();
+      if (pin.isDir) openFolderInTree(pin.path);
+      else openPath(pin.path);
       return;
     }
     var renBtn = ev.target.closest && ev.target.closest("[data-rename]");
@@ -5402,7 +6197,7 @@
   document.getElementById("btn-save").addEventListener("click", save);
   document.getElementById("btn-export").addEventListener("click", exportHtml);
   var pdfBtn = document.getElementById("btn-pdf");
-  if (pdfBtn) pdfBtn.addEventListener("click", printDoc);
+  if (pdfBtn) pdfBtn.addEventListener("click", openPdfModal);
   var autoSaveBtn = document.getElementById("btn-autosave");
   if (autoSaveBtn) autoSaveBtn.addEventListener("click", function () { setAutoSaveUi(!state.autosave); });
   sourceBtn.addEventListener("click", toggleSource);
@@ -5498,6 +6293,7 @@
   }
 
   function applySlashItem(item) {
+    if (state.readonly) { hideSlashMenu(); return; }
     var pos = caretPos();
     var row = lineRow(pos.line);
     hideSlashMenu();
@@ -5571,16 +6367,48 @@
     if (slashMenu && !slashMenu.contains(ev.target)) hideSlashMenu();
   });
 
+  // ----- appearance style (paper / neutral / ocean / contrast) -----
+  //
+  // The attribute goes on <html>, so the page background painted on that
+  // element follows too; app.css turns each preset into a plain set of
+  // variable overrides, with its own dark values.
+
+  var STYLE_PRESETS = ["paper", "neutral", "ocean", "contrast"];
   var styleSelect = document.getElementById("sel-style");
+  var styleModes = document.getElementById("style-modes");
+
+  function syncStyleModes(styleName) {
+    if (!styleModes) return;
+    var kids = styleModes.querySelectorAll("button[data-style]");
+    for (var i = 0; i < kids.length; i++) {
+      kids[i].className = kids[i].getAttribute("data-style") === styleName ? "is-on" : "";
+    }
+  }
+
   function applyStylePreset(styleName) {
-    var s = styleName || "paper";
+    var s = STYLE_PRESETS.indexOf(styleName) >= 0 ? styleName : "paper";
+    document.documentElement.setAttribute("data-theme-style", s);
+    // kept in sync for older shells that still read the body attribute
     document.body.setAttribute("data-style", s);
     if (styleSelect) styleSelect.value = s;
+    syncStyleModes(s);
     try { localStorage.setItem("mdrs.style", s); } catch (e) {}
+    // the phone paints its own status bar from --bg-soft
+    if (typeof syncNativeChrome === "function") {
+      syncNativeChrome(document.body.getAttribute("data-theme") === "dark");
+    }
   }
+
   if (styleSelect) {
     styleSelect.addEventListener("change", function () {
       applyStylePreset(styleSelect.value);
+    });
+  }
+  if (styleModes) {
+    styleModes.addEventListener("click", function (ev) {
+      var btn = ev.target.closest && ev.target.closest("button[data-style]");
+      if (!btn) return;
+      applyStylePreset(btn.getAttribute("data-style"));
     });
   }
 
@@ -5738,10 +6566,13 @@
   // ----- boot -----
 
   fetch("/api/boot").then(function (r) { return r.json(); }).then(function (r) {
+    if (typeof r.text === "string") setDocLinesFromText(r.text);
     state.view = r.view;
     state.meta = r.state;
     if (r.token) state.token = r.token;
     if (r.version) state.version = r.version;
+    applyPrefs(r.prefs);
+    if (r.pins) state.pins = r.pins;
     if (r.keymap) {
       state.keymap = r.keymap;
       rebuildKeyIndex();

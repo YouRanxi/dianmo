@@ -26,6 +26,7 @@
         <label class="files-search">
           <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/></svg>
           <input id="files-filter" type="text" placeholder="筛选文件" autocomplete="off" spellcheck="false">
+          <button id="files-filter-clear" class="files-filter-clear is-hidden" type="button" title="清除筛选" aria-label="清除筛选">✕</button>
         </label>
         <button id="btn-sort" class="mini icon-btn" type="button" title="排序">
           <svg viewBox="0 0 16 16"><path d="M5 3.5v9M2.6 6 5 3.5 7.4 6"/><path d="M11 12.5v-9M8.6 10 11 12.5 13.4 10"/></svg>
@@ -41,6 +42,10 @@
     </div>
     <div id="panel-search" class="panel">
       <div class="search-box">
+        <div class="seg search-scope" id="search-scope" role="group" aria-label="搜索范围">
+          <button type="button" data-scope="doc" class="is-on">仅当前文档</button>
+          <button type="button" data-scope="all">全库</button>
+        </div>
         <input id="q" type="text" placeholder="在文档中查找" autocomplete="off" spellcheck="false">
         <div class="opts">
           <label><input type="checkbox" id="opt-case"> 区分大小写</label>
@@ -195,6 +200,18 @@
                 <button type="button" data-theme="dark">深色</button>
               </div>
             </div>
+            <div class="set-row">
+              <div>
+                <div class="set-lab">外观风格</div>
+                <div class="set-sub">纸张、留白与强调色的整体气质</div>
+              </div>
+              <div class="seg" id="style-modes">
+                <button type="button" data-style="paper" class="is-on">Paper</button>
+                <button type="button" data-style="neutral">Neutral</button>
+                <button type="button" data-style="ocean">Ocean</button>
+                <button type="button" data-style="contrast">Contrast</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -209,6 +226,18 @@
               <div class="set-lab">回收站</div>
               <div class="set-val"><span id="val-trash">—</span><span class="set-chev">›</span></div>
             </button>
+            <div class="set-row">
+              <div>
+                <div class="set-lab">回收站保留</div>
+                <div class="set-sub">超过保留期的项目会在下次启动时自动清理</div>
+              </div>
+              <select id="trash-keep" class="set-select" title="回收站保留天数" aria-label="回收站保留天数">
+                <option value="3">3 天</option>
+                <option value="7">7 天</option>
+                <option value="30">30 天</option>
+                <option value="0">永不清理</option>
+              </select>
+            </div>
             <button class="set-row set-nav" type="button" data-page="clean" data-title="附件清理">
               <div class="set-lab">附件清理</div>
               <div class="set-val"><span class="set-chev">›</span></div>
@@ -304,6 +333,108 @@
         </div></div>
       </div>
 
+    </div>
+  </div>
+</div>
+
+<div id="pdf-modal" class="pdf-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-modal-title">
+  <div class="pdf-card">
+    <div class="settings-head">
+      <span class="settings-title" id="pdf-modal-title">导出为 PDF</span>
+      <button id="pdf-close" class="icon" type="button" title="关闭 (Esc)">✕</button>
+    </div>
+    <div class="pdf-body">
+      <div class="pdf-controls">
+        <div class="set-group">
+          <div class="set-glabel">页面设置</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-lab">纸张大小</div>
+              <div class="seg" id="pdf-size">
+                <button type="button" data-size="A4" class="is-on">A4</button>
+                <button type="button" data-size="Letter">Letter</button>
+                <button type="button" data-size="Legal">Legal</button>
+                <button type="button" data-size="A5">A5</button>
+                <button type="button" data-size="A3">A3</button>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="set-lab">页面方向</div>
+              <div class="seg" id="pdf-orient">
+                <button type="button" data-land="0" class="is-on">纵向</button>
+                <button type="button" data-land="1">横向</button>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="set-lab">页边距</div>
+              <div class="seg" id="pdf-margin">
+                <button type="button" data-margin="0">无</button>
+                <button type="button" data-margin="10">紧凑</button>
+                <button type="button" data-margin="18" class="is-on">标准</button>
+                <button type="button" data-margin="25">宽松</button>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="set-lab">缩放比例</div>
+              <div class="seg" id="pdf-scale">
+                <button type="button" data-scale="0.75">75%</button>
+                <button type="button" data-scale="0.85">85%</button>
+                <button type="button" data-scale="1" class="is-on">100%</button>
+                <button type="button" data-scale="1.15">115%</button>
+                <button type="button" data-scale="1.25">125%</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">排版内容</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-lab">显示文档标题</div>
+              <label class="set-sw"><input type="checkbox" id="pdf-show-title" checked><i></i></label>
+            </div>
+            <div class="set-row">
+              <div class="set-lab">生成目录 (TOC)</div>
+              <label class="set-sw"><input type="checkbox" id="pdf-include-toc"><i></i></label>
+            </div>
+            <div class="set-row">
+              <div class="set-lab">页眉与页码</div>
+              <label class="set-sw"><input type="checkbox" id="pdf-header-footer" checked><i></i></label>
+            </div>
+            <div class="set-row">
+              <div class="set-lab">保留原始 HTML</div>
+              <label class="set-sw"><input type="checkbox" id="pdf-raw-html"><i></i></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel" id="pdf-path-label">输出路径</div>
+          <div class="set-card">
+            <div class="set-block">
+              <input id="pdf-out-path" class="pdf-path-input" type="text" placeholder="export.pdf" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+        </div>
+
+        <div class="pdf-actions">
+          <button id="btn-pdf-do" class="pdf-primary-btn" type="button">直接导出 PDF</button>
+          <div id="pdf-status" class="pdf-status"></div>
+        </div>
+      </div>
+
+      <div class="pdf-preview">
+        <div class="pdf-preview-bar">
+          <span>排版预览</span>
+          <span id="pdf-preview-meta" class="pdf-preview-meta">A4 · 纵向 · 18mm</span>
+        </div>
+        <div class="pdf-preview-stage">
+          <div id="pdf-sheet-frame" class="pdf-sheet-frame">
+            <iframe id="pdf-preview-frame" title="PDF 预览" sandbox="allow-scripts allow-same-origin"></iframe>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
