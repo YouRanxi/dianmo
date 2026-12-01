@@ -281,7 +281,7 @@ powershell -File android\build.ps1 -Rust -AllAbis   # 连 x86_64 一起出，给
 
 `android/build.ps1` 是不依赖 Gradle 的最小流水线：`javac` → `d8` → `aapt2 compile/link` → 打进 dex 与 `lib/<abi>/libmdrs.so` → `zipalign` → `apksigner`（用 `~/.android/debug.keystore`）。版本号写在 `AndroidManifest.xml` 里——**aapt2 的 `--version-code/--version-name` 不会覆盖清单里已有的值**，这点踩过。
 
-> **`versionCode` 每次发布必须比上一版大**（Android 只认这个数，不看 `versionName`；相等或更小会被系统拒绝安装，提示「已安装更高版本」）。历史值：1.8.4=44、1.8.5=45、1.8.6=46、1.8.7=47。构建脚本现在以清单为准，不再用默认值覆盖，所以发版前先把清单里的 `versionCode` 加一。
+> **`versionCode` 现在由版本号自动算出**：`major*10000 + minor*100 + patch`（1.8.7 → 10807）。Android 只认这个整数、不看 `versionName`，手工维护的计数器迟早和版本号脱节——1.8.6 手工是 46，1.8.7 首次自动构建误发成 14，安装时被判为降级。`build.ps1` 直接读 `crates/mdrs/src/version.rs`，在链接前改写清单；只有要发非清单版本时才用 `-VersionName / -VersionCode` 覆盖。minor 和 patch 需 ≤ 99 才能保持单调。
 
 ## 移动端（原生 View 版）
 

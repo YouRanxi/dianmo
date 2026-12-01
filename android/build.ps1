@@ -12,10 +12,10 @@ param(
     # the About panel showing an old version. Rebuild unless told otherwise.
     [switch]$NoRust,
     [switch]$AllAbis,
-    # Empty means "keep whatever AndroidManifest.xml says". The old defaults
-    # (0.3.0-mobile / 3) silently downgraded every APK built without explicit
-    # arguments, which made the in-app update check compare against the wrong
-    # version and made installed builds un-upgradable.
+    # Both default to what crates/mdrs/src/version.rs declares: the name is the
+    # version string and the code is derived from it (1.8.7 -> 10807), so a
+    # release can never ship a number lower than the last one. Pass them
+    # explicitly only to build something other than the checked-in version.
     [string]$VersionName = "",
     [int]$VersionCode = 0
 )
@@ -26,6 +26,27 @@ $ErrorActionPreference = "Stop"
 # ship a stale UI (this used to be a manual copy step). It runs after the
 # preference above so a failed copy stops the build instead of shipping old JS.
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+# versionCode is derived from the version string: major*10000 + minor*100 + patch.
+# Android compares this integer only, so a hand-maintained counter eventually
+# drifts from the version and the install is refused as a downgrade (1.8.6 was
+# 46 by hand; the first automated 1.8.7 build shipped 14 and could not install).
+# 1.8.7 -> 10807 keeps increasing with the version forever.
+$versionRs = Join-Path $repoRoot "crates\mdrs\src\version.rs"
+if (-not (Test-Path $versionRs)) { throw "missing $versionRs" }
+$crateVersion = [regex]::Match((Get-Content $versionRs -Raw), 'VERSION: &str = "([^"]+)"').Groups[1].Value
+if (-not $crateVersion) { throw "cannot read VERSION from $versionRs" }
+$vParts = $crateVersion.Split('.')
+if ($vParts.Count -lt 3) { throw "VERSION must be major.minor.patch, got '$crateVersion'" }
+$vMajor = [int]$vParts[0]
+$vMinor = [int]$vParts[1]
+$vPatch = [int]$vParts[2]
+if ($vMinor -gt 99 -or $vPatch -gt 99) { throw "minor and patch must stay <= 99 so versionCode keeps increasing (got $crateVersion)" }
+$derivedCode = $vMajor * 10000 + $vMinor * 100 + $vPatch
+if ($VersionName -eq "") { $VersionName = $crateVersion }
+if ($VersionCode -le 0) { $VersionCode = $derivedCode }
+Write-Host "== version $VersionName / $VersionCode"
+
 foreach ($f in @("index.html", "app.js", "app.css")) {
     $src = Join-Path $repoRoot "frontend/$f"
     $dst = Join-Path $repoRoot "android/assets/web/$f"
@@ -92,15 +113,11 @@ if (-not (Test-Path $assetsDir)) { throw "missing assets dir: $assetsDir" }
 # aapt2's --version-code/--version-name do NOT override values that already
 # exist in the manifest, so stamp them here and link the stamped copy.
 $manifestText = [System.IO.File]::ReadAllText((Join-Path $here "AndroidManifest.xml"))
-# Only stamp when the caller asked for it; the manifest stays the single source
-# of truth otherwise.
-if ($VersionCode -gt 0) {
-    $manifestText = [regex]::Replace($manifestText, 'android:versionCode="\d+"', ('android:versionCode="' + $VersionCode + '"'))
-}
-if ($VersionName -ne "") {
-    $safeName = $VersionName -replace '[^A-Za-z0-9._-]', '_'
-    $manifestText = [regex]::Replace($manifestText, 'android:versionName="[^"]*"', ('android:versionName="' + $safeName + '"'))
-}
+# The stamped copy is what gets linked. It is always rewritten from the version
+# above, so a forgotten counter can no longer ship a downgrade.
+$safeName = $VersionName -replace '[^A-Za-z0-9._-]', '_'
+$manifestText = [regex]::Replace($manifestText, 'android:versionCode="\d+"', ('android:versionCode="' + $VersionCode + '"'))
+$manifestText = [regex]::Replace($manifestText, 'android:versionName="[^"]*"', ('android:versionName="' + $safeName + '"'))
 $stamped = Join-Path $build "AndroidManifest.xml"
 [System.IO.File]::WriteAllText($stamped, $manifestText, (New-Object System.Text.UTF8Encoding($false)))
 & $aapt2 link -o (Join-Path $build "unsigned.apk") -I $androidJar --manifest $stamped --min-sdk-version 24 --target-sdk-version 34 (Join-Path $build "res.zip")
