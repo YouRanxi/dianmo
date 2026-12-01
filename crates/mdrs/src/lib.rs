@@ -12,6 +12,45 @@ use std::sync::OnceLock;
 use mdcore::{Doc, Engine};
 use serde_json::json;
 
+/// Where the built-in welcome note lives when the editor starts with no file.
+///
+/// It sits next to the history and draft stores so the app owns one directory
+/// (`%APPDATA%\dianmo` on Windows, `~/.config/dianmo` on Linux, Application
+/// Support on macOS) instead of scattering files into the user's documents.
+pub fn default_note_path() -> std::path::PathBuf {
+    let mut dir = crate::history::root();
+    dir.pop();
+    dir.push("notes");
+    dir.push("欢迎使用点墨.md");
+    dir
+}
+
+/// Create the welcome note on first run (never overwriting an edited one).
+pub fn ensure_default_note() -> std::io::Result<std::path::PathBuf> {
+    let path = default_note_path();
+    if !path.exists() {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, default_document())?;
+    }
+    Ok(path)
+}
+
+/// The engine the desktop server starts with: the welcome note on disk, so the
+/// session has a real path (sidebar, autosave, version history) from the first
+/// launch. Falls back to an unsaved buffer if the directory is not writable.
+pub fn default_engine() -> Engine {
+    match ensure_default_note() {
+        Ok(path) => match Engine::open(&path) {
+            Ok(engine) => return engine,
+            Err(e) => eprintln!("mdrs: cannot open {}: {}", path.display(), e),
+        },
+        Err(e) => eprintln!("mdrs: cannot create the default note: {}", e),
+    }
+    Engine::new(&default_document())
+}
+
 pub fn default_document() -> String {
     let fence: &str = "\u{60}\u{60}\u{60}";
     let mut s = String::new();
@@ -267,3 +306,27 @@ mod transport_tests {
         assert_eq!(v["text"].as_str().unwrap_or(""), "# hello\n\nworld\n");
     }
 }
+    #[test]
+    fn default_note_is_created_once_and_then_reused() {
+        let _guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("mdrs-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::set_var("DIANMO_HOME", &home);
+
+        let path = crate::default_note_path();
+        assert!(path.ends_with("欢迎使用点墨.md"), "{}", path.display());
+        assert!(!path.exists(), "nothing is created before the first launch");
+
+        let engine = crate::default_engine();
+        assert_eq!(engine.path().map(|p| p.to_path_buf()), Some(path.clone()));
+        assert!(path.is_file(), "the welcome note is written to disk");
+        assert!(engine.text().contains("欢迎使用点墨"));
+
+        // A later launch must not overwrite what the user wrote.
+        std::fs::write(&path, "# 改过了\n").unwrap();
+        let again = crate::default_engine();
+        assert_eq!(again.text(), "# 改过了\n");
+
+        std::env::remove_var("DIANMO_HOME");
+        let _ = std::fs::remove_dir_all(&home);
+    }

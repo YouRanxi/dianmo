@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use mdcore::{export, stats, Doc, Engine};
-use mdrs::{default_document, server};
+use mdrs::server;
 
 fn usage() -> &'static str {
     "mdrs - a WYSIWYG markdown editor with a Rust core
@@ -56,7 +56,10 @@ fn run_serve(args: &[String]) -> ExitCode {
                 Engine::new("")
             }
         },
-        None => Engine::new(&default_document()),
+        // First launch: open the welcome note on disk instead of an unnamed
+        // buffer, so the sidebar and autosave point at a real file from the
+        // start (the note is created once and then treated like any other).
+        None => mdrs::default_engine(),
     };
     match server::serve(engine, port, open) {
         Ok(url) => {

@@ -70,6 +70,9 @@ mdrs/
 
 ## 跑起来
 
+首次启动没有给文件参数时，编辑器会把示例笔记写到 `<应用数据>/dianmo/notes/欢迎使用点墨.md` 并打开它（Windows 的 `<应用数据>` 是 `%APPDATA%`），所以开屏就有真实路径、自动保存和版本历史都正常工作；之后改过的内容不会被示例覆盖。
+
+
 ```bash
 cargo build              # 约 5 秒（依赖：serde/serde_json/regex/pulldown-cmark）
 cargo test               # 18 个引擎测试

@@ -3411,6 +3411,25 @@
     try { localStorage.setItem("mdrs.folder", state.folder); } catch (e) {}
   }
 
+  /// Point the file panel at the folder of the open document.
+  ///
+  /// Only used at boot, and only when the listing actually works: a document
+  /// outside any readable folder keeps the "recent" list instead of an empty
+  /// tree. A folder the user picked themselves is persisted and wins.
+  function followCurrentFile() {
+    var path = state.meta && state.meta.path;
+    if (!path || /^[a-z]+:\/\//i.test(path)) return;   // content:// etc.
+    var dir = path.replace(/[\\/][^\\/]*$/, "");
+    if (!dir || dir === path) return;
+    api("/api/fs/list", { path: dir }).then(function (r) {
+      if (!r || r.error) return;
+      state.treeCache[dir] = { dirs: r.dirs || [], files: r.files || [] };
+      state.folder = dir;
+      state.expanded[dir] = true;
+      renderTree();
+    }).catch(function () {});
+  }
+
   function loadDir(path) {
     return api("/api/fs/list", { path: path }).then(function (r) {
       if (r && !r.error) state.treeCache[path] = { dirs: r.dirs || [], files: r.files || [] };
@@ -4990,6 +5009,9 @@
     if (state.folder) {
       state.expanded[state.folder] = true;
       loadDir(state.folder).then(renderTree);
+    } else if (!embedMode) {
+      // first launch: the welcome note now lives in a real folder, show it
+      followCurrentFile();
     }
     paint(r.view);
     paintMeta(r.view, r.state);
