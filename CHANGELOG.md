@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.8.9 — 手机端文件面板真正能用；路径显示成人话
+
+- **WebView 里原本没有对话框**：`window.prompt` 返回 null、`window.confirm` 恒为 false，于是手机上的「新建 / 重命名 / 删除 / 关闭有改动的标签」全部静默失效（点了没反应）。补上 `WebChromeClient` 的 `onJsPrompt / onJsConfirm / onJsAlert`，用系统对话框接管；顺带 `alert()` 的错误提示也能看见了（之前「保存失败：…」这类信息直接消失）
+- **路径不再是 `content://com.android.externalstorage.documents/tree/primary%3A…`**：新增 `state.displayPath`，手机显示 `READNOTE/第一章 速算法/速算法.md`、内部笔记显示 `内部笔记/欢迎使用点墨.md`；标题下那行小字也用它
+- **文件面板顶部固定显示「当前文件」**：内部笔记不在任何已授权目录里，光靠目录树永远看不到它；现在面板最上方有一块显示当前文件的名字和可读路径
+- **目录树会自动展开到当前文档**：手机上打开子目录里的文件后，树会逐级展开并高亮它；之前要自己一层层点开才看得见
+- **高亮改按 documentId 比对**：同一个文件从树里打开是 `…/tree/x/document/y`，从系统选择器打开是 `…/document/y`，按 URI 字符串比对会漏掉高亮
+- **改名/删除只刷新对应的目录**：手机上原本拿 `content://…/document/…` 去当目录名请求列表（必然为空），树还停在旧状态；现在清缓存并从根重新展开
 ## 1.8.8 — 开屏笔记落到默认路径，侧边栏跟随当前文件
 
 - **首次启动就把「欢迎使用点墨」写成真实文件**：放在 `<应用数据>/dianmo/notes/欢迎使用点墨.md`（Windows 是 `%APPDATA%\dianmo\notes\`，Linux 是 `~/.config/dianmo/notes/`，macOS 是 `Application Support/dianmo/notes/`）。之前它是内存里的无名文档，标题栏显示「未保存」、自动保存和版本历史都没有目标；现在第一次启动写盘，之后每次启动打开它，用户改过的内容不会被示例文本覆盖

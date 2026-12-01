@@ -514,7 +514,7 @@
       if (embedMode) {
         titleEl.textContent = (view.title || "未命名") + (meta.dirty ? " •" : "");
       }
-      var pText = meta.path || "未保存";
+      var pText = meta.displayPath || meta.path || "未保存";
       pathEl.innerHTML =
         '<svg viewBox="0 0 16 16"><path d="M4 2.2h5.5L12.8 5.5v8.3a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z"/><path d="M9.2 2.2v3.5h3.5"/></svg>' +
         '<span></span>';
@@ -3437,9 +3437,47 @@
     });
   }
 
+  /// The open document, pinned above the tree.
+  ///
+  /// A note in the app directory is not inside any picked folder, so the tree
+  /// alone can never show where the editor is; this block always can.
+  function renderCurrentFileBlock() {
+    var meta = state.meta || {};
+    var shown = meta.displayPath || meta.path || "";
+    if (!shown) return;
+    var name = shown.split(/[\\/]/).pop() || "未命名";
+    var box = el("div", "files-current");
+    box.appendChild(el("div", "files-current-label", "当前文件"));
+    box.appendChild(el("div", "files-current-name", name));
+    var p = el("div", "files-current-path", shown);
+    p.title = shown;
+    box.appendChild(p);
+    filesRoot.appendChild(box);
+  }
+
+  /// On the phone the picked folder is a SAF tree: expand the directories that
+  /// lead to the open document so it is visible (and highlighted) in the list.
+  function expandToCurrent() {
+    if (!nativeBridge || !nativeBridge.pathChain) { renderTree(); return; }
+    var path = state.meta && state.meta.path;
+    if (!path || path.indexOf("content://") !== 0) { renderTree(); return; }
+    var dirs = [];
+    try { dirs = (JSON.parse(nativeBridge.pathChain(path)).dirs) || []; } catch (e) { renderTree(); return; }
+    var i = 0;
+    var step = function () {
+      if (i >= dirs.length) { renderTree(); return; }
+      var dir = dirs[i++];
+      state.expanded[dir] = true;
+      if (state.treeCache[dir]) { step(); return; }
+      loadDir(dir).then(step).catch(function () { renderTree(); });
+    };
+    step();
+  }
+
   function renderTree() {
     if (!filesRoot) return;
     filesRoot.replaceChildren();
+    renderCurrentFileBlock();
     if (!state.folder) {
       if (state.recent && state.recent.length) {
         filesRoot.appendChild(el("div", "files-root-name", "最近打开"));
@@ -3466,6 +3504,18 @@
     renderDir(state.folder, 0);
   }
 
+  /// A row is "the open document" when the document id matches. The same file
+  /// arrives as `…/tree/x/document/y` when opened from this tree but as
+  /// `…/document/y` when the system picker opened it, so comparing raw URIs
+  /// silently lost the highlight.
+  function isCurrentFile(f) {
+    var meta = state.meta || {};
+    if (!meta.path) return false;
+    if (meta.docId && f.docId) return meta.docId === f.docId;
+    return String(meta.path).replace(/\\/g, "/").toLowerCase() ===
+      String(f.path || "").replace(/\\/g, "/").toLowerCase();
+  }
+
   function renderDir(path, depth) {
     var cache = state.treeCache[path];
     if (!cache) return;
@@ -3483,8 +3533,7 @@
       }
     });
     cache.files.forEach(function (f) {
-      var current = state.meta && state.meta.path &&
-        state.meta.path.replace(/\\/g, "/").toLowerCase() === f.path.replace(/\\/g, "/").toLowerCase();
+      var current = isCurrentFile(f);
       var wrap = el("div", "tree-file-wrap" + (current ? " is-current" : ""));
       var row = el("button", "tree-row tree-file" + (current ? " is-current" : ""), f.name);
       row.setAttribute("data-file", f.path);
@@ -3544,7 +3593,9 @@
         paintMeta(r.view, r.state);
         setCaret(0, 0);
         closeQuick();
-        renderTree();
+        // On the phone the newly opened document usually sits in a collapsed
+        // sub-folder: expand down to it so the highlight is actually visible.
+        if (embedMode) expandToCurrent(); else renderTree();
       });
     };
     if (state.meta && state.meta.dirty && state.meta.path && state.autosave) {
@@ -3566,9 +3617,14 @@
         alert("创建失败：" + ((r && r.error) || "未知错误"));
         return;
       }
-      loadDir(base).then(function () {
+      if (embedMode) {
+        state.treeCache = {};
         openPath(r.path);
-      });
+      } else {
+        loadDir(base).then(function () {
+          openPath(r.path);
+        });
+      }
     });
   }
 
@@ -3884,7 +3940,18 @@
     if (treeMenu) treeMenu.className = "ctx-menu is-hidden";
   }
 
+  /// Re-read one directory after a create/rename/delete.
+  ///
+  /// On the phone `dir` is derived from a `content://…/document/…` URI, which
+  /// is not a directory URI at all, so asking for it returned nothing and the
+  /// tree kept showing the old state. There the whole tree is cheap: drop the
+  /// cache and re-expand to the open document.
   function refreshDir(dir) {
+    if (embedMode) {
+      state.treeCache = {};
+      expandToCurrent();
+      return Promise.resolve();
+    }
     delete state.treeCache[dir];
     return loadDir(dir).then(renderTree);
   }
@@ -5008,7 +5075,9 @@
     }
     if (state.folder) {
       state.expanded[state.folder] = true;
-      loadDir(state.folder).then(renderTree);
+      loadDir(state.folder).then(function () {
+        if (embedMode) expandToCurrent(); else renderTree();
+      });
     } else if (!embedMode) {
       // first launch: the welcome note now lives in a real folder, show it
       followCurrentFile();

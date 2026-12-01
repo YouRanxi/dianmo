@@ -39,6 +39,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.WebChromeClient;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
@@ -314,6 +315,60 @@ public class MainActivity extends Activity {
         int cut = Math.max(last.lastIndexOf('/'), last.lastIndexOf(':'));
         if (cut >= 0 && cut + 1 < last.length()) last = last.substring(cut + 1);
         return last;
+    }
+
+    /// A path a person can read: no `content://…/tree/primary%3A…` noise.
+    /// SAF documents become `READNOTE/第一章 速算法/速算法.md`; notes in the app
+    /// directory become `内部笔记/欢迎使用点墨.md`.
+    private String displayPathOf(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) return "";
+        if (rawPath.startsWith("content://")) {
+            try {
+                String id = DocumentsContract.getDocumentId(Uri.parse(rawPath));
+                int colon = id.indexOf(':');
+                String rest = colon >= 0 ? id.substring(colon + 1) : id;
+                return Uri.decode(rest);
+            } catch (Throwable t) {
+                return rawPath;
+            }
+        }
+        try {
+            String filesDir = getFilesDir().getAbsolutePath();
+            if (rawPath.startsWith(filesDir)) {
+                String rest = rawPath.substring(filesDir.length()).replaceFirst("^[/\\\\]", "");
+                return "内部笔记/" + rest.replaceFirst("^notes[/\\\\]", "");
+            }
+        } catch (Throwable ignored) {
+        }
+        return rawPath;
+    }
+
+    /// Directory URIs from the picked tree root down to the parent of `filePath`,
+    /// so the sidebar can expand to the open document. Returns [] when the file
+    /// is not inside the tree (a note in the app directory, for instance).
+    private String pathChainJson(String filePath) {
+        org.json.JSONArray out = new org.json.JSONArray();
+        String tree = treeRoot();
+        if (tree.isEmpty() || filePath == null || !filePath.startsWith("content://")) {
+            return "{\"dirs\":[]}";
+        }
+        try {
+            String treeId = DocumentsContract.getTreeDocumentId(Uri.parse(tree));
+            String fileId = DocumentsContract.getDocumentId(Uri.parse(filePath));
+            if (!fileId.startsWith(treeId + "/")) return "{\"dirs\":[]}";
+            String rel = fileId.substring(treeId.length() + 1);
+            String[] segs = rel.split("/");
+            // every segment except the file itself is a directory level
+            StringBuilder id = new StringBuilder(treeId);
+            for (int i = 0; i + 1 < segs.length; i++) {
+                id.append("/").append(segs[i]);
+                out.put(DocumentsContract.buildDocumentUriUsingTree(
+                        Uri.parse(tree), id.toString()).toString());
+            }
+        } catch (Throwable t) {
+            return "{\"dirs\":[]}";
+        }
+        return "{\"dirs\":" + out.toString() + "}";
     }
 
     /** Load a document the user picked through SAF into the Rust session. */
@@ -880,6 +935,7 @@ public class MainActivity extends Activity {
                 org.json.JSONObject o = new org.json.JSONObject();
                 o.put("name", name);
                 o.put("path", DocumentsContract.buildDocumentUriUsingTree(treeDoc, id).toString());
+                o.put("docId", id);
                 o.put("is_dir", isDir);
                 o.put("size", c.isNull(4) ? 0 : c.getLong(4));
                 o.put("modified", c.isNull(3) ? 0 : c.getLong(3) / 1000);
@@ -1035,8 +1091,16 @@ public class MainActivity extends Activity {
                     // the engine has no filesystem path on Android; the SAF URI is
                     // the document identity the front end should show
                     org.json.JSONObject reply = new org.json.JSONObject(nativeApi(method, path, body == null ? "" : body));
-                    if (currentDocUri != null && reply.optJSONObject("state") != null) {
-                        reply.getJSONObject("state").put("path", currentDocUri.toString());
+                    if (reply.optJSONObject("state") != null) {
+                        org.json.JSONObject state = reply.getJSONObject("state");
+                        if (currentDocUri != null) state.put("path", currentDocUri.toString());
+                        String shown = displayPathOf(state.optString("path", ""));
+                        if (!shown.isEmpty()) state.put("displayPath", shown);
+                        try {
+                            String docId = DocumentsContract.getDocumentId(Uri.parse(state.optString("path", "")));
+                            if (docId != null && !docId.isEmpty()) state.put("docId", docId);
+                        } catch (Throwable ignored) {
+                        }
                     }
                     // Keep the engine version when it has one; it is what the
                     // update check compares against. appVersion() only fills in
@@ -1200,6 +1264,12 @@ public class MainActivity extends Activity {
         public String treeRoot() {
             return MainActivity.this.treeRoot();
         }
+
+        /// Ancestor directories of the open document inside the picked tree.
+        @JavascriptInterface
+        public String pathChain(String filePath) {
+            return MainActivity.this.pathChainJson(filePath);
+        }
     }
 
     /// Explain a missing native library instead of crashing on the first call.
@@ -1248,6 +1318,69 @@ public class MainActivity extends Activity {
                 WebView.setWebContentsDebuggingEnabled(true);
             }
             webView.addJavascriptInterface(new ApiBridge(), "mdrs");
+            // A WebView has no built-in dialogs: without this, prompt() returns
+            // null and confirm() is always false, so "新建 / 重命名 / 删除" in the
+            // file panel did nothing at all on the phone.
+            webView.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onJsAlert(WebView view, String url, String message, final android.webkit.JsResult result) {
+                    if (!alive()) { result.cancel(); return true; }
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setMessage(message)
+                            .setPositiveButton("好", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int w) { result.confirm(); }
+                            })
+                            .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                                @Override public void onCancel(DialogInterface d) { result.cancel(); }
+                            })
+                            .show();
+                    return true;
+                }
+
+                @Override
+                public boolean onJsConfirm(WebView view, String url, String message, final android.webkit.JsResult result) {
+                    if (!alive()) { result.cancel(); return true; }
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setMessage(message)
+                            .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int w) { result.confirm(); }
+                            })
+                            .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int w) { result.cancel(); }
+                            })
+                            .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                                @Override public void onCancel(DialogInterface d) { result.cancel(); }
+                            })
+                            .show();
+                    return true;
+                }
+
+                @Override
+                public boolean onJsPrompt(WebView view, String url, String message, String defaultValue,
+                                          final android.webkit.JsPromptResult result) {
+                    if (!alive()) { result.cancel(); return true; }
+                    final EditText input = new EditText(MainActivity.this);
+                    input.setText(defaultValue == null ? "" : defaultValue);
+                    input.setSelection(input.getText().length());
+                    input.setSingleLine(true);
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle(message)
+                            .setView(input)
+                            .setPositiveButton("确定", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int w) {
+                                    result.confirm(input.getText().toString());
+                                }
+                            })
+                            .setNegativeButton("取消", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int w) { result.cancel(); }
+                            })
+                            .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                                @Override public void onCancel(DialogInterface d) { result.cancel(); }
+                            })
+                            .show();
+                    return true;
+                }
+            });
             webView.setWebViewClient(new WebViewClient() {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
