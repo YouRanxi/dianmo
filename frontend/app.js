@@ -50,6 +50,7 @@
     keymap: {}, keymapDefaults: null, accelToCmd: {},
     folder: "", treeCache: {}, expanded: {}, focus: false, typewriter: false, recent: [],
   treeFilter: "",
+  sortBy: (localStorage.getItem("mdrs.sort") || "name"),
     autosave: true, token: ""
   };
   var autosaveTimer = 0;
@@ -3684,10 +3685,29 @@
     }).catch(function () { delete filterLoading[path]; });
   }
 
+  /// Order a listing for display. Name compares in the user's language, time
+  /// is newest first; entries without a timestamp (SAF listings) fall back to
+  /// name so the order stays stable.
+  function sortEntries(list) {
+    var by = state.sortBy;
+    var copy = list.slice();
+    copy.sort(function (a, b) {
+      if (by === "time") {
+        var ta = Number(a.modified) || 0, tb = Number(b.modified) || 0;
+        if (ta !== tb) return tb - ta;
+        return String(a.name).localeCompare(String(b.name), "zh");
+      }
+      var cmp = String(a.name).localeCompare(String(b.name), "zh", { numeric: true });
+      return by === "name-desc" ? -cmp : cmp;
+    });
+    return copy;
+  }
+
   function renderDir(path, depth) {
     var cache = state.treeCache[path];
     if (!cache) return;
     var q = state.treeFilter;
+    cache = { dirs: sortEntries(cache.dirs), files: sortEntries(cache.files) };
     var expanded = !!state.expanded[path];
     cache.dirs.forEach(function (d) {
       if (q && !dirMatches(d.path, q) && d.name.toLowerCase().indexOf(q) < 0) {
@@ -3699,7 +3719,16 @@
         open ? TREE_ICON_FOLDER_OPEN : TREE_ICON_FOLDER, d.name, 6 + depth * 12);
       row.setAttribute("data-dir", d.path);
       row.setAttribute("draggable", "true");
-      filesRoot.appendChild(row);
+      var wrap = el("div", "tree-file-wrap");
+      var actions = el("span", "tree-actions");
+      var more = el("button", "tree-act", "\u22EF");    // ⋯
+      more.setAttribute("type", "button");
+      more.setAttribute("data-more", d.path);
+      more.title = "更多";
+      actions.appendChild(more);
+      wrap.appendChild(row);
+      wrap.appendChild(actions);
+      filesRoot.appendChild(wrap);
       if (open) {
         if (!state.treeCache[d.path]) loadDir(d.path).then(renderTree);
         else renderDir(d.path, depth + 1);
@@ -4365,6 +4394,40 @@
         refreshFolder(targetDir);
       });
     }]);
+    /// Drop every cached listing below a folder that just moved away.
+    var forgetSubtree = function (oldPath) {
+      var slash = oldPath.indexOf("/") >= 0 ? "/" : "\\\\";
+      Object.keys(state.treeCache).forEach(function (k) {
+        if (k === oldPath || k.indexOf(oldPath + slash) === 0) delete state.treeCache[k];
+      });
+    };
+
+    if (isDirRow) {
+      var dirLeaf = pathAttr.split(/[\\/]/).pop() || pathAttr;
+      items.push(["重命名文件夹", function () {
+        var name = window.prompt("重命名为", dirLeaf);
+        if (!name || name === dirLeaf) return;
+        api("/api/fs/rename", { path: pathAttr, name: name }).then(function (r) {
+          if (r && r.error) { alert("重命名失败：" + r.error); return; }
+          forgetSubtree(pathAttr);
+          refreshFolder(folderOf(pathAttr));
+        });
+      }]);
+      items.push(["删除文件夹", function () {
+        var holdsCurrent = state.meta && state.meta.path && folderOf(state.meta.path) &&
+          (folderOf(state.meta.path) === pathAttr ||
+           folderOf(state.meta.path).indexOf(pathAttr + "/") === 0 ||
+           folderOf(state.meta.path).indexOf(pathAttr + "\\\\") === 0);
+        var warn = holdsCurrent ? "\n其中的笔记也会一起移入回收站。" : "";
+        if (!window.confirm("删除「" + dirLeaf + "」？会移到应用回收站，可手动找回。" + warn)) return;
+        api("/api/fs/delete", { path: pathAttr }).then(function (r) {
+          if (r && r.error) { alert("删除失败：" + r.error); return; }
+          forgetSubtree(pathAttr);
+          refreshFolder(folderOf(pathAttr));
+        });
+      }]);
+    }
+
     if (fileAttr) {
       var leaf = fileAttr.split(/[\\/]/).pop();
       items.push(["重命名", function () {
@@ -5015,6 +5078,26 @@
     ev.stopPropagation();
     openNewMenu(newFileBtn);
   });
+  function setSort(key) {
+    state.sortBy = key;
+    localStorage.setItem("mdrs.sort", key);
+    renderTree();
+  }
+
+  var sortBtn = document.getElementById("btn-sort");
+  if (sortBtn) {
+    sortBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var box = sortBtn.getBoundingClientRect();
+      var tick = function (key) { return state.sortBy === key ? "\u2713 " : "\u2003"; };
+      showCtxMenu(box.left, box.bottom + 6, [
+        [tick("name") + "名称 A", function () { setSort("name"); }],
+        [tick("name-desc") + "名称 Z", function () { setSort("name-desc"); }],
+        [tick("time") + "最近修改", function () { setSort("time"); }]
+      ]);
+    });
+  }
+
   var filterInput = document.getElementById("files-filter");
   if (filterInput) {
     filterInput.addEventListener("input", function () {
@@ -5049,6 +5132,15 @@
     if (delBtn) {
       ev.stopPropagation();
       deleteFileEntry(delBtn.getAttribute("data-delete"));
+      return;
+    }
+    var moreBtn = ev.target.closest && ev.target.closest("[data-more]");
+    if (moreBtn) {
+      ev.stopPropagation();
+      var box = moreBtn.getBoundingClientRect();
+      var wrapEl = moreBtn.closest(".tree-file-wrap");
+      var dirRow = wrapEl ? wrapEl.querySelector(".tree-row") : null;
+      if (dirRow) showTreeMenu(box.left, box.bottom + 4, dirRow);
       return;
     }
     var dirRow = ev.target.closest(".tree-row[data-dir]");
