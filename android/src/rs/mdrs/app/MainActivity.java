@@ -1290,27 +1290,32 @@ public class MainActivity extends Activity {
             // A WebView has no built-in dialogs: without this, prompt() returns
             // null and confirm() is always false, so "新建 / 重命名 / 删除" in the
             // file panel did nothing at all on the phone.
+            // A WebView has no built-in dialogs: without this, prompt() returns
+            // null and confirm() is always false, so "新建 / 重命名 / 删除" in the
+            // file panel did nothing at all on the phone. These are styled to match
+            // the app (rounded card, accent buttons) instead of the raw framework look.
             webView.setWebChromeClient(new WebChromeClient() {
                 @Override
                 public boolean onJsAlert(WebView view, String url, String message, final android.webkit.JsResult result) {
                     if (!alive()) { result.cancel(); return true; }
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setMessage(message)
+                    AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
+                            .setView(dialogBody(null, dialogText(message)))
                             .setPositiveButton("好", new DialogInterface.OnClickListener() {
                                 @Override public void onClick(DialogInterface d, int w) { result.confirm(); }
                             })
                             .setOnCancelListener(new DialogInterface.OnCancelListener() {
                                 @Override public void onCancel(DialogInterface d) { result.cancel(); }
                             })
-                            .show();
+                            .create();
+                    showStyledDialog(dialog, null);
                     return true;
                 }
 
                 @Override
                 public boolean onJsConfirm(WebView view, String url, String message, final android.webkit.JsResult result) {
                     if (!alive()) { result.cancel(); return true; }
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setMessage(message)
+                    AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
+                            .setView(dialogBody(null, dialogText(message)))
                             .setPositiveButton("确定", new DialogInterface.OnClickListener() {
                                 @Override public void onClick(DialogInterface d, int w) { result.confirm(); }
                             })
@@ -1320,7 +1325,8 @@ public class MainActivity extends Activity {
                             .setOnCancelListener(new DialogInterface.OnCancelListener() {
                                 @Override public void onCancel(DialogInterface d) { result.cancel(); }
                             })
-                            .show();
+                            .create();
+                    showStyledDialog(dialog, null);
                     return true;
                 }
 
@@ -1328,13 +1334,9 @@ public class MainActivity extends Activity {
                 public boolean onJsPrompt(WebView view, String url, String message, String defaultValue,
                                           final android.webkit.JsPromptResult result) {
                     if (!alive()) { result.cancel(); return true; }
-                    final EditText input = new EditText(MainActivity.this);
-                    input.setText(defaultValue == null ? "" : defaultValue);
-                    input.setSelection(input.getText().length());
-                    input.setSingleLine(true);
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle(message)
-                            .setView(input)
+                    final EditText input = dialogInput(defaultValue);
+                    AlertDialog dialog = new AlertDialog.Builder(MainActivity.this)
+                            .setView(dialogBody(message, input))
                             .setPositiveButton("确定", new DialogInterface.OnClickListener() {
                                 @Override public void onClick(DialogInterface d, int w) {
                                     result.confirm(input.getText().toString());
@@ -1346,7 +1348,8 @@ public class MainActivity extends Activity {
                             .setOnCancelListener(new DialogInterface.OnCancelListener() {
                                 @Override public void onCancel(DialogInterface d) { result.cancel(); }
                             })
-                            .show();
+                            .create();
+                    showStyledDialog(dialog, input);
                     return true;
                 }
             });
@@ -1555,6 +1558,108 @@ public class MainActivity extends Activity {
             decor.setSystemUiVisibility(flags);
         }
         if (webView != null) webView.setBackgroundColor(pageBg);
+    }
+
+    // ----- styled JS dialogs (prompt / confirm / alert) -----
+
+    /// A rounded, bordered box; radius in dp. Same palette as the native UI.
+    private GradientDrawable roundedBox(int fill, int stroke, float radius) {
+        GradientDrawable box = new GradientDrawable();
+        box.setColor(fill);
+        box.setCornerRadius(dp(radius));
+        if (stroke != 0) box.setStroke(dp(1), stroke);
+        return box;
+    }
+
+    /// Title above an optional input/body, with the padding the card needs.
+    private LinearLayout dialogBody(String title, View content) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(18), dp(22), dp(6));
+        if (title != null && !title.isEmpty()) {
+            TextView t = new TextView(this);
+            t.setText(title);
+            t.setTextSize(16);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setTextColor(fgPrimary);
+            box.addView(t);
+        }
+        if (content != null) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(14);
+            box.addView(content, lp);
+        }
+        return box;
+    }
+
+    private TextView dialogText(String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(14.5f);
+        t.setTextColor(fgPrimary);
+        t.setLineSpacing(dp(3), 1f);
+        return t;
+    }
+
+    /// A single-line field with its own rounded background instead of the
+    /// framework underline, pre-selected so the suggested name is replaced
+    /// by whatever the user starts typing.
+    private EditText dialogInput(String value) {
+        EditText input = new EditText(this);
+        input.setText(value == null ? "" : value);
+        input.setSingleLine(true);
+        input.setTextSize(15);
+        input.setTextColor(fgPrimary);
+        input.setHintTextColor(fgMuted);
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        input.setBackground(roundedBox(bgPrimary, borderCol, 10));
+        try {
+            input.selectAll();
+        } catch (Throwable ignored) {
+        }
+        return input;
+    }
+
+    /// Show the dialog, then apply the card look: rounded window, dim backdrop,
+    /// accent confirm and muted cancel.
+    private void showStyledDialog(final AlertDialog dialog, final EditText focusTarget) {
+        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override public void onShow(DialogInterface d) {
+                try {
+                    android.view.Window w = dialog.getWindow();
+                    if (w != null) {
+                        // The window background also carries the dialog margins,
+                        // so the card is inset instead of replacing them (a bare
+                        // shape would stretch the dialog to the screen edges).
+                        android.graphics.drawable.InsetDrawable card =
+                                new android.graphics.drawable.InsetDrawable(
+                                        roundedBox(bgSecondary, borderCol, 18),
+                                        dp(20), dp(24), dp(20), dp(24));
+                        w.setBackgroundDrawable(card);
+                        w.setDimAmount(0.5f);
+                    }
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(accentCol);
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(fgMuted);
+                } catch (Throwable ignored) {
+                }
+                if (focusTarget != null) {
+                    focusTarget.requestFocus();
+                    try {
+                        focusTarget.setSelection(0, focusTarget.getText().length());
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        android.view.Window w = dialog.getWindow();
+                        if (w != null) {
+                            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
+        dialog.show();
     }
 
     private int dp(float v) {

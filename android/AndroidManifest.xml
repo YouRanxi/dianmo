@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="rs.mdrs.app"
-    android:versionCode="10811"
-    android:versionName="1.8.11">
+    android:versionCode="10812"
+    android:versionName="1.8.12">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
