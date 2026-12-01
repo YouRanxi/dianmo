@@ -29,8 +29,15 @@ pub struct Hit {
 
 fn build(q: &str, o: &Options) -> Result<Regex, String> {
     let mut pat = if o.regex { q.to_string() } else { regex::escape(q) };
-    if o.whole_word && !o.regex {
-        pat = format!("\\b{}\\b", pat);
+    if o.whole_word {
+        // Wrapping a user pattern in a non-capturing group keeps group numbers
+        // intact, so "whole word + regex" behaves like the switch says instead
+        // of being silently ignored.
+        pat = if o.regex {
+            format!("\\b(?:{})\\b", pat)
+        } else {
+            format!("\\b{}\\b", pat)
+        };
     }
     RegexBuilder::new(&pat)
         .case_insensitive(!o.case_sensitive)
@@ -92,13 +99,23 @@ pub fn replace_all(text: &str, q: &str, with: &str, o: &Options) -> Result<(Stri
     }
     let re = build(q, o)?;
     let mut count = 0usize;
-    let out = re
-        .replace_all(text, |caps: &regex::Captures| {
+    let out = if o.regex {
+        re.replace_all(text, |caps: &regex::Captures| {
             count += 1;
             let mut rep = String::new();
             caps.expand(with, &mut rep);
             rep
         })
-        .into_owned();
+        .into_owned()
+    } else {
+        // Literal search: the replacement is plain text. Expanding it would eat
+        // any "$1" or "${name}" the user actually typed, and a literal query has
+        // no groups to expand in the first place.
+        re.replace_all(text, |_: &regex::Captures| {
+            count += 1;
+            with.to_string()
+        })
+        .into_owned()
+    };
     Ok((out, count))
 }

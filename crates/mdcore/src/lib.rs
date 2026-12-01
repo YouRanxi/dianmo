@@ -84,6 +84,19 @@ impl Engine {
         self.path.as_deref()
     }
 
+    /// Give a freshly created engine the identity of the document it came from.
+    ///
+    /// The Android shell reads a document through a SAF content URI and has no
+    /// filesystem path to open, so without this the engine thinks the note is
+    /// untitled: drafts, history and the tab title all key off that identity and
+    /// would collide between different documents.
+    pub fn attach_path(&mut self, path: impl AsRef<Path>) {
+        self.path = Some(path.as_ref().to_path_buf());
+        self.saved_hash = digest(self.doc.text());
+        self.hist.clear();
+        self.version += 1;
+    }
+
     pub fn text(&self) -> &str {
         self.doc.text()
     }
@@ -123,6 +136,15 @@ impl Engine {
         digest(self.doc.text()) != self.saved_hash
     }
 
+    /// Record that the current text is safely on disk.
+    ///
+    /// The Android shell writes through a SAF `content://` URI itself, outside
+    /// this engine, so it has to say "this is saved" explicitly — otherwise the
+    /// document stays dirty forever and autosave keeps rewriting the file.
+    pub fn mark_saved(&mut self) {
+        self.saved_hash = digest(self.doc.text());
+    }
+
     /// Save to the given path, or to the document path when omitted.
     pub fn save(&mut self, path: Option<&Path>) -> io::Result<PathBuf> {
         let target = match path {
@@ -132,6 +154,15 @@ impl Engine {
                 .clone()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "no path for document"))?,
         };
+        // A document opened through SAF has a content:// identity, not a path.
+        // Writing it out would create a directory literally named "content:"
+        // (the shell handles the real write); refuse instead of guessing.
+        if target.to_string_lossy().contains("://") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "document identity is not a filesystem path",
+            ));
+        }
         if let Some(dir) = target.parent() {
             if !dir.as_os_str().is_empty() {
                 std::fs::create_dir_all(dir)?;
@@ -464,3 +495,27 @@ tail
         assert!(view.lines[1].runs.iter().any(|r| r.c == "md-wiki" && r.t == "Target Note"));
     }
 }
+    #[test]
+    fn attach_path_gives_a_document_its_identity() {
+        let mut e = Engine::new("# note\n");
+        assert!(e.path().is_none());
+        // document opened through a SAF content URI: identity, no filesystem path
+        e.attach_path("content://com.android.providers.media.documents/document/42");
+        assert_eq!(
+            e.path().map(|p| p.to_string_lossy().to_string()).as_deref(),
+            Some("content://com.android.providers.media.documents/document/42")
+        );
+        assert!(!e.dirty(), "attaching identity means the text came from disk");
+        // saving such an identity must fail instead of making a "content:" folder
+        assert!(e.save(None).is_err());
+    }
+
+    #[test]
+    fn mark_saved_clears_dirty_without_touching_the_text() {
+        let mut e = Engine::new("a");
+        e.apply("a b");
+        assert!(e.dirty());
+        e.mark_saved();
+        assert!(!e.dirty(), "the shell wrote the file itself");
+        assert_eq!(e.text(), "a b");
+    }

@@ -12,21 +12,26 @@ param(
     # the About panel showing an old version. Rebuild unless told otherwise.
     [switch]$NoRust,
     [switch]$AllAbis,
-    [string]$VersionName = "0.3.0-mobile",
-    [int]$VersionCode = 3
+    # Empty means "keep whatever AndroidManifest.xml says". The old defaults
+    # (0.3.0-mobile / 3) silently downgraded every APK built without explicit
+    # arguments, which made the in-app update check compare against the wrong
+    # version and made installed builds un-upgradable.
+    [string]$VersionName = "",
+    [int]$VersionCode = 0
 )
 
+$ErrorActionPreference = "Stop"
+
 # keep the packaged web assets in step with frontend/ so a release can never
-# ship a stale UI (this used to be a manual copy step)
+# ship a stale UI (this used to be a manual copy step). It runs after the
+# preference above so a failed copy stops the build instead of shipping old JS.
 $repoRoot = Split-Path -Parent $PSScriptRoot
 foreach ($f in @("index.html", "app.js", "app.css")) {
     $src = Join-Path $repoRoot "frontend/$f"
     $dst = Join-Path $repoRoot "android/assets/web/$f"
-    if (Test-Path $src) { Copy-Item $src $dst -Force }
+    if (-not (Test-Path $src)) { throw "missing frontend asset: $src" }
+    Copy-Item $src $dst -Force
 }
-
-
-$ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $here
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
@@ -87,8 +92,15 @@ if (-not (Test-Path $assetsDir)) { throw "missing assets dir: $assetsDir" }
 # aapt2's --version-code/--version-name do NOT override values that already
 # exist in the manifest, so stamp them here and link the stamped copy.
 $manifestText = [System.IO.File]::ReadAllText((Join-Path $here "AndroidManifest.xml"))
-$manifestText = [regex]::Replace($manifestText, 'android:versionCode="\d+"', ('android:versionCode="' + $VersionCode + '"'))
-$manifestText = [regex]::Replace($manifestText, 'android:versionName="[^"]*"', ('android:versionName="' + $VersionName + '"'))
+# Only stamp when the caller asked for it; the manifest stays the single source
+# of truth otherwise.
+if ($VersionCode -gt 0) {
+    $manifestText = [regex]::Replace($manifestText, 'android:versionCode="\d+"', ('android:versionCode="' + $VersionCode + '"'))
+}
+if ($VersionName -ne "") {
+    $safeName = $VersionName -replace '[^A-Za-z0-9._-]', '_'
+    $manifestText = [regex]::Replace($manifestText, 'android:versionName="[^"]*"', ('android:versionName="' + $safeName + '"'))
+}
 $stamped = Join-Path $build "AndroidManifest.xml"
 [System.IO.File]::WriteAllText($stamped, $manifestText, (New-Object System.Text.UTF8Encoding($false)))
 & $aapt2 link -o (Join-Path $build "unsigned.apk") -I $androidJar --manifest $stamped --min-sdk-version 24 --target-sdk-version 34 (Join-Path $build "res.zip")
@@ -131,4 +143,18 @@ if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 
 & $apksigner verify --print-certs $out | Select-Object -First 2
 $size = [math]::Round((Get-Item $out).Length / 1MB, 2)
-Write-Host "OK -> $out ($size MB, $VersionName / $VersionCode, $($abis -join ', '))"
+$builtName = [regex]::Match($manifestText, 'android:versionName="([^"]*)"').Groups[1].Value
+$builtCode = [regex]::Match($manifestText, 'android:versionCode="(\d+)"').Groups[1].Value
+
+# The desktop build reports crates/mdrs/src/version.rs in its About panel; if the
+# two ever drift the update check compares apples to oranges. Warn, do not fail:
+# the mobile series may legitimately be numbered differently.
+$versionRs = Join-Path $repoRoot "crates\mdrs\src\version.rs"
+if (Test-Path $versionRs) {
+    $crateVersion = [regex]::Match((Get-Content $versionRs -Raw), 'VERSION: &str = "([^"]+)"').Groups[1].Value
+    if ($crateVersion -and $crateVersion -ne $builtName) {
+        Write-Warning "versionName '$builtName' differs from crates/mdrs/src/version.rs '$crateVersion'"
+    }
+}
+
+Write-Host "OK -> $out ($size MB, $builtName / $builtCode, $($abis -join ', '))"

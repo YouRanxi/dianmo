@@ -1,7 +1,10 @@
 //! Undo / redo history.
 //!
-//! State-based snapshots stored in a bounded VecDeque with a total byte budget
-//! and coalescing for rapid single-line typing.
+//! State-based snapshots stored in a bounded VecDeque with a total byte budget.
+//!
+//! There is deliberately no coalescing here: each `record` is one undo step, so
+//! the caller decides the granularity (the editor sends one request per burst of
+//! typing, which is what keeps the 200-entry cap from being eaten by keystrokes).
 
 use std::collections::VecDeque;
 

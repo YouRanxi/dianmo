@@ -1,5 +1,46 @@
 # 更新日志
 
+## 未发布（第三轮）— 手机端修复
+
+- **网页线程违规崩溃**：`loadPicked` 在 JavaBridge 线程调用 `webView.evaluateJavascript`（WebView 只允许 UI 线程），打开 SAF 文档时可能抛 `RuntimeException`；错误分支还在无 Looper 的线程里 `Toast`，自己也会崩。现在统一 `runOnUiThread` + `alive()` 守卫
+- **没有 `onDestroy`**：WebView（以及挂在它上面的 JS 桥、Activity）从不释放。现在 `onDestroy` 与 `fallbackToNative` 都会 `removeJavascriptInterface` + `destroy`，异步回调（更新检查、下载进度）先判断 `isFinishing()/isDestroyed()`
+- **保存后一直显示「未保存」**：桥里的 `/api/save` 自己写 SAF 文件，引擎的 `saved_hash` 不更新，于是文档永远 dirty、自动保存每 1.8 秒重写一次。新增 `/api/mark-saved` 让壳层回报「已落盘」，保存与另存为都会调用
+- **切后台丢最后 1.8 秒的编辑**：自动保存有防抖，WebView 被回收时不会再有 JS 回调。现在 `onPause` 直接把引擎文本写回当前文档（SAF URI 或私有笔记）并标记已保存
+- **移动端没有文档身份**：通过 SAF 打开的文档在引擎里是「无标题」，草稿、版本历史全挤在同一个 `untitled` 槽位里，打开第二篇就会把第一篇的草稿当成自己的。新增 `nativeOpenTextAt(text, uri)` → `Engine::attach_path`，文档按 URI 记账；`Engine::save` 同时拒绝 `content://` 身份，避免把 `content:/…` 当相对路径建出奇怪的目录
+- **手机端没有草稿恢复条**：`if (r.draft && !embedMode)` 让 WebView 里永远不提示崩溃草稿；现在两端一致
+- **返回键先关「浮层」**：表格编辑、斜杠菜单、行菜单开着时，返回键会直接退出 App。现在先提交表格/关菜单，再交给系统
+- **APK 下载没有校验**：手机端的更新检查完全不返回 `apkSha256`/`apkMirrors`（只有桌面 Rust 版有），所以镜像回退在手机上从来没生效、哈希校验被跳过。现在 Java 侧也解析 `digest` 并返回镜像；镜像下载必须带 SHA-256，直连 GitHub 才允许无摘要
+- **两条安装实现合并**：原生对话框那条既不校验哈希也把远端 `tag_name` 直接拼进文件名。现在共用 `fetchApk`（流式 + SHA-256 + 进度），文件名净化，下载主机白名单（github.com / *.githubusercontent.com / 两个镜像），缺少「安装未知应用」权限时跳设置并在 `onResume` 继续
+- **构建脚本会降级版本号**：默认 `0.3.0-mobile / 3` 覆盖清单，导致装过 13 的设备无法升级、更新比较永远为真。现在只在显式传参时覆盖，并按 `version.rs` 告警；清单 `versionName` 对齐到 `1.8.6`
+- **Android 报的版本号与引擎不一致**：`appVersion()` 取清单里的旧版本，更新检查因此每次都说「有新版本」。现在优先取引擎版本，桥不再覆盖 `/api/boot` 的 `version`
+- **原生库缺失时白屏闪退**：`System.loadLibrary` 失败会让每个 native 调用抛 `ExceptionInInitializerError`，「原生 UI 兜底」同样依赖 native。现在加载失败时直接显示说明页（arm64 才随包发布）
+- **每次重绘都白算一遍 HTML 导出**：`nativeParse` 每次都跑完整的 pulldown-cmark 导出，而原生 UI 从不读它。现在只返回 `view`
+- **SAF 授权与目录**：`takePersistableUriPermission` 原先在打开/另存为分支没有 try/catch（不支持的 provider 会 `SecurityException`），且按 READ 申请导致保存失败；现在按 intent 实际授予的 flag 申请并容错。文件名改用 `DISPLAY_NAME` 而不是 `content://` 的末段 id
+- **WebView 加固**：关闭 content 访问与 file URL 的跨源读取，明文混合内容禁止；`shouldInterceptRequest` 只响应 `mdrs.local` 的请求，笔记里的 `https://` 图片不会再被换成 APK 内的资源
+- **JS 桥越权**：`/api/fs/rename`、`/api/fs/delete` 现在要求目标 URI 属于用户已授权的目录树或当前打开的文档
+## 未发布（第二轮）— 逻辑漏洞
+
+- **光标在超长文档里跳到别的行**：视图重绘会重新锚定虚拟窗口（`start` 变了），但光标恢复用的是重绘前的 **DOM 序号**，于是每点一次/敲一个字就偏移 `新start - 旧start` 行，后续输入写进错误的行。现在重绘后一律按 **源码行号** 重新定位（`domIndexOf(src)`）；实测 5000 行文档点击第 3129 行输入，修复前落在 3147，修复后落在 3129
+- **`state.active` 语义统一**：paint 锚点、大纲高亮、滚动定位要的是源码行号，`setCaret` 之前存的是 DOM 序号，两者在含表格或已滚动窗口的文档里不一致；现在统一为源码行号，DOM 序号只在渲染层内部使用
+- **围栏代码高亮打错行**：`applyFenceHighlight` 把源码行号直接当 DOM 序号传给 `lineRow`，表格之后/滚动窗口里会给错误的行上色
+- **全部替换吞掉 `$1`**：非正则模式下替换串被当成正则展开，用户输入的 `$1`、`${name}` 直接消失（`price: 5` → `price: `）。现在只有正则模式才展开分组
+- **全词匹配 + 正则**：勾了「全词」又勾「正则」时全词被静默忽略，现在用 `\b(?:…)\b` 包一层（非捕获组，不影响分组编号）
+- **表格提交校验**：客户端提交的 `start..end` 若因撤销/切标签/并发编辑而过期，原来会盲插到错误的行；现在先确认该区间仍是一张表，否则回 409 并提示重开表格
+- **保存后残留草稿**：无标题文档另存为之后，`drafts/untitled.md` 仍然留着，下次冷启动会把旧内容当成「可恢复草稿」弹出来；现在保存时连同旧 key 一起清掉
+- **关闭脏标签页**：关标签会直接丢弃引擎，未保存的内容既没有文件也没有草稿；现在先确认
+
+## 未发布（第一轮）— 安全 / 数据完整性
+
+- **图片路由收口到文档目录**：`/api/asset` 与静态资源兜底原先接受绝对路径和 `..`，任何带图片扩展名的文件都能被读走；现在拒绝绝对路径与父目录分量，规范化后必须仍在文档目录内。SVG 额外带 `X-Content-Type-Options: nosniff` 与 sandbox CSP，直接打开也不会在应用源里执行脚本
+- **JNI 字符串改用 UTF-16**：之前把 `GetStringUTFChars` 的 MUTF-8 当标准 UTF-8 读，BMP 外字符（emoji、扩展汉字）变成 U+FFFD 并在下次保存时写回。改用 `GetStringChars`/`NewString`，顺带支持字符串里的 NUL
+- **「清理未使用资源」不再误删**：现在递归扫描子目录里的 Markdown（之前只看顶层，子目录笔记引用的图片会被删），并且移到 `assets/.trash/` 而不是 `remove_file`
+- **桌面端 Ctrl+S 真的会保存**：文档已有路径时原逻辑直接 return（既不请求也不提示），只有自动保存兜着。现在直接写回已知路径
+- **长文档行索引统一**：虚拟窗口的 spacer 让「DOM 绝对下标」与「行序号」两套编号混用，超过 3000 行后光标每敲一个字下行、行内格式化整体错位。`lineIndex`/`selectionRange`/`readText` 现在共用同一套序号
+- **表格编辑不再被重绘吞掉**：切换/新建/关闭标签、打开别的文档、滚动触发重开窗口，都会先提交在编辑的表格；提交失败会提示并保留单元格，不再 `console.warn` 后丢弃
+- **原生笔记读写**：`readFileText` 改为循环读（单次 `read` 可能短读，`(int) length` 超过 2 GB 会溢出），`writeFileText` 走临时文件 + 改名并在失败时提示；读取失败不再被当成「空文件」用欢迎文档覆盖
+- **新建笔记名与 JSON 转义**：名称拒绝路径分隔符；手写 JSON 现在转义全部控制字符（Tab/`\r` 会让前端的 `JSON.parse` 失败并静默丢错）
+- **构建脚本不再降级版本号**：`build.ps1` 的默认 `0.3.0-mobile / 3` 会覆盖清单里的值，导致不带参数构建出的包无法升级、更新比较也失真；现在只在显式传参时覆盖，并在与 `version.rs` 不一致时告警
+
 ## 1.8.5 — 设置里的链接交给系统浏览器
 
 - 之前只有正文里的链接会交给浏览器，**设置页的 GitHub 链接没被覆盖**，点它等于在 WebView 里开新窗口（被静默丢弃，看起来像没反应）。现在改成文档级委托，任何 `http(s)` 链接都走 `openExternal`

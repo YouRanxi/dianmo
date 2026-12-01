@@ -574,16 +574,35 @@ fn doc_base_dir(s: &Session) -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
+/// Resolve an image reference against the document directory.
+///
+/// Everything outside that directory is refused: an absolute path, any `..`
+/// component, and — after canonicalising both sides — anything that still
+/// escapes through a symlink. The editor never needs to read a picture that
+/// does not sit next to the note, so this is a closed rule rather than a
+/// best-effort filter.
 fn resolve_local_image(base: &std::path::Path, raw_src: &str) -> Option<(Vec<u8>, &'static str)> {
     let decoded = decode_percent(raw_src);
-    let candidate = PathBuf::from(&decoded);
-    let full = if candidate.is_absolute() {
-        candidate
-    } else {
-        base.join(candidate)
-    };
-    let ext = full.extension()?.to_str()?;
+    // Tolerate the leading slash the browser gives "/assets/x.png".
+    let rel = decoded.trim_start_matches('/');
+    let candidate = PathBuf::from(rel);
+    if candidate.is_absolute() || candidate.as_os_str().is_empty() {
+        return None;
+    }
+    // Only plain names: rejects "..", ".", drive prefixes and UNC roots.
+    if !candidate
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let ext = candidate.extension()?.to_str()?;
     let mime = image_mime(ext)?;
+    let base = std::fs::canonicalize(base).ok()?;
+    let full = std::fs::canonicalize(base.join(&candidate)).ok()?;
+    if !full.starts_with(&base) {
+        return None;
+    }
     let bytes = std::fs::read(&full).ok()?;
     Some((bytes, mime))
 }
@@ -703,10 +722,20 @@ fn handle(mut stream: TcpStream, session: Arc<Mutex<Session>>) -> std::io::Resul
                 doc_base_dir(&s)
             };
             if let Some((bytes, mime)) = resolve_local_image(&base, &rel) {
+                // no-sniff stops the browser from second-guessing the type.
+                // An SVG served from this origin would otherwise run its own
+                // script with full access to /api/*: sandbox + script-src none
+                // keeps it a picture even when the user navigates to it.
+                let guard = if mime == "image/svg+xml" {
+                    "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\n"
+                } else {
+                    "X-Content-Type-Options: nosniff\r\n"
+                };
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\n{}Connection: close\r\n\r\n",
                     mime,
-                    bytes.len()
+                    bytes.len(),
+                    guard
                 );
                 stream.write_all(head.as_bytes())?;
                 stream.write_all(&bytes)?;
@@ -741,6 +770,7 @@ fn status_text(code: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         413 => "Payload Too Large",
         500 => "Internal Server Error",
         _ => "OK",
@@ -845,12 +875,23 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         ("POST", "/api/save") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).map(PathBuf::from);
             let mut s = lock_session(&session);
+            // Drafts are keyed by document path, so an untitled note that is
+            // saved under a new name leaves its "untitled" draft behind; the
+            // next cold start would then offer that stale text for restore.
+            let draft_before = s
+                .engine
+                .path()
+                .map(|p| crate::draft::key(Some(&p.display().to_string())))
+                .unwrap_or_else(|| crate::draft::key(None));
             match s.engine.save(path.as_deref()) {
                 Ok(p) => {
                     s.record_snapshot();
                     s.remember_recent(&p.display().to_string());
                     let key = crate::draft::key(Some(&p.display().to_string()));
                     crate::draft::clear(&key);
+                    if key != draft_before {
+                        crate::draft::clear(&draft_before);
+                    }
                     (
                         200,
                         "application/json",
@@ -860,6 +901,13 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 Err(err) => (400, "application/json", json!({ "error": err.to_string() }).to_string()),
             }
         }),
+        // The embedded shell writes SAF documents itself and reports success
+        // here; without it the engine never learns the text reached the disk.
+        ("POST", "/api/mark-saved") => {
+            let mut s = lock_session(&session);
+            s.engine.mark_saved();
+            (200, "application/json", json!({ "state": s.state_json() }).to_string())
+        }
         ("POST", "/api/draft") => with_json(body, |v| {
             let text = v.get("text").and_then(Value::as_str).unwrap_or("");
             let s = lock_session(&session);
@@ -1163,6 +1211,23 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 }
             };
             let mut s = lock_session(&session);
+            // The client sends the range it rendered. If the document moved
+            // under it (undo, another tab, a concurrent edit) splicing blind
+            // would overwrite unrelated lines, so the range must still be a
+            // table before it is replaced.
+            let still_a_table = {
+                let lines = s.engine.doc().lines();
+                start <= end
+                    && end < lines.len()
+                    && mdcore::table::parse(&lines[start..=end]).is_some()
+            };
+            if !still_a_table {
+                return (
+                    409,
+                    "application/json",
+                    json!({ "error": "表格位置已过期（文档已改变），请退出表格编辑后重新打开" }).to_string(),
+                );
+            }
             s.engine.replace_block(start, end, &t.to_lines());
             (200, "application/json", s.snapshot(Some(start)).to_string())
         }),
@@ -1240,3 +1305,83 @@ fn with_json(body: &str, f: impl FnOnce(Value) -> (u16, &'static str, String)) -
         Err(e) => (400, "application/json", json!({ "error": format!("bad json: {}", e) }).to_string()),
     }
 }
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+
+    #[test]
+    fn assets_are_confined_to_the_document_directory() {
+        let base = std::env::temp_dir().join(format!("mdrs-asset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("assets")).unwrap();
+        std::fs::write(base.join("assets").join("ok.png"), b"png").unwrap();
+        std::fs::write(base.join("note.md"), "x").unwrap();
+
+        // inside: relative, and the browser's leading slash
+        assert!(resolve_local_image(&base, "assets/ok.png").is_some());
+        assert!(resolve_local_image(&base, "/assets/ok.png").is_some());
+        // escaping the document directory: refused before touching the disk
+        assert!(resolve_local_image(&base, "../note.png").is_none());
+        assert!(resolve_local_image(&base, "..%2F..%2Fnote.png").is_none());
+        let absolute = base.join("assets").join("ok.png").display().to_string();
+        assert!(resolve_local_image(&base, &absolute).is_none());
+        // non-images stay out of the file-serving path
+        assert!(resolve_local_image(&base, "note.md").is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+    #[test]
+    fn tabs_keep_their_own_text() {
+        use std::sync::{Arc, Mutex};
+        let s = Arc::new(Mutex::new(Session::new(Engine::new("one"))));
+        let payload = |p: &str| serde_json::from_str::<Value>(p).expect("json");
+
+        let (_, _, p) = route("POST", "/api/tab/new", "{}", &s);
+        assert_eq!(payload(&p)["text"], "");
+        route("POST", "/api/edit", r#"{"text":"two"}"#, &s);
+
+        let (_, _, p) = route("POST", "/api/tab/select", r#"{"index":0}"#, &s);
+        assert_eq!(payload(&p)["text"], "one", "the first tab keeps its text");
+        let (_, _, p) = route("POST", "/api/tab/select", r#"{"index":1}"#, &s);
+        assert_eq!(payload(&p)["text"], "two");
+
+        let (_, _, p) = route("POST", "/api/tab/close", r#"{"index":1}"#, &s);
+        assert_eq!(payload(&p)["text"], "one", "closing a tab falls back to a neighbour");
+        let (_, _, p) = route("POST", "/api/tab/close", r#"{"index":0}"#, &s);
+        assert_eq!(payload(&p)["text"], "one", "the last tab cannot be closed");
+        let (_, _, p) = route("POST", "/api/tabs", "{}", &s);
+        assert_eq!(payload(&p)["tabs"].as_array().map(|a| a.len()), Some(1));
+    }
+
+    #[test]
+    fn table_edit_with_a_stale_range_is_refused() {
+        use std::sync::{Arc, Mutex};
+        let s = Arc::new(Mutex::new(Session::new(Engine::new("| a | b |\n|---|---|\n| 1 | 2 |\ntail\n"))));
+        let body = r#"{"start":0,"end":2,"table":{"align":["none","none"],"header":["a","b"],"rows":[["9","9"]]}}"#;
+        let (code, _, _) = route("POST", "/api/table/set", body, &s);
+        assert_eq!(code, 200);
+
+        // the document moves on (undo / another tab / a plain edit)
+        route("POST", "/api/edit", r#"{"text":"plain\nlines\nhere\ntail\n"}"#, &s);
+        let (code, _, payload) = route("POST", "/api/table/set", body, &s);
+        assert_eq!(code, 409, "{}", payload);
+        let (_, _, boot) = route("GET", "/api/boot", "", &s);
+        let boot: Value = serde_json::from_str(&boot).expect("json");
+        let text = boot["text"].as_str().unwrap_or("");
+        assert!(text.starts_with("plain"), "{}", text);
+    }
+    #[test]
+    fn mark_saved_route_reports_a_clean_state() {
+        use std::sync::{Arc, Mutex};
+        let s = Arc::new(Mutex::new(Session::new(Engine::new("one"))));
+        route("POST", "/api/edit", r#"{"text":"one two"}"#, &s);
+        let (_, _, boot) = route("GET", "/api/boot", "", &s);
+        let boot: Value = serde_json::from_str(&boot).expect("json");
+        assert_eq!(boot["state"]["dirty"], true);
+
+        let (code, _, marked) = route("POST", "/api/mark-saved", "{}", &s);
+        assert_eq!(code, 200);
+        let marked: Value = serde_json::from_str(&marked).expect("json");
+        assert_eq!(marked["state"]["dirty"], false);
+    }

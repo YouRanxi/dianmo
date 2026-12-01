@@ -139,6 +139,11 @@
 
   // Hardware back button, called from the Android shell.
   window.__mdrsBack = function () {
+    // A table being edited, the slash menu or the line menu are "on top" of the
+    // document: the back gesture should close them, not leave the app.
+    if (state.table) { commitTable(); return true; }
+    if (slashMenu && slashMenu.className.indexOf("is-hidden") < 0) { hideSlashMenu(); return true; }
+    if (lineMenuEl && lineMenuEl.className.indexOf("is-hidden") < 0) { hideLineMenu(); return true; }
     if (quickEl && quickEl.className.indexOf("is-hidden") < 0) { closeQuick(); return true; }
     if (settingsOpen) { closeSettings(); return true; }
     if (window.innerWidth <= 768 && sidebar.className.indexOf("is-hidden") < 0) { toggleSidebar(); return true; }
@@ -149,7 +154,7 @@
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", function () {
       if (document.activeElement !== write) return;
-      var row = lineRow(state.active);
+      var row = lineRow(domIndexOf(state.active));
       if (row) row.scrollIntoView({ block: "nearest" });
     });
   }
@@ -184,7 +189,10 @@
     // which would make the status bar look frozen. Bound every call — but the
     // cap is for the *local* engine; requests that go out to the internet (the
     // update check) need a much longer budget.
-    var budget = (opts && opts.timeout) || 2500;
+    // Whole-document calls on a many-thousand-line file can legitimately take
+    // seconds; aborting them mid-flight looked like "engine disconnected".
+    var budget = (opts && opts.timeout) ||
+      (/^\/api\/(edit|view|open|save|undo|redo|replace|table\/set|snapshots\/restore)$/.test(path) ? 20000 : 2500);
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, budget) : 0;
     var done = function () { if (timer) clearTimeout(timer); };
@@ -600,7 +608,7 @@
       outlineEl.appendChild(bar);
     }
 
-    var activeSrc = typeof state.active === "number" ? srcLine(state.active) : -1;
+    var activeSrc = typeof state.active === "number" ? state.active : -1;
     var activeIdx = -1;
     for (var a = 0; a < outline.length; a++) {
       if (outline[a].line <= activeSrc) activeIdx = a;
@@ -691,8 +699,23 @@
     return null;
   }
 
+  /// A row's position among the *line* children of the editor.
+  ///
+  /// The leading and trailing spacers of a virtual window stand for thousands of
+  /// lines but are not lines themselves, so they are skipped. `srcLine`,
+  /// `lineRow`, `setCaret` and `rebuildLineMap` all speak this same ordinal
+  /// space; the old absolute `children` index made the caret land one line low
+  /// once the window had scrolled past the top of a long document.
   function lineIndex(row) {
-    return Array.prototype.indexOf.call(write.children, row);
+    var nodes = write.children;
+    var idx = 0;
+    for (var i = 0; i < nodes.length; i++) {
+      var ch = nodes[i];
+      if (ch === row) return idx;
+      if (ch.getAttribute && ch.getAttribute("data-spacer")) continue;
+      idx += 1;
+    }
+    return -1;
   }
 
   function lineRow(n) {
@@ -742,11 +765,12 @@
 
   function caretPos() {
     var sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return { line: Math.max(0, state.active), col: 0 };
+    if (!sel || sel.rangeCount === 0) return { line: Math.max(0, domIndexOf(state.active)), col: 0 };
     var node = sel.anchorNode;
     var row = rowOf(node);
-    if (!row) return { line: Math.max(0, state.active), col: 0 };
+    if (!row) return { line: Math.max(0, domIndexOf(state.active)), col: 0 };
     var line = lineIndex(row);
+    if (line < 0) line = Math.max(0, domIndexOf(state.active));
     var col = 0;
     var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, null);
     var found = false;
@@ -801,7 +825,7 @@
 
   function maybeRewindow() {
     var win = state.window;
-    if (!win || windowingBusy) return;
+    if (!win || windowingBusy || state.table) return;
     var near = sourceLineAtScroll();
     if (near === null) return;
     var margin = 60;
@@ -857,8 +881,10 @@
     var sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(rng);
-    state.active = line;
-    lastActive = line;
+    // state.active is a *source* line everywhere else (paint anchor, outline,
+    // windowing), so convert here instead of storing the DOM ordinal.
+    state.active = srcLine(line);
+    lastActive = state.active;
     if (!noScroll) {
       row.scrollIntoView({ block: state.typewriter ? "center" : "nearest" });
     }
@@ -928,8 +954,21 @@
     if (!write.contains(r.startContainer) || !write.contains(r.endContainer)) return null;
     var starts = [];
     var total = 0;
+    var win = state.window;
+    var view = state.view;
     for (var i = 0; i < write.children.length; i++) {
       var ch = write.children[i];
+      if (ch.getAttribute && ch.getAttribute("data-spacer")) {
+        // The leading spacer stands for every line above the window. Measure
+        // them from the payload — the same source readText() falls back to — so
+        // the offsets stay aligned with the text we hand to the engine.
+        if (i === 0 && win && view && win.start > 0) {
+          for (var h = 0; h < win.start && h < view.lines.length; h++) {
+            total += view.lines[h].runs.map(function (x) { return x.t; }).join("").length + 1;
+          }
+        }
+        continue;
+      }
       starts.push(total);
       if (ch.classList && ch.classList.contains("md-table-shell")) {
         // Tables occupy several source lines but one DOM node; measure them by
@@ -951,8 +990,11 @@
     // A selection inside a table cell is handled by toggleCellWrap().
     if (rowA.classList.contains("md-table-shell") || rowB.classList.contains("md-table-shell")) return null;
     if (rowA.classList.contains("md-render") || rowB.classList.contains("md-render")) return null;
-    var a = starts[lineIndex(rowA)] + charOffsetIn(rowA, r.startContainer, r.startOffset);
-    var b = starts[lineIndex(rowB)] + charOffsetIn(rowB, r.endContainer, r.endOffset);
+    var ia = lineIndex(rowA);
+    var ib = lineIndex(rowB);
+    if (ia < 0 || ib < 0) return null;
+    var a = starts[ia] + charOffsetIn(rowA, r.startContainer, r.startOffset);
+    var b = starts[ib] + charOffsetIn(rowB, r.endContainer, r.endOffset);
     return { start: Math.min(a, b), end: Math.max(a, b) };
   }
 
@@ -1480,13 +1522,14 @@
     waiting = false;
     var my = editSeq;
     var pos = caretPos();
+    var src = srcLine(pos.line);
     var body = readText();
-    api("/api/edit", { text: body, active: srcLine(pos.line) }).then(function (r) {
+    api("/api/edit", { text: body, active: src }).then(function (r) {
       inFlight = false;
       if (my === editSeq && !r.error) {
         paint(r.view);
         paintMeta(r.view, r.state);
-        setCaret(pos.line, pos.col);
+        setCaret(domIndexOf(src), pos.col);
       }
       if (waiting) flushTyping();
     }).catch(function (e) {
@@ -1979,7 +2022,7 @@
   // flight and the position is recomputed inside the timer.
   /// Reveal the inline marker pair that the caret sits inside, hide the rest.
   function refreshInlineMarkers() {
-    var row = lineRow(state.active);
+    var row = lineRow(domIndexOf(state.active));
     if (!row) return;
     var items = [];
     var pos = 0;
@@ -2035,16 +2078,20 @@
       var row = rowOf(anchor);
       if (!row) return;
       var p = caretPos();
-      if (p.line === lastActive) {
+      if (srcLine(p.line) === lastActive) {
         refreshInlineMarkers();
         return;
       }
       var savedTop = scroller.scrollTop;
-      api("/api/view", { active: srcLine(p.line) }).then(function (r) {
+      var src = srcLine(p.line);
+      api("/api/view", { active: src }).then(function (r) {
         if (!r.view || inFlight || state.table) return;
-        lastActive = p.line;
+        lastActive = src;
         paint(r.view);
-        setCaret(p.line, p.col, true);
+        // the repaint re-anchors the virtual window, so the ordinal we captured
+        // before the request points at a different line now: go through the
+        // source line (identity mapping for documents that are not windowed)
+        setCaret(domIndexOf(src), p.col, true);
         scroller.scrollTop = savedTop;
       });
     }, 90);
@@ -2072,22 +2119,24 @@
       paint(r.view);
       paintMeta(r.view, r.state);
       setSourceUi(r.source);
-      setCaret(Math.min(pos.line, write.children.length - 1), pos.col);
+      setCaret(domIndexOf(srcLine(pos.line)), pos.col);
     });
   }
 
+  /// prev.line is a *source* line: undo/redo repaints the whole document, and a
+  /// windowed repaint moves every DOM ordinal under us.
   function restoreCaret(r, prev) {
-    var line = Math.min(prev.line, write.children.length - 1);
-    setCaret(Math.max(0, line), prev.col || 0);
+    setCaret(Math.max(0, domIndexOf(prev.line)), prev.col || 0);
   }
 
   function undo() {
     var tableHint = state.table ? { start: state.table.start, focus: state.table.focus } : null;
     if (state.table) state.table = null;
-    var prev = caretPos();
+    var pos = caretPos();
+    var prev = { line: srcLine(pos.line), col: pos.col };
     var savedTop = scroller.scrollTop;
     editSeq += 1;
-    api("/api/undo", { active: tableHint ? tableHint.start : srcLine(prev.line) }).then(function (r) {
+    api("/api/undo", { active: tableHint ? tableHint.start : prev.line }).then(function (r) {
       if (!r || r.text === null || r.text === undefined) return;
       paint(r.view); paintMeta(r.view, r.state);
       scroller.scrollTop = savedTop;
@@ -2108,10 +2157,11 @@
   function redo() {
     var tableHint = state.table ? { start: state.table.start, focus: state.table.focus } : null;
     if (state.table) state.table = null;
-    var prev = caretPos();
+    var pos = caretPos();
+    var prev = { line: srcLine(pos.line), col: pos.col };
     var savedTop = scroller.scrollTop;
     editSeq += 1;
-    api("/api/redo", { active: tableHint ? tableHint.start : srcLine(prev.line) }).then(function (r) {
+    api("/api/redo", { active: tableHint ? tableHint.start : prev.line }).then(function (r) {
       if (!r || r.text === null || r.text === undefined) return;
       paint(r.view); paintMeta(r.view, r.state);
       scroller.scrollTop = savedTop;
@@ -2143,11 +2193,22 @@
       });
       return;
     }
-    var target = state.meta && state.meta.path ? null : window.prompt("保存为（完整路径）", "note.md");
-    if (target === null || target === undefined) return;   // cancelled
+    var known = state.meta && state.meta.path;
+    if (known) {
+      // Saving an already-named document used to fall through to the "save as"
+      // prompt with a null target and return, so Ctrl+S did nothing whenever
+      // autosave was off. Write it back to the path the engine already has.
+      api("/api/save", { path: known }).then(function (r) {
+        if (r && r.error) { alert("保存失败：" + r.error); return; }
+        if (r && r.state) paintMeta(state.view, r.state);
+      });
+      return;
+    }
+    var target = window.prompt("保存为（完整路径）", "note.md");
+    if (!target) return;   // cancelled
     api("/api/save", { path: target }).then(function (r) {
-      if (r.error) { alert("保存失败：" + r.error); return; }
-      paintMeta(state.view, r.state);
+      if (r && r.error) { alert("保存失败：" + r.error); return; }
+      if (r && r.state) paintMeta(state.view, r.state);
     });
   }
 
@@ -2538,7 +2599,11 @@
     api("/api/table/set", { start: start, end: end, table: model }).then(function (r) {
       inFlight = false;
       if (r.error) {
-        console.warn(r.error);
+        // The shell is still in the DOM with the user's cells, so hand the
+        // editing state back instead of dropping the edit on the floor.
+        alert("表格保存失败：" + r.error);
+        state.table = { start: start, end: end, model: model, focus: { r: 0, c: 0 } };
+        rebuildLineMap();
         return;
       }
       paint(r.view);
@@ -3125,7 +3190,7 @@
     if (!block) return;
     var rows = [];
     for (var n = block.start + 1; n <= block.end; n++) {
-      var row = lineRow(n);
+      var row = lineRow(domIndexOf(n));
       if (!row) return;
       rows.push(row);
     }
@@ -3138,7 +3203,7 @@
         rows[k].replaceChildren.apply(rows[k], hl[k]);
       }
     }
-    var first = lineRow(block.start);
+    var first = lineRow(domIndexOf(block.start));
     if (first) attachLangTooltip(first, block.start, block.lang, true);
   }
 
@@ -3448,6 +3513,10 @@
   }
 
   function openPath(path) {
+    if (state.table) {
+      commitTable({ then: function () { openPath(path); }, keepCaret: true });
+      return;
+    }
     var doOpen = function () {
       editSeq += 1;
       return api("/api/open", { path: path }).then(function (r) {
@@ -3885,15 +3954,20 @@
     setCaret(0, 0);
   }
 
+  // Switching tabs repaints everything, so an open table editor has to land
+  // first — otherwise its uncommitted cells vanish with the old DOM.
   function selectTab(index) {
+    if (state.table) { commitTable({ then: function () { selectTab(index); }, keepCaret: true }); return; }
     api("/api/tab/select", { index: index }).then(refreshView);
   }
 
   function closeTab(index) {
+    if (state.table) { commitTable({ then: function () { closeTab(index); }, keepCaret: true }); return; }
     api("/api/tab/close", { index: index }).then(refreshView);
   }
 
   function newTab() {
+    if (state.table) { commitTable({ then: newTab, keepCaret: true }); return; }
     api("/api/tab/new", { path: "" }).then(refreshView);
   }
 
@@ -3918,6 +3992,9 @@
         var close = el("span", "tab-close", "\u00d7");
         close.addEventListener("click", function (ev) {
           ev.stopPropagation();
+          // Closing a tab drops its engine, so unsaved text would be gone with
+          // no way back (an untitled tab has neither a file nor a draft key).
+          if (t.dirty && !window.confirm("「" + t.title + "」有未保存的修改，仍要关闭吗？")) return;
           closeTab(t.index);
         });
         tab.appendChild(close);
@@ -4906,7 +4983,10 @@
     paint(r.view);
     paintMeta(r.view, r.state);
     if (r.tabs) renderTabs(r.tabs);
-    if (r.draft && !embedMode) showDraftBanner(r.draft);
+    // Crash recovery matters on the phone too: the WebView is killed silently
+    // when Android needs the memory. The engine only reports a draft that
+    // differs from the current text, so showing it can never hide real content.
+    if (r.draft) showDraftBanner(r.draft);
     loadRecent();
     setSourceUi(r.source);
     setCaret(0, 0);

@@ -7,7 +7,7 @@ pub mod version;
 pub mod keymap;
 pub mod server;
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::c_void;
 use std::sync::OnceLock;
 use mdcore::{Doc, Engine};
 use serde_json::json;
@@ -34,35 +34,57 @@ pub fn default_document() -> String {
     s
 }
 
-/// Minimal JNI invoke table layout so we can read and create `jstring` without external crates.
+/// Minimal JNI invoke table layout so we can move strings across the boundary
+/// without pulling in the `jni` crate.
+///
+/// The prefix must line up with `JNINativeInterface` in jni.h: after the
+/// reserved slots come NewString(163), GetStringLength(164), GetStringChars(165)
+/// and ReleaseStringChars(166).
 #[repr(C)]
-struct JNINativeInterface {
-    reserved: [*const c_void; 167],
-    new_string_utf: unsafe extern "C" fn(env: *mut *const JNINativeInterface, utf: *const c_char) -> *mut c_void,
-    get_string_utf_length: *const c_void,
-    get_string_utf_chars: unsafe extern "C" fn(
+pub struct JNINativeInterface {
+    reserved: [*const c_void; 163],
+    new_string: unsafe extern "C" fn(
+        env: *mut *const JNINativeInterface,
+        chars: *const u16,
+        len: i32,
+    ) -> *mut c_void,
+    get_string_length: unsafe extern "C" fn(env: *mut *const JNINativeInterface, s: *mut c_void) -> i32,
+    get_string_chars: unsafe extern "C" fn(
         env: *mut *const JNINativeInterface,
         s: *mut c_void,
         is_copy: *mut u8,
-    ) -> *const c_char,
-    release_string_utf_chars: unsafe extern "C" fn(
+    ) -> *const u16,
+    release_string_chars: unsafe extern "C" fn(
         env: *mut *const JNINativeInterface,
         s: *mut c_void,
-        utf: *const c_char,
+        chars: *const u16,
     ),
 }
 
+/// JNI strings are UTF-16 code units, not UTF-8.
+///
+/// The earlier version read `GetStringUTFChars` output as UTF-8. That is
+/// *modified* UTF-8: a character outside the BMP (an emoji, an extension-B
+/// ideograph) arrives as a CESU-8 surrogate pair — bytes that are not valid
+/// UTF-8 — so `to_string_lossy` replaced it with U+FFFD and the next save wrote
+/// the replacement back over the user's file. UTF-16 has no such gap, and it
+/// also survives embedded NULs.
 unsafe fn jstring_to_rust(env: *mut *const JNINativeInterface, js: *mut c_void) -> String {
     if env.is_null() || js.is_null() {
         return String::new();
     }
     let iface = &**env;
-    let ptr = (iface.get_string_utf_chars)(env, js, std::ptr::null_mut());
+    let len = (iface.get_string_length)(env, js);
+    if len <= 0 {
+        return String::new();
+    }
+    let ptr = (iface.get_string_chars)(env, js, std::ptr::null_mut());
     if ptr.is_null() {
         return String::new();
     }
-    let out = CStr::from_ptr(ptr).to_string_lossy().into_owned();
-    (iface.release_string_utf_chars)(env, js, ptr);
+    let units = std::slice::from_raw_parts(ptr, len as usize);
+    let out = String::from_utf16_lossy(units);
+    (iface.release_string_chars)(env, js, ptr);
     out
 }
 
@@ -71,11 +93,8 @@ unsafe fn rust_to_jstring(env: *mut *const JNINativeInterface, s: &str) -> *mut 
         return std::ptr::null_mut();
     }
     let iface = &**env;
-    let clean = s.replace('\0', "");
-    match CString::new(clean) {
-        Ok(cstr) => (iface.new_string_utf)(env, cstr.as_ptr()),
-        Err(_) => std::ptr::null_mut(),
-    }
+    let units: Vec<u16> = s.encode_utf16().collect();
+    (iface.new_string)(env, units.as_ptr(), units.len() as i32)
 }
 
 /// JNI: Parse markdown text using Rust `mdcore` and return structured JSON for native Android Views
@@ -91,10 +110,10 @@ pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeParse(
     let doc = Doc::new(&text);
     let active = if active_line >= 0 { Some(active_line as usize) } else { None };
     let view = mdcore::render::build(&doc, active);
-    let payload = json!({
-        "view": view,
-        "html": mdcore::export::to_html(&text, &mdcore::export::ExportOptions::default()),
-    });
+    // View only. The native UI never read the exported HTML, and running a full
+    // pulldown-cmark export on every refresh was the most expensive thing on the
+    // Android render path (it is called once per keystroke in the native UI).
+    let payload = json!({ "view": view });
     rust_to_jstring(env, &payload.to_string())
 }
 
@@ -152,13 +171,20 @@ pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeApi(
 
 /// Replace the session document with text the Android side already read
 /// through a SAF content URI (the app cannot open /sdcard paths directly).
-pub fn open_text_in_session(text: &str) -> String {
+///
+/// `path` is the document identity the shell uses (a `content://` URI). Keeping
+/// it means drafts, version history and the tab title follow the document the
+/// user actually opened instead of one shared "untitled" slot.
+pub fn open_text_in_session(text: &str, path: Option<&str>) -> String {
     let session = api_session();
     let mut guard = match session.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
     guard.engine = Engine::new(text);
+    if let Some(p) = path.filter(|p| !p.is_empty()) {
+        guard.engine.attach_path(p);
+    }
     let state = serde_json::to_value(guard.engine.state()).unwrap_or(serde_json::Value::Null);
     json!({ "ok": true, "state": state }).to_string()
 }
@@ -171,7 +197,20 @@ pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeOpenText(
     jtext: *mut c_void,
 ) -> *mut c_void {
     let text = jstring_to_rust(env, jtext);
-    rust_to_jstring(env, &open_text_in_session(&text))
+    rust_to_jstring(env, &open_text_in_session(&text, None))
+}
+
+/// JNI: hand over document text plus the identity it was opened through.
+#[no_mangle]
+pub unsafe extern "C" fn Java_rs_mdrs_app_MainActivity_nativeOpenTextAt(
+    env: *mut *const JNINativeInterface,
+    _class: *mut c_void,
+    jtext: *mut c_void,
+    jpath: *mut c_void,
+) -> *mut c_void {
+    let text = jstring_to_rust(env, jtext);
+    let path = jstring_to_rust(env, jpath);
+    rust_to_jstring(env, &open_text_in_session(&text, Some(&path)))
 }
 
 /// JNI: open a note file before the WebView starts.

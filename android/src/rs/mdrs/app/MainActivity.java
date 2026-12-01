@@ -70,8 +70,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 
 public class MainActivity extends Activity {
+    /// The APK ships arm64-v8a only (x86_64 with -AllAbis). On anything else,
+    //  loadLibrary throws during class initialisation and every native call
+    //  becomes ExceptionInInitializerError — a white screen with no explanation.
+    //  Record the failure instead and show it.
+    private static boolean libLoaded = false;
     static {
-        System.loadLibrary("mdrs");
+        try {
+            System.loadLibrary("mdrs");
+            libLoaded = true;
+        } catch (Throwable t) {
+            android.util.Log.e("mdrs", "native library unavailable: " + t);
+        }
     }
 
     public static native String nativeParse(String markdown, int activeLine);
@@ -79,6 +89,9 @@ public class MainActivity extends Activity {
     public static native String nativeApi(String method, String path, String body);
     public static native String nativeOpen(String path);
     public static native String nativeOpenText(String text);
+    /// Same, but also tells the engine which document this is (a SAF URI), so
+    /// drafts and version history do not collapse into one "untitled" slot.
+    public static native String nativeOpenTextAt(String text, String path);
 
     // Theme palette
     private boolean darkMode = true;
@@ -123,6 +136,8 @@ public class MainActivity extends Activity {
     private String pendingExportText;
     private String pendingUpdateUrl;
     private String pendingUpdateVersion;
+    private String pendingUpdateSha;
+    private java.io.File pendingInstallFile;
     private boolean webReady = false;
     private Uri pendingOpenUri;
     private String pendingOpenText;
@@ -133,6 +148,10 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if (!libLoaded) {
+            showUnsupportedAbi();
+            return;
+        }
 
         int nightFlags = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         darkMode = (nightFlags == Configuration.UI_MODE_NIGHT_YES);
@@ -140,11 +159,15 @@ public class MainActivity extends Activity {
 
         File notesDir = getNotesDir();
         File defaultFile = new File(notesDir, currentFileName);
-        if (!defaultFile.exists()) {
+        boolean freshNote = !defaultFile.exists();
+        if (freshNote) {
             writeFileText(defaultFile, nativeDefaultDoc());
         }
         currentText = readFileText(defaultFile);
-        if (currentText.isEmpty()) {
+        if (currentText.isEmpty() && freshNote) {
+            // Only seed the welcome text for a file we just created. Seeding it
+            // when an existing note merely failed to read would let the next
+            // autosave replace that note with the sample document.
             currentText = nativeDefaultDoc();
         } else if (currentText.startsWith("# 欢迎使用 mdrs")) {
             // the sample shipped before the rename; it was never edited by hand
@@ -198,7 +221,29 @@ public class MainActivity extends Activity {
 
     static String jsonEscape(String s) {
         if (s == null) return "";
-        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
+        // Hand-rolled JSON is only safe if every control character is escaped;
+        // a tab or \r inside a file name used to produce a body JSON.parse
+        // could not read, and the error then vanished.
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                default:
+                    if (c < 0x20 || c == 0x2028 || c == 0x2029) {
+                        sb.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        return sb.toString();
     }
 
     private String readUriText(Uri uri) throws java.io.IOException {
@@ -217,18 +262,77 @@ public class MainActivity extends Activity {
         }
     }
 
+    /// True while the activity can still show UI. Async callbacks (download,
+    //  update check) outlive rotation/finish and would otherwise touch a dead
+    //  window: dismiss() on a stale dialog throws BadTokenException.
+    private boolean alive() {
+        return !isFinishing() && !isDestroyed();
+    }
+
+    /// Show a toast from any thread, ignoring the window if it is already gone.
+    private void toast(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!alive()) return;
+                try {
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /// Keep the SAF grant across restarts, when the provider offers it.
+    //  Providers that only grant once throw a SecurityException here; the
+    //  one-shot grant still lets this session read and write the document.
+    private void persistPermission(Uri uri, int flags) {
+        int take = flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        if (take == 0) return;
+        try {
+            getContentResolver().takePersistableUriPermission(uri, take);
+        } catch (Throwable t) {
+            android.util.Log.w("mdrs", "persist " + uri + ": " + t);
+        }
+    }
+
+    /// The file name the user recognises. A content URI's last path segment is
+    //  an opaque document id ("primary:notes/a.md"), which used to end up in the
+    //  Save-as dialog title and the export default name.
+    private String displayNameOf(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.isEmpty()) return n;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        if (last == null || last.isEmpty()) return "note.md";
+        int cut = Math.max(last.lastIndexOf('/'), last.lastIndexOf(':'));
+        if (cut >= 0 && cut + 1 < last.length()) last = last.substring(cut + 1);
+        return last;
+    }
+
     /** Load a document the user picked through SAF into the Rust session. */
     private void loadPicked(Uri uri) {
         try {
             String text = readUriText(uri);
             currentDocUri = uri;
-            currentDocName = uri.getLastPathSegment() == null ? "note.md" : uri.getLastPathSegment();
-            nativeOpenText(text);
-            if (webView != null) {
-                webView.evaluateJavascript("window.__mdrsPicked && window.__mdrsPicked()", null);
-            }
+            currentDocName = displayNameOf(uri);
+            nativeOpenTextAt(text, uri.toString());
+            // Called from the JavaBridge thread; WebView methods are UI-thread only.
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (webView != null && alive()) {
+                        webView.evaluateJavascript("window.__mdrsPicked && window.__mdrsPicked()", null);
+                    }
+                }
+            });
         } catch (Throwable t) {
-            Toast.makeText(this, "打开失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+            toast("打开失败：" + t.getMessage());
         }
     }
 
@@ -273,23 +377,26 @@ public class MainActivity extends Activity {
             }
             pendingExportText = null;
         } else if (requestCode == REQ_OPEN) {
-            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            int flags = data.getFlags()
+                    & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            persistPermission(uri, flags == 0 ? Intent.FLAG_GRANT_READ_URI_PERMISSION : flags);
             loadPicked(uri);
         } else if (requestCode == REQ_TREE) {
-            try {
-                getContentResolver().takePersistableUriPermission(uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            } catch (Throwable ignored) {
-            }
+            persistPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             treeUri = uri;
             prefs().edit().putString("treeUri", uri.toString()).apply();
             if (webView != null) {
                 webView.evaluateJavascript("window.__mdrsTreeReady && window.__mdrsTreeReady()", null);
             }
         } else if (requestCode == REQ_SAVE) {
-            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            int saveFlags = data.getFlags()
+                    & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            persistPermission(uri, saveFlags == 0
+                    ? Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    : saveFlags);
             currentDocUri = uri;
-            currentDocName = uri.getLastPathSegment() == null ? "note.md" : uri.getLastPathSegment();
+            currentDocName = displayNameOf(uri);
             String text = "";
             try {
                 org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
@@ -298,6 +405,8 @@ public class MainActivity extends Activity {
             }
             try {
                 writeUriText(uri, text);
+                nativeApi("POST", "/api/mark-saved", "{}");
+                nativeApi("POST", "/api/draft/discard", "{}");
                 Toast.makeText(this, "已保存到 " + currentDocName, Toast.LENGTH_SHORT).show();
             } catch (Throwable t) {
                 Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
@@ -341,6 +450,7 @@ public class MainActivity extends Activity {
             pendingOpenText = null;
             currentDocUri = null;
             currentDocName = "分享的笔记.md";
+            // no URI to remember: this document lives in the session only
             nativeOpenText(text);
             webView.evaluateJavascript("window.__mdrsPicked && window.__mdrsPicked()", null);
         }
@@ -370,7 +480,76 @@ public class MainActivity extends Activity {
 
     private static final String REPO = "YouRanxi/dianmo";
 
+    /// Third-party proxies that mirror GitHub release assets. They are content
+    //  delivery only: a mirrored APK must match the published SHA-256.
+    private static final String[] UPDATE_MIRRORS = {
+            "https://gh-proxy.com/", "https://ghfast.top/"
+    };
+
+    /// Hosts an update may be downloaded from. The URL comes from GitHub's API,
+    //  but a compromised response must not be able to fetch an APK from
+    //  somewhere else.
+    private static final String[] UPDATE_HOSTS = {
+            "github.com", "objects.githubusercontent.com",
+            "github-releases.githubusercontent.com", "gh-proxy.com", "ghfast.top"
+    };
+
+    private boolean canInstallPackages() {
+        return android.os.Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+    }
+
+    /// Send the user to the "install unknown apps" switch and remember what to
+    //  install once they come back (onResume picks it up).
+    private void requestInstallPermission(java.io.File apk) {
+        pendingInstallFile = apk;
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName())));
+            toast("允许「安装未知应用」后会自动继续");
+        } catch (Throwable t) {
+            toast("请在系统设置中允许安装未知应用后重试");
+        }
+    }
+
+    private static String hostOf(String url) {
+        try {
+            String h = new java.net.URL(url).getHost();
+            return h == null ? "" : h.toLowerCase(java.util.Locale.ROOT);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static boolean isAllowedUpdateUrl(String url) {
+        if (url == null || !url.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) return false;
+        String host = hostOf(url);
+        if (host.isEmpty()) return false;
+        for (String h : UPDATE_HOSTS) {
+            if (host.equals(h) || host.endsWith("." + h)) return true;
+        }
+        return false;
+    }
+
+    /// True for the hosts GitHub itself serves release bytes from. A file from
+    //  one of these can be trusted without a digest (TLS to GitHub); a mirror
+    //  copy cannot.
+    private static boolean isGithubOwnedHost(String host) {
+        return host.equals("github.com") || host.endsWith(".github.com")
+                || host.equals("githubusercontent.com") || host.endsWith(".githubusercontent.com");
+    }
+
+    /// The version the app reports and compares against releases.
+    ///
+    /// It used to be the manifest versionName, which drifted from
+    /// crates/mdrs/src/version.rs — so "is there an update?" compared a stale
+    /// number with the real release tag and offered an update on every launch.
+    /// The engine carries the version of the build, so prefer it.
     private String appVersion() {
+        try {
+            String engine = new org.json.JSONObject(nativeApi("GET", "/api/boot", "")).optString("version", "");
+            if (!engine.isEmpty()) return engine;
+        } catch (Throwable ignored) {
+        }
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable t) {
@@ -419,10 +598,18 @@ public class MainActivity extends Activity {
             org.json.JSONObject v = new org.json.JSONObject(new String(buf.toByteArray(), StandardCharsets.UTF_8));
             String latest = v.optString("tag_name", "").replaceFirst("^v", "");
             String apk = "";
+            String sha = "";
             org.json.JSONArray assets = v.optJSONArray("assets");
             for (int i = 0; assets != null && i < assets.length(); i++) {
-                String u = assets.getJSONObject(i).optString("browser_download_url", "");
-                if (u.endsWith(".apk")) { apk = u; break; }
+                org.json.JSONObject a = assets.getJSONObject(i);
+                String u = a.optString("browser_download_url", "");
+                if (u.endsWith(".apk")) {
+                    apk = u;
+                    // GitHub reports "sha256:<hex>" per asset; without it a
+                    // mirrored download cannot be verified
+                    sha = a.optString("digest", "").replaceFirst("^sha256:", "");
+                    break;
+                }
             }
             android.util.Log.i("dianmo", "update: latest=" + latest + " current=" + current);
             org.json.JSONObject out = new org.json.JSONObject();
@@ -431,6 +618,10 @@ public class MainActivity extends Activity {
             out.put("hasUpdate", isNewer(latest, current));
             out.put("url", v.optString("html_url", ""));
             out.put("apk", apk);
+            out.put("apkSha256", sha);
+            org.json.JSONArray mirrors = new org.json.JSONArray();
+            for (String m : UPDATE_MIRRORS) { if (!apk.isEmpty()) mirrors.put(m + apk); }
+            out.put("apkMirrors", mirrors);
             out.put("notes", v.optString("body", ""));
             out.put("source", "github");
             return out.toString();
@@ -455,6 +646,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        if (!alive()) return;
                         if (manual && webView != null) {
                             webView.evaluateJavascript("window.__mdrsUpdateResult && window.__mdrsUpdateResult("
                                     + org.json.JSONObject.quote(json) + ")", null);
@@ -485,7 +677,7 @@ public class MainActivity extends Activity {
             b.setPositiveButton("下载并安装", new DialogInterface.OnClickListener() {
                 @Override
                 public void onClick(DialogInterface dialog, int which) {
-                    downloadAndInstall(apkUrl, latest);
+                    downloadAndInstall(apkUrl, latest, j.optString("apkSha256", ""));
                 }
             });
             b.setNeutralButton("浏览器打开", new DialogInterface.OnClickListener() {
@@ -515,10 +707,18 @@ public class MainActivity extends Activity {
     /// Download the release APK into the app cache and hand it to the system
     /// installer. Android still shows its own "install?" confirmation: silent
     /// installs need device-owner or root, which this app does not ask for.
-    private void downloadAndInstall(final String url, final String version) {
+    ///
+    /// Shares one downloader with the WebView path, so the native dialog also
+    /// verifies the published SHA-256 instead of trusting whatever arrived.
+    private void downloadAndInstall(final String url, final String version, final String sha256) {
+        if (!isAllowedUpdateUrl(url)) {
+            toast("更新地址无效");
+            return;
+        }
         if (android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
             pendingUpdateUrl = url;
             pendingUpdateVersion = version;
+            pendingUpdateSha = sha256;
             try {
                 Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName()));
@@ -535,54 +735,46 @@ public class MainActivity extends Activity {
         pd.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
         pd.setMax(100);
         pd.setCancelable(false);
-        pd.show();
+        try {
+            pd.show();
+        } catch (Throwable ignored) {
+            return;
+        }
+
+        final Progress sink = new Progress() {
+            @Override public void onProgress(final long done, final long total) {
+                if (total <= 0) return;
+                final int pct = (int) (done * 100 / total);
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (!alive() || !pd.isShowing()) return;
+                        pd.setProgress(pct);
+                    }
+                });
+            }
+        };
 
         new Thread(new Runnable() {
             @Override
             public void run() {
                 java.io.File apk = null;
+                String error = "下载失败，请检查网络后重试";
                 try {
-                    java.io.File dir = new java.io.File(getCacheDir(), "updates");
-                    if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("无法创建缓存目录");
-                    apk = new java.io.File(dir, "dianmo-" + version + ".apk");
-                    HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-                    conn.setConnectTimeout(8000);
-                    conn.setReadTimeout(20000);
-                    conn.setInstanceFollowRedirects(true);
-                    conn.setRequestProperty("User-Agent", "dianmo-android");
-                    int total = conn.getContentLength();
-                    java.io.InputStream in = conn.getInputStream();
-                    java.io.FileOutputStream out = new java.io.FileOutputStream(apk);
-                    byte[] buf = new byte[16384];
-                    long done = 0;
-                    int last = -1;
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                        done += n;
-                        if (total > 0) {
-                            final int pct = (int) (done * 100 / total);
-                            if (pct != last) {
-                                last = pct;
-                                runOnUiThread(new Runnable() {
-                                    @Override public void run() { pd.setProgress(pct); }
-                                });
-                            }
-                        }
-                    }
-                    out.close();
-                    in.close();
-                    conn.disconnect();
+                    apk = fetchApk(url, "dianmo-" + (version == null ? "" : version), sha256, sink);
+                    if (apk == null) error = "文件校验失败，已丢弃下载";
                 } catch (Throwable t) {
                     apk = null;
+                    if (t.getMessage() != null) error = "下载失败：" + t.getMessage();
                 }
                 final java.io.File ready = apk;
+                final String why = error;
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        pd.dismiss();
+                        if (!alive()) return;
+                        try { pd.dismiss(); } catch (Throwable ignored) {}
                         if (ready == null) {
-                            Toast.makeText(MainActivity.this, "下载失败，请检查网络后重试", Toast.LENGTH_LONG).show();
+                            Toast.makeText(MainActivity.this, why, Toast.LENGTH_LONG).show();
                         } else {
                             installApk(ready);
                         }
@@ -747,6 +939,19 @@ public class MainActivity extends Activity {
         return "{\"files\":" + found.toString() + "}";
     }
 
+    /// True for a URI the user actually granted: a child of the folder tree they
+    /// picked, or the document that is open right now. Everything the bridge
+    /// mutates is checked against this, so a page cannot rename or delete some
+    /// unrelated document it happens to name.
+    private boolean isKnownDocument(Uri uri) {
+        if (uri == null) return false;
+        if (currentDocUri != null && currentDocUri.toString().equals(uri.toString())) return true;
+        if (treeUri == null) return false;
+        String tree = treeUri.toString();
+        String s = uri.toString();
+        return s.equals(tree) || s.startsWith(tree + "/");
+    }
+
     private String createTreeItemJson(String dirPath, String name, boolean isDir) {
         String tree = treeRoot();
         if (tree.isEmpty()) return "{\"error\":\"还没有选择文件夹\"}";
@@ -777,6 +982,7 @@ public class MainActivity extends Activity {
         }
         try {
             Uri uri = Uri.parse(targetPath);
+            if (!isKnownDocument(uri)) return "{\"error\":\"路径不在已授权的文件夹内\"}";
             Uri renamed = DocumentsContract.renameDocument(getContentResolver(), uri, clean);
             if (renamed == null) return "{\"error\":\"重命名失败\"}";
             if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
@@ -794,7 +1000,9 @@ public class MainActivity extends Activity {
     private String deleteTreeItemJson(String targetPath) {
         if (targetPath == null || targetPath.isEmpty()) return "{\"error\":\"路径无效\"}";
         try {
-            boolean ok = DocumentsContract.deleteDocument(getContentResolver(), Uri.parse(targetPath));
+            Uri target = Uri.parse(targetPath);
+            if (!isKnownDocument(target)) return "{\"error\":\"路径不在已授权的文件夹内\"}";
+            boolean ok = DocumentsContract.deleteDocument(getContentResolver(), target);
             if (!ok) return "{\"error\":\"删除失败\"}";
             if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
                 currentDocUri = null;
@@ -830,9 +1038,12 @@ public class MainActivity extends Activity {
                     if (currentDocUri != null && reply.optJSONObject("state") != null) {
                         reply.getJSONObject("state").put("path", currentDocUri.toString());
                     }
-                    // the version the user sees must be the installed APK, not
-                    // whatever the bundled native library was compiled with
-                    reply.put("version", appVersion());
+                    // Keep the engine version when it has one; it is what the
+                    // update check compares against. appVersion() only fills in
+                    // the gap for a build whose engine omits it.
+                    if (reply.optString("version", "").isEmpty()) {
+                        reply.put("version", appVersion());
+                    }
                     return reply.toString();
                 }
                 if ("/api/save".equals(path)) {
@@ -844,9 +1055,15 @@ public class MainActivity extends Activity {
                     }
                     org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
                     writeUriText(currentDocUri, boot.optString("text", ""));
-                    // the engine's /api/save clears the crash-recovery draft; this
-                    // bridge branch bypasses it, so clear it here too
+                    // the engine's /api/save clears the crash-recovery draft and the
+                    // dirty flag; this bridge branch bypasses it, so do both here
                     nativeApi("POST", "/api/draft/discard", "{}");
+                    org.json.JSONObject marked = new org.json.JSONObject(nativeApi("POST", "/api/mark-saved", "{}"));
+                    if (marked.optJSONObject("state") != null) {
+                        boot.put("state", marked.getJSONObject("state"));
+                    }
+                    org.json.JSONObject state = boot.optJSONObject("state");
+                    if (state != null) state.put("path", currentDocUri.toString());
                     boot.put("saved", currentDocName);
                     return boot.toString();
                 }
@@ -985,6 +1202,27 @@ public class MainActivity extends Activity {
         }
     }
 
+    /// Explain a missing native library instead of crashing on the first call.
+    private void showUnsupportedAbi() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(64), dp(24), dp(24));
+        box.setBackgroundColor(0xFF15171C);
+        TextView title = new TextView(this);
+        title.setText("无法启动点墨");
+        title.setTextSize(20);
+        title.setTextColor(0xFFF2F4F8);
+        TextView body = new TextView(this);
+        body.setText("当前设备缺少这个版本的原生库（当前只提供 arm64-v8a）。\n\n"
+                + "请从发布页下载对应架构的安装包，或换一台 arm64 设备。");
+        body.setTextSize(15);
+        body.setTextColor(0xFFB9C0CC);
+        body.setPadding(0, dp(12), 0, 0);
+        box.addView(title);
+        box.addView(body);
+        setContentView(box);
+    }
+
     private boolean buildWebUi() {
         try {
             String html = readAsset("web/index.html");
@@ -994,6 +1232,12 @@ public class MainActivity extends Activity {
             s.setJavaScriptEnabled(true);
             s.setDomStorageEnabled(true);
             s.setAllowFileAccess(false);
+            // the page is a bundled asset; it never needs file:/content: access,
+            // nor cross-origin reads from file URLs, nor mixed content
+            s.setAllowFileAccessFromFileURLs(false);
+            s.setAllowUniversalAccessFromFileURLs(false);
+            s.setAllowContentAccess(false);
+            s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             s.setSupportZoom(false);
             s.setBuiltInZoomControls(false);
             s.setTextZoom(100);
@@ -1018,8 +1262,16 @@ public class MainActivity extends Activity {
 
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    String path = request.getUrl().getPath();
+                    Uri u = request.getUrl();
+                    if (u == null) return null;
+                    // Only the bundled page is served from the APK. Any other
+                    // host (an <img src="https://…"> in a note, say) has to go
+                    // to the network unchanged instead of reading our assets.
+                    String host = u.getHost();
+                    if (host == null || !"mdrs.local".equals(host)) return null;
+                    String path = u.getPath();
                     if (path == null || path.equals("/") || path.startsWith("/api/")) return null;
+                    if (path.contains("..")) return null;
                     try {
                         java.io.InputStream in = getAssets().open("web" + path);
                         return new WebResourceResponse(mimeOf(path), null, in);
@@ -1048,10 +1300,35 @@ public class MainActivity extends Activity {
     }
 
     private void fallbackToNative(String why) {
-        Toast.makeText(this, "已切回原生视图：" + why, Toast.LENGTH_LONG).show();
+        final WebView dead = webView;
         webView = null;
+        webReady = false;
+        destroyWebView(dead);
+        Toast.makeText(this, "已切回原生视图：" + why, Toast.LENGTH_LONG).show();
         buildNativeUi();
         refreshDocument(false);
+    }
+
+    /// Tear a WebView down properly: dropping the reference alone keeps the page,
+    //  its JS bridge and the Activity reachable from the WebView thread.
+    private void destroyWebView(WebView view) {
+        if (view == null) return;
+        try {
+            view.removeJavascriptInterface("mdrs");
+            view.setWebViewClient(null);
+            view.loadUrl("about:blank");
+            view.destroy();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        WebView view = webView;
+        webView = null;
+        webReady = false;
+        destroyWebView(view);
+        super.onDestroy();
     }
 
     @Override
@@ -1061,9 +1338,16 @@ public class MainActivity extends Activity {
                 && (android.os.Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
             String url = pendingUpdateUrl;
             String version = pendingUpdateVersion;
+            String sha = pendingUpdateSha;
             pendingUpdateUrl = null;
             pendingUpdateVersion = null;
-            downloadAndInstall(url, version);
+            pendingUpdateSha = null;
+            downloadAndInstall(url, version, sha);
+        }
+        if (pendingInstallFile != null && canInstallPackages()) {
+            java.io.File apk = pendingInstallFile;
+            pendingInstallFile = null;
+            openInstaller(apk);
         }
     }
 
@@ -1077,6 +1361,37 @@ public class MainActivity extends Activity {
                 saveCurrentNote();
             }
         }
+        // Autosave debounces 1.8 s and a backgrounded WebView can be killed
+        // without another JS turn, so write once here while we still can.
+        if (webView != null) {
+            try {
+                flushNow();
+            } catch (Throwable t) {
+                android.util.Log.w("mdrs", "flush on pause: " + t);
+            }
+        }
+    }
+
+    /// Write the engine text to wherever this document lives, and tell the
+    //  engine it is safe. Used when the app leaves the foreground.
+    private void flushNow() throws java.io.IOException {
+        if (!libLoaded) return;
+        String text;
+        try {
+            org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
+            org.json.JSONObject state = boot.optJSONObject("state");
+            if (state != null && !state.optBoolean("dirty", false)) return;
+            text = boot.optString("text", "");
+        } catch (Throwable t) {
+            return;
+        }
+        if (currentDocUri != null) {
+            writeUriText(currentDocUri, text);
+        } else {
+            writeFileText(new File(getNotesDir(), currentFileName), text);
+        }
+        nativeApi("POST", "/api/mark-saved", "{}");
+        nativeApi("POST", "/api/draft/discard", "{}");
     }
 
     private File getNotesDir() {
@@ -2216,6 +2531,12 @@ public class MainActivity extends Activity {
                     public void onClick(DialogInterface dialog, int which) {
                         String name = input.getText().toString().trim();
                         if (name.isEmpty()) name = "新笔记";
+                        if (name.contains("/") || name.contains("\\")
+                                || ".".equals(name) || "..".equals(name)) {
+                            Toast.makeText(MainActivity.this, "名称不能包含路径分隔符",
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
                         if (!name.endsWith(".md")) name += ".md";
                         currentFileName = name;
                         currentText = "# " + name.replace(".md", "") + "\n\n开始编写你的笔记…\n";
@@ -2232,27 +2553,65 @@ public class MainActivity extends Activity {
 
     private void saveCurrentNote() {
         File f = new File(getNotesDir(), currentFileName);
-        writeFileText(f, currentText);
-    }
-
-    private String readFileText(File f) {
-        try {
-            FileInputStream fis = new FileInputStream(f);
-            byte[] data = new byte[(int) f.length()];
-            int read = fis.read(data);
-            fis.close();
-            return read > 0 ? new String(data, 0, read, StandardCharsets.UTF_8) : "";
-        } catch (Exception e) {
-            return "";
+        if (!writeFileText(f, currentText)) {
+            Toast.makeText(this, "保存失败：" + f.getName(), Toast.LENGTH_LONG).show();
         }
     }
 
-    private void writeFileText(File f, String text) {
+    /// Reads a whole note. A single `read()` is allowed to return less than the
+    /// file length, and `(int) f.length()` overflows past 2 GB, so the old
+    /// version could hand back a truncated note that the next autosave then
+    /// wrote over the original.
+    private String readFileText(File f) {
+        java.io.FileInputStream fis = null;
         try {
-            FileOutputStream fos = new FileOutputStream(f);
+            fis = new java.io.FileInputStream(f);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(
+                    (int) Math.min(Math.max(f.length(), 64L), 8L * 1024 * 1024));
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            android.util.Log.w("mdrs", "read " + f + ": " + e);
+            return "";
+        } finally {
+            if (fis != null) {
+                try { fis.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    /// Writes through a sibling temp file: a failed write no longer truncates
+    /// the note it was supposed to replace, and the caller learns about it.
+    private boolean writeFileText(File f, String text) {
+        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+        java.io.FileOutputStream fos = null;
+        try {
+            fos = new java.io.FileOutputStream(tmp);
             fos.write(text.getBytes(StandardCharsets.UTF_8));
+            fos.getFD().sync();
             fos.close();
-        } catch (Exception ignored) {}
+            fos = null;
+            if (!tmp.renameTo(f)) {
+                // Windows/Android both replace on rename; a pre-existing target
+                // that refuses the swap means we must not delete the original.
+                if (!f.delete() || !tmp.renameTo(f)) {
+                    throw new java.io.IOException("rename failed");
+                }
+            }
+            return true;
+        } catch (Exception e) {
+            android.util.Log.w("mdrs", "write " + f + ": " + e);
+            if (fos != null) {
+                try { fos.close(); } catch (Exception ignored) {}
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return false;
+        }
     }
 
     private void hideKeyboard(View v) {
@@ -2306,13 +2665,25 @@ public class MainActivity extends Activity {
     /// Tries each candidate URL in order and keeps the first download whose
     /// SHA-256 matches; a truncated file would otherwise only fail at install
     /// time looking like a "signature" problem.
+    /// Mirrors are held to a stricter rule than GitHub itself: a mirrored file is
+    /// only accepted with a digest, because the proxy is not the project.
     private void downloadUpdateFrom(String[] urls, String name, String sha256) {
+        String hash = sha256 == null ? "" : sha256.trim();
         String lastError = "没有可用的下载地址";
+        boolean anyAllowed = false;
         for (String candidate : urls) {
             if (candidate == null || candidate.isEmpty()) continue;
-            if (!candidate.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) continue;
+            if (!isAllowedUpdateUrl(candidate)) {
+                lastError = "更新地址不在允许范围内";
+                continue;
+            }
+            anyAllowed = true;
+            if (!isGithubOwnedHost(hostOf(candidate)) && hash.isEmpty()) {
+                lastError = "镜像下载缺少校验值";
+                continue;
+            }
             try {
-                File apk = fetchApk(candidate, name, sha256);
+                File apk = fetchApk(candidate, name, hash);
                 if (apk != null) {
                     updateProgress(apk.length(), apk.length());
                     openInstaller(apk);
@@ -2323,11 +2694,19 @@ public class MainActivity extends Activity {
                 lastError = t.getMessage() == null ? "下载失败" : t.getMessage();
             }
         }
-        updateFailed(lastError);
+        updateFailed(anyAllowed ? lastError : "更新地址不被允许");
     }
+
+    private interface Progress { void onProgress(long done, long total); }
 
     /// Streams one URL to the cache; returns null when the checksum differs.
     private File fetchApk(String url, String name, String sha256) throws Exception {
+        return fetchApk(url, name, sha256, new Progress() {
+            @Override public void onProgress(long done, long total) { updateProgress(done, total); }
+        });
+    }
+
+    private File fetchApk(String url, String name, String sha256, Progress cb) throws Exception {
         File dir = new File(getCacheDir(), "updates");
         if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("缓存目录不可用");
         String safe = (name == null || name.isEmpty())
@@ -2358,7 +2737,7 @@ public class MainActivity extends Activity {
                 done += n;
                 if (done - reported > 256 * 1024) {
                     reported = done;
-                    updateProgress(done, total);
+                    if (cb != null) cb.onProgress(done, total);
                 }
             }
         } finally {
@@ -2381,65 +2760,21 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    /// Downloads the release APK into the cache and hands it to the installer.
+    /// Legacy bridge entry (`installUpdate`) kept for older pages. It carries no
+    /// digest, so only a direct GitHub download is accepted; everything else has
+    /// to go through installUpdateUrls with a SHA-256.
     private void downloadUpdate(String url, String name) {
-        // only real HTTPS downloads, and the file name is reduced to a safe set
-        if (url == null || !url.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) {
-            updateFailed("更新地址无效");
+        if (!isAllowedUpdateUrl(url) || !isGithubOwnedHost(hostOf(url))) {
+            updateFailed("更新地址无效或缺少校验值");
             return;
         }
-        FileOutputStream fos = null;
-        java.io.InputStream in = null;
-        try {
-            File dir = new File(getCacheDir(), "updates");
-            if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("缓存目录不可用");
-            String safe = (name == null || name.isEmpty())
-                    ? "update.apk"
-                    : name.replaceAll("[^A-Za-z0-9._-]", "_");
-            if (!safe.endsWith(".apk")) safe = safe + ".apk";
-            File out = new File(dir, safe);
-
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(20000);
-            conn.setReadTimeout(40000);
-            conn.setRequestProperty("User-Agent", "dianmo-updater");
-            int code = conn.getResponseCode();
-            if (code != 200) throw new java.io.IOException("HTTP " + code);
-            long total = conn.getContentLength();
-
-            in = conn.getInputStream();
-            fos = new FileOutputStream(out);
-            byte[] buf = new byte[64 * 1024];
-            long done = 0;
-            long reported = 0;
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                fos.write(buf, 0, n);
-                done += n;
-                if (done - reported > 256 * 1024) {
-                    reported = done;
-                    updateProgress(done, total);
-                }
-            }
-            fos.close();
-            fos = null;
-            in.close();
-            in = null;
-            updateProgress(done, total);
-            openInstaller(out);
-        } catch (final Throwable t) {
-            updateFailed(t.getMessage() == null ? "下载失败" : t.getMessage());
-        } finally {
-            try { if (fos != null) fos.close(); } catch (Throwable ignored) {}
-            try { if (in != null) in.close(); } catch (Throwable ignored) {}
-        }
+        downloadUpdateFrom(new String[]{url}, name, "");
     }
 
     private void updateProgress(final long done, final long total) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
-                if (webView != null) {
+                if (webView != null && alive()) {
                     webView.evaluateJavascript(
                             "window.__mdrsUpdateProgress && window.__mdrsUpdateProgress(" + done + "," + total + ")",
                             null);
@@ -2451,7 +2786,7 @@ public class MainActivity extends Activity {
     private void updateFailed(final String msg) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
-                if (webView != null) {
+                if (webView != null && alive()) {
                     String safe = msg.replace("\\", "\\\\").replace("\"", "\\\"");
                     webView.evaluateJavascript(
                             "window.__mdrsUpdateFailed && window.__mdrsUpdateFailed(\"" + safe + "\")",
@@ -2464,6 +2799,8 @@ public class MainActivity extends Activity {
     private void openInstaller(final File apk) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
+                if (!alive()) return;
+                if (!canInstallPackages()) { requestInstallPermission(apk); return; }
                 try {
                     Uri uri = Uri.parse("content://" + UpdateProvider.AUTHORITY + "/" + apk.getName());
                     Intent install = new Intent(Intent.ACTION_VIEW);

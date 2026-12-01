@@ -233,24 +233,56 @@ pub fn resolve_wikilink(root: &str, doc_dir: &Path, target: &str) -> Result<Path
         .or_else(|_| create_file(&search_root.display().to_string(), clean_target))
 }
 
-/// Scan `assets/` inside `doc_dir` and remove images not referenced by any markdown file in `doc_dir`.
+/// Concatenate every markdown file under `dir` (bounded depth) so a picture
+/// referenced from a note in a sub-folder still counts as used.
+fn collect_referencing_text(dir: &Path, depth: usize, out: &mut String) {
+    if depth > 8 {
+        return;
+    }
+    let reader = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    for item in reader.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = item.path();
+        let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            if name == "assets" || SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            collect_referencing_text(&path, depth + 1, out);
+        } else if is_markdown(&path) {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                out.push_str(&text);
+                out.push('\n');
+            }
+        }
+    }
+}
+
+/// Scan `assets/` inside `doc_dir` and move images that no markdown file under
+/// `doc_dir` references into `assets/.trash/`.
+///
+/// This used to delete them outright, and it only looked at the top level, so a
+/// note in `sub/` lost its pictures. Moving (not deleting) keeps the operation
+/// undoable in the file manager even though Markdown has no undo for it.
 pub fn clean_unused_assets(doc_dir: &Path) -> Result<Vec<String>, String> {
     let assets_dir = doc_dir.join("assets");
     if !assets_dir.is_dir() {
         return Ok(Vec::new());
     }
     let mut all_md = String::new();
-    if let Ok(reader) = std::fs::read_dir(doc_dir) {
-        for item in reader.flatten() {
-            let p = item.path();
-            if p.is_file() && is_markdown(&p) {
-                if let Ok(text) = std::fs::read_to_string(&p) {
-                    all_md.push_str(&text);
-                    all_md.push('\n');
-                }
-            }
-        }
-    }
+    collect_referencing_text(doc_dir, 0, &mut all_md);
+
+    let trash = assets_dir.join(".trash");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let mut removed = Vec::new();
     let reader = std::fs::read_dir(&assets_dir).map_err(|e| format!("读取 assets 失败: {}", e))?;
     for item in reader.flatten() {
@@ -262,10 +294,15 @@ pub fn clean_unused_assets(doc_dir: &Path) -> Result<Vec<String>, String> {
         if name.starts_with('.') {
             continue;
         }
-        if !all_md.contains(&name) {
-            if std::fs::remove_file(&p).is_ok() {
-                removed.push(name);
-            }
+        if all_md.contains(&name) {
+            continue;
+        }
+        std::fs::create_dir_all(&trash).map_err(|e| format!("无法创建回收目录: {}", e))?;
+        let dest = trash.join(format!("{}-{}", stamp, name));
+        let moved = std::fs::rename(&p, &dest).is_ok()
+            || (std::fs::copy(&p, &dest).is_ok() && std::fs::remove_file(&p).is_ok());
+        if moved {
+            removed.push(name);
         }
     }
     Ok(removed)
@@ -477,12 +514,14 @@ pub fn move_to(path: &str, dir: &str) -> Result<String, String> {
         .ok_or_else(|| "无法确定名称".to_string())?
         .to_string_lossy()
         .to_string();
+    // Same folder is a no-op, not a collision: check it before the exists() test
+    // so "move into the folder it already lives in" stops reporting an error.
+    if src.parent() == Some(dest_dir.as_path()) {
+        return Ok(src.display().to_string());
+    }
     let target = dest_dir.join(&name);
     if target.exists() {
         return Err(format!("目标已存在: {}", target.display()));
-    }
-    if src.parent() == Some(dest_dir.as_path()) {
-        return Ok(src.display().to_string());
     }
     if std::fs::rename(&src, &target).is_err() {
         if src.is_dir() {
@@ -584,4 +623,32 @@ pub fn empty_trash() -> usize {
         }
     }
     n
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+
+    #[test]
+    fn clean_keeps_assets_referenced_from_a_sub_folder() {
+        let base = std::env::temp_dir().join(format!("mdrs-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let assets = base.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::write(assets.join("used.png"), b"used").unwrap();
+        std::fs::write(assets.join("orphan.png"), b"orphan").unwrap();
+        std::fs::write(base.join("sub").join("deep.md"), "![](assets/used.png)\n").unwrap();
+
+        let removed = clean_unused_assets(&base).unwrap();
+        assert_eq!(removed, vec!["orphan.png".to_string()]);
+        assert!(assets.join("used.png").is_file(), "referenced asset must survive");
+        assert!(!assets.join("orphan.png").exists(), "orphan is moved out");
+        assert_eq!(
+            std::fs::read_dir(assets.join(".trash")).unwrap().count(),
+            1,
+            "and it is still recoverable"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

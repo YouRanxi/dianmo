@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="rs.mdrs.app"
     android:versionCode="13"
-    android:versionName="0.7.3">
+    android:versionName="1.8.6">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
