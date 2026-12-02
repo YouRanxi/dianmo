@@ -73,7 +73,7 @@ struct ParkedDoc {
 
 pub struct Session {
     pub engine: Engine,
-    /// Verbatim source mode (the </> toggle).
+    /// Verbatim source mode (the </> toggle in the toolbar).
     pub source: bool,
     /// command id -> accelerator, loaded from the user config at startup.
     pub keymap: std::collections::BTreeMap<String, String>,

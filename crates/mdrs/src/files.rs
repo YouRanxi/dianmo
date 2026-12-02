@@ -1,8 +1,8 @@
 //! Folder browsing and markdown discovery for the sidebar.
 //!
-//! Notes are plain files in real folders, so the app
-//! only needs a directory listing and a bounded recursive search. Nothing here
-//! writes; opening and saving still go through the engine.
+//! Notes are plain files in real folders, so the app only needs a directory
+//! listing and a bounded recursive search. Nothing here writes; opening and
+//! saving still go through the engine.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -10,6 +10,8 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 
 const MD_EXT: [&str; 4] = ["md", "markdown", "mdown", "txt"];
+// Hidden entries are skipped separately (see `list_dir`/`find`), so this list
+// only names the visible directories worth ignoring.
 const SKIP_DIRS: [&str; 6] = ["node_modules", "target", ".git", ".trash", "vendor", "dist"];
 const MAX_ENTRIES: usize = 5000;
 

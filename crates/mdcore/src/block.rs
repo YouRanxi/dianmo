@@ -1,10 +1,9 @@
 //! Line-oriented block classification.
 //!
-//! A document is modeled as a sequence of "end blocks" (the shipped renderer
-//! carries md-end-block, md-p, md-heading, md-fences, md-math-block and friends)
-//! rather than a deep tree, which is what makes instant rendering and
-//! incremental editing cheap. This module reproduces that shape: a flat vector
-//! of blocks with inclusive line ranges.
+//! A document is modelled as a sequence of "end blocks" (md-p, md-heading,
+//! md-fences, md-math-block and friends) rather than a deep tree, which is what
+//! makes instant rendering and incremental editing cheap. This module builds
+//! that shape: a flat vector of blocks with inclusive line ranges.
 
 /// The ASCII backtick, written as an escape so tooling round-trips cleanly.
 pub const TICK: char = '\u{60}';

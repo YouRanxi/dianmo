@@ -3727,8 +3727,8 @@
   var CODE_LANGS = ["text", "rust", "javascript", "typescript", "python", "go", "java", "c", "cpp",
     "csharp", "json", "yaml", "toml", "bash", "sql", "html", "css", "http", "diff", "markdown", "xml"];
 
-  /// The editor keeps an editable language chip in the block's top-right corner
-  /// (code-tooltip / ty-cm-lang-input); typing there rewrites the fence info.
+  /// An editable language chip sits in the block's top-right corner; typing
+  /// there rewrites the fence info string.
   function buildLangTooltip(start, lang) {
     var tip = el("div", "code-tooltip");
     tip.setAttribute("contenteditable", "false");
@@ -3746,7 +3746,7 @@
     input.value = lang || "";
     input.setAttribute("data-fence-start", String(start));
     // No list/datalist: Chromium paints its own (sometimes doubled) arrow inside
-    // the field. The candidate menu is ours.
+    // the field, so the candidate menu is drawn here instead.
     var menu = el("div", "code-lang-menu is-hidden");
     tip.appendChild(copyBtn);
     tip.appendChild(input);
@@ -3820,9 +3820,9 @@
 
   // ----- folder sidebar & quick open -----
   //
-  // Notes are plain files in real folders. The server
-  // lists a directory (or searches it recursively) and the editor opens the file
-  // in place; nothing is imported or copied.
+  // Notes are plain files in real folders. The server lists a directory (or
+  // searches it recursively) and the editor opens the file in place; nothing is
+  // imported or copied.
 
   var filesRoot = document.getElementById("files-root");
   var quickEl = document.getElementById("quick");
@@ -6587,6 +6587,15 @@
   // variable overrides, with its own dark values.
 
   var STYLE_PRESETS = ["paper", "neutral", "ocean", "contrast"];
+  // Preset ids shipped by older builds. Every read goes through this map before
+  // validation, so a value saved back then keeps working and is rewritten to
+  // the new id on the next apply.
+  var STYLE_ALIASES = {
+    craft: "paper",
+    notion: "neutral",
+    feishu: "ocean",
+    obsidian: "contrast"
+  };
   var styleSelect = document.getElementById("sel-style");
   var styleModes = document.getElementById("style-modes");
 
@@ -6598,8 +6607,16 @@
     }
   }
 
+  // Unknown or legacy name -> a preset that really exists in app.css, so a
+  // stale localStorage value can never leave the page unstyled.
+  function normalizeStyle(styleName) {
+    var key = String(styleName || "").trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(STYLE_ALIASES, key)) key = STYLE_ALIASES[key];
+    return STYLE_PRESETS.indexOf(key) >= 0 ? key : STYLE_PRESETS[0];
+  }
+
   function applyStylePreset(styleName) {
-    var s = STYLE_PRESETS.indexOf(styleName) >= 0 ? styleName : "paper";
+    var s = normalizeStyle(styleName);
     document.documentElement.setAttribute("data-theme-style", s);
     // kept in sync for older shells that still read the body attribute
     document.body.setAttribute("data-style", s);
@@ -6795,7 +6812,7 @@
       state.focus = localStorage.getItem("mdrs.focus") === "1";
       state.readonly = localStorage.getItem("mdrs.readonly") === "1";
       setAutoSaveUi(localStorage.getItem("mdrs.autosave") !== "0");
-      applyStylePreset(localStorage.getItem("mdrs.style") || "paper");
+      applyStylePreset(localStorage.getItem("mdrs.style"));
       applyThemeMode(localStorage.getItem("mdrs.theme") || "system");
       var savedZoom = parseInt(localStorage.getItem("mdrs.zoom"), 10);
       if (!isNaN(savedZoom)) setZoom(savedZoom);

@@ -6,18 +6,16 @@
 
 ## 为什么这么切
 
-立项时用 REA 只读观察过一个闭源 Electron 架构的 Markdown 编辑器（Chromium 渲染 + JS 编辑器 + CodeMirror 5 代码块），观察记录在 [ARCHITECTURE.md](ARCHITECTURE.md)。下面只保留可复用的架构判断，不涉及该产品本身。
-
-Rust 版保留了这个"分层"，但把重的那一半搬到 Rust：
+分层与关键不变量记在 [ARCHITECTURE.md](ARCHITECTURE.md)：重的那一半——文档模型、渲染指令、导出、搜索、撤销——全在 Rust，前端只负责 DOM 输入与像素。
 
 | 关注点 | mdrs 的做法 |
-|---|---|---|
-| 外壳 | Electron + 原生 addon | 单个 Rust 可执行文件 + 内嵌 HTTP 服务 |
-| 文档模型 | JS 里的 end-block 列表（md-* 类名） | crate 里的 `block::parse_blocks` |
-| 即时渲染 | 行内标记默认隐藏、聚焦行显示 | `render::build` 输出 run 列表，CSS 负责显隐 |
-| 导出 | pandoc / pdf-lib | pulldown-cmark 直接生成自包含 HTML |
-| 撤销 | JS undo 栈 | `history::History` 快照栈 |
-| 渲染增强 | MathJax、mermaid（第三方包打包进 lib.asar） | 未实现（见"未做"） |
+|---|---|
+| 外壳 | 单个 Rust 可执行文件 + 内嵌 HTTP 服务 |
+| 文档模型 | crate 里的 `block::parse_blocks`，扁平 end-block 列表 |
+| 即时渲染 | `render::build` 输出 run 列表，CSS 负责显隐 |
+| 导出 | pulldown-cmark 直接生成自包含 HTML |
+| 撤销 | `history::History` 快照栈 |
+| 公式 / 图表 | 公式用 KaTeX，图表未实现（见"未做"） |
 
 ## 平台差异：手机做什么、桌面做什么
 
@@ -107,7 +105,7 @@ mdrs stats note.md                    # 词数/字符/CJK/行数/阅读分钟
 
 块级和行级命令都作用于**选区覆盖的所有行**；改的是 Markdown 源码，所以和打字一样进撤销栈。
 
-键位差异：无序/有序列表这里用 `U`/`O`/`T`（unordered / ordered / task），避免与中文输入法下的方括号冲突。
+列表命令用 `U`/`O`/`T`（unordered / ordered / task），不用方括号组合，避免与中文输入法下的方括号冲突。
 
 **刻意不做**：`Ctrl+U` 下划线（Markdown 没有，已拦截，避免浏览器插入 `<u>` 后又被重绘丢掉）；`Ctrl+P` 快速打开（还没有最近文件库）；拼写检查。
 ## 数学 / 代码 / 脚注
@@ -129,15 +127,16 @@ mdrs stats note.md                    # 词数/字符/CJK/行数/阅读分钟
 
 **语言徽标在代码块内部**：右上角一颗可编辑的小胶囊，显示当前语言、点进去直接改（`Enter`/失焦提交，`Esc` 取消）。
 
-语言标签的做法（`frame.js` 里的 `code-tooltip` / `ty-cm-lang-input`）：
+结构是一层 `code-tooltip` 容器，里面放「复制」按钮、语言输入框和候选菜单：
 
 ```html
 <div class="code-tooltip" contenteditable="false">
-  <span class="ty-cm-lang-input" contenteditable placeholder="code language">http</span>
+  <button type="button" class="code-copy-btn">复制</button>
+  <input class="code-lang-input" type="text" placeholder="语言">
 </div>
 ```
 
-区别有两处：
+两处刻意的选择：
 
 1. 用 `<input>` 而不是 `contenteditable` 的 span —— input 的 `value` 不是文本节点，`readText()` 的 `textContent` 回读完全不受影响。
 2. 候选菜单是自己画的（`.code-lang-menu`），不用 `<datalist>`：Chromium 会给带 `list` 的输入框画原生下拉箭头（实测出现两个），而且它藏在 shadow DOM 里不好稳定去掉。
@@ -205,15 +204,15 @@ mdrs stats note.md                    # 词数/字符/CJK/行数/阅读分钟
 - **功能像是没生效、界面是旧的**：浏览器仍持有旧的 `app.js`。`Ctrl+F5` 强刷即可；前端资源随二进制内嵌，改了 Rust 侧就要重新 `cargo build` 才会生效。
 - **端口被占**：`mdrs serve --port 7802`。
 
-## 三个特性
+## 文件侧栏、快速打开与专注模式
 
-把“笔记就是磁盘上的文件”作为产品前提，并用专门的设计文档推敲了专注/打字机的交互。落地了三件事：
+三项功能共用一个前提：笔记就是磁盘上的普通文件，编辑器只做视图。
 
 **1. 文件侧栏（真文件夹）**
 
 - 侧栏「文件」页签 →「打开文件夹」→ 左侧树按需展开（懒加载，服务端只列目录与 `.md/.markdown/.mdown/.txt`）
 - 点文件直接在当前窗口打开，当前文件高亮；文件夹选择记在 localStorage
-- 跳过 `node_modules` / `target` / `.git` 等目录与隐藏文件
+- 跳过 `node_modules` / `target` / `vendor` / `dist` 等目录与全部隐藏文件（点号开头）
 
 **2. 快速打开 `Ctrl+P`**
 
@@ -329,12 +328,12 @@ WebView(assets/web/index.html)  ──fetch 覆盖──▶  window.mdrs.api(met
 
 之前只要某行是「当前行」，行里的**所有**标记都会露出来——于是单行文档里写 `> `1`` 永远只能看到反引号，看起来像是引用里的行内代码没渲染。
 
-现在按下面的方式：
+现在按下面的规则：
 
 - **块前缀**（`>`、`-`、`1.`、`#`）在当前行始终可见——它们决定这一行是什么块
 - **行内标记**（反引号、`**`、`~~`、`==`、`[`、`(`）只有**光标落在这两个标记之间**时才显示；光标在行的别处时，行内元素保持渲染后的样子
 
-实现：Rust 给块前缀的 run 多加一个 `md-prefix` 类；前端 `refreshInlineMarkers()` 在 `selectionchange` 时按 run 的字符区间把标记两两配对（栈匹配，先尝试闭合再当作开启——反引号和星号是对称分隔符），命中的一对加 `.is-open`。CSS 只显示 `.md-prefix` 与 `.is-open`。
+实现：Rust 给块前缀的 run 多加一个 `md-prefix` 类；前端 `refreshInlineMarkers()` 在 `selectionchange` 时按 run 的字符区间把标记两两配对（栈匹配，先尝试闭合再当作开启——反引号和星号是对称分隔符），命中的那组加 `.is-open`。CSS 只显示 `.md-prefix` 与 `.is-open`。
 
 顺手修的一处：文档标题原来直接取第一行原文，标题栏会显示 `` `1` `` 这种标记；现在先用 `strip_markup` 再去标记。
 ### 反引号：全角 `｀` 与半角 `` ` ``

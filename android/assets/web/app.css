@@ -35,7 +35,7 @@ body[data-theme="dark"] {
    The dark values sit on the body selector, which is where the light/dark
    switch already lives, and win over the plain dark block by specificity. */
 
-/* Paper: warm paper, ink text, the same blue accent */
+/* paper: warm paper, ink text, the same blue accent */
 html[data-theme-style="paper"] {
   --text: "Iowan Old Style", "Georgia", "Songti SC", "Noto Serif CJK SC", serif;
   --bg: #faf8f3;
@@ -62,7 +62,7 @@ html[data-theme-style="paper"] body[data-theme="dark"] {
   --sel: #2b3a57;
 }
 
-/* Neutral: neutral grey-white, system sans, warm-grey ink */
+/* neutral: grey-white, system sans, warm-grey ink */
 html[data-theme-style="neutral"] {
   --text: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   --bg: #ffffff;
@@ -89,7 +89,7 @@ html[data-theme-style="neutral"] body[data-theme="dark"] {
   --sel: #2e3a4a;
 }
 
-/* Ocean: bright, cool, dense — a document that wants to look like a workspace */
+/* ocean: bright, cool, dense — a document that reads like a workspace */
 html[data-theme-style="ocean"] {
   --text: -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --bg: #ffffff;
@@ -116,7 +116,7 @@ html[data-theme-style="ocean"] body[data-theme="dark"] {
   --sel: #26344f;
 }
 
-/* Contrast: deep violet contrast, purple accent */
+/* contrast: deep violet, purple accent, high contrast */
 html[data-theme-style="contrast"] {
   --text: "Inter", -apple-system, "Segoe UI", "PingFang SC", sans-serif;
   --bg: #ffffff;
@@ -1445,8 +1445,8 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 
 /* ---------- folder tree ---------- */
 
-/* One flat row, the way the workspace panel does it: a borderless filter
-   field with a leading glyph, then ghost icon buttons. */
+/* A single compact row: a borderless filter field with a leading glyph,
+   then ghost icon buttons. */
 .files-tools {
   display: flex;
   align-items: center;
@@ -1889,7 +1889,7 @@ body[data-theme="dark"] .md-render-fence .hljs-number { color: #d2a8ff; }
   margin: .15em 0;
 }
 
-/* ---------- in-block language chip (code-tooltip) ---------- */
+/* ---------- in-block language chip (editable fence language) ---------- */
 
 .md-line.md-fence,
 .md-render-fence { position: relative; }
@@ -3285,7 +3285,7 @@ body.embed #about-shortcuts { display: none; }
 
 #status .zoom-val, #status .zoom-value, #status [id*='zoom'] { font-weight: 600; }
 
-/* table toolbar: one flat row of icons */
+/* table toolbar: a single compact row of icons */
 .md-table-tools-top { gap: 10px; }
 .md-table-tools .tbtn { padding: 5px 6px; }
 .md-table-tools .tgroup { gap: 2px; padding: 0 6px; }

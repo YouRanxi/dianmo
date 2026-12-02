@@ -560,7 +560,7 @@ fn build_range_inner(
 }
 
 /// Source mode: every line shown verbatim, monospaced, with no marker hiding.
-/// This is the Rust equivalent of the </> toggle.
+/// This backs the toolbar's </> toggle.
 pub fn build_source(doc: &Doc, active: Option<usize>) -> View {
     let lines = doc.lines();
     let mut out: Vec<LineView> = Vec::with_capacity(lines.len());

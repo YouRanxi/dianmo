@@ -1,5 +1,11 @@
 # 更新日志
 
+## 未发布 — 主题预设改用中性命名
+
+- **主题预设改名**：四个旧 id 换成中性命名 `paper / neutral / ocean / contrast`；`html[data-theme-style="…"]` 选择器、工具栏下拉与设置面板文案同步更新，配色与亮暗值不变
+- **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
+- **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
+
 ## 1.8.29 — 导出不卡、版本历史按文档隔离
 
 - **导出响应**：Android 的 `exportPdf` 把 PDF 预渲染与写盘移到后台线程，前端先用 `requestAnimationFrame` 画出「正在生成…」再触发桥接，点击不再卡住
@@ -12,13 +18,13 @@
 
 - 导出管线更新：`export::PdfHtmlOptions` / `pdf_html` 与 `/api/export/pdf`、`/api/export/pdf-preview` 同步调整，前端导出界面与 Android 打印入口一并跟进
 - 测试 102 → 103 项，0 失败
-## 1.8.27 — 五项改进 + 直接导出 PDF
+## 1.8.27 — 全库搜索、置顶、主题预设与直接导出 PDF
 
 - **全库全文搜索**：`POST /api/search/all`（root/case/word/regex/limit/perFile），复用 `mdcore::search` 逐文件匹配，跳过隐藏目录/`assets`/`.trash`，按命中数排序；前端搜索面板加「仅当前文档 / 全库」切换，点结果直接打开并跳到命中行。1 万行语料实测 10–50 ms（debug 构建）
 - **拖到文件夹上悬停展开**：鼠标与触摸拖拽都支持，600 ms 悬停自动展开折叠的文件夹（就地插入子行，避免整树重绘导致浏览器取消拖拽）
 - **回收站保留天数**：`prefs.json` 的 `trashKeepDays`（3/7/30/0=永不，默认 30），启动时按 mtime 清理；回收站每项显示删除日期
 - **笔记置顶**：`pinned.json`（原子写），侧栏「当前文件」下方新增置顶小节，菜单可置顶/取消；重命名跟随、删除自动移除、失效项标灰
-- **主题预设**：纸张 / 中性 / 海洋 / 高对比 四套 × 亮/暗，纯 CSS 变量（无 filter），设置面板可选并持久化；未设置时与原色板逐字节一致
+- **主题预设**：纸张 / 中性 / 海洋 / 高对比四套 × 亮/暗，纯 CSS 变量（无 filter），设置面板可选并持久化；未设置时与原色板逐字节一致
 - **直接导出 PDF**：新增 `/api/export/pdf`、`/api/export/pdf-preview`（`export::PdfHtmlOptions`：目录、分页、页眉页脚等），不再只依赖浏览器打印对话框
 - 测试 85 → **102 项**，0 失败
 ## 1.8.26 — 块级增量解析
