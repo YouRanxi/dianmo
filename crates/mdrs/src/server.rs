@@ -753,12 +753,52 @@ fn resolve_local_image(base: &std::path::Path, raw_src: &str) -> Option<(Vec<u8>
     let ext = candidate.extension()?.to_str()?;
     let mime = image_mime(ext)?;
     let base = std::fs::canonicalize(base).ok()?;
-    let full = std::fs::canonicalize(base.join(&candidate)).ok()?;
-    if !full.starts_with(&base) {
-        return None;
+    let read_confined = |p: &std::path::Path| -> Option<(Vec<u8>, &'static str)> {
+        let full = std::fs::canonicalize(p).ok()?;
+        if !full.starts_with(&base) || !full.is_file() {
+            return None;
+        }
+        let bytes = std::fs::read(&full).ok()?;
+        Some((bytes, mime))
+    };
+    if let Some(hit) = read_confined(&base.join(&candidate)) {
+        return Some(hit);
     }
-    let bytes = std::fs::read(&full).ok()?;
-    Some((bytes, mime))
+    // Obsidian `![[image.png]]` embeds often store files inside `assets/` or
+    // neighboring vault folders without a path prefix.
+    if candidate.components().count() == 1 {
+        let file_name = candidate.file_name()?.to_string_lossy().to_string();
+        for sub in ["assets", "attachments", "images"] {
+            if let Some(hit) = read_confined(&base.join(sub).join(&file_name)) {
+                return Some(hit);
+            }
+        }
+        let mut stack = vec![base.clone()];
+        let mut seen = 0usize;
+        while let Some(dir) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for entry in rd.flatten() {
+                seen += 1;
+                if seen > 500 {
+                    return None;
+                }
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with('.') {
+                    continue;
+                }
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if name_str.eq_ignore_ascii_case(&file_name) {
+                    if let Some(hit) = read_confined(&path) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn handle(mut stream: TcpStream, session: Arc<Mutex<Session>>) -> std::io::Result<()> {
@@ -1932,9 +1972,10 @@ mod asset_tests {
         std::fs::write(base.join("assets").join("ok.png"), b"png").unwrap();
         std::fs::write(base.join("note.md"), "x").unwrap();
 
-        // inside: relative, and the browser's leading slash
+        // inside: relative, the browser's leading slash, and bare Obsidian asset lookup
         assert!(resolve_local_image(&base, "assets/ok.png").is_some());
         assert!(resolve_local_image(&base, "/assets/ok.png").is_some());
+        assert!(resolve_local_image(&base, "ok.png").is_some());
         // escaping the document directory: refused before touching the disk
         assert!(resolve_local_image(&base, "../note.png").is_none());
         assert!(resolve_local_image(&base, "..%2F..%2Fnote.png").is_none());

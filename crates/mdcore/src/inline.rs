@@ -15,12 +15,14 @@ pub enum SpanKind {
     Url,
     WikiLink,
     Math,
+    MathDisplay,
     Html,
     Emph,
     Strong,
     Del,
     Mark,
     Image,
+    WikiImage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,10 +167,9 @@ pub fn scan_line(s: &str) -> Vec<Span> {
     let mut i = 0usize;
     while i < b.len() {
         match b[i] {
-            b'\\' if i + 1 < b.len() => {
-                let e = advance(s, i + 1);
-                spans.push(Span { start: i, end: e, kind: SpanKind::Marker });
-                i = e;
+            b'\\' if i + 1 < b.len() && b[i + 1].is_ascii_punctuation() => {
+                spans.push(Span { start: i, end: i + 1, kind: SpanKind::Marker });
+                i += 2;
             }
             TICK => {
                 let n = run_len(b, i, TICK);
@@ -184,8 +185,20 @@ pub fn scan_line(s: &str) -> Vec<Span> {
             }
             b'$' => {
                 let n = run_len(b, i, b'$');
-                if n >= 2 {
-                    i += 2;
+                if n == 2 {
+                    match find_run(b, i + 2, b'$', 2) {
+                        Some(c) if c > i + 2 => {
+                            spans.push(Span { start: i, end: i + 2, kind: SpanKind::Marker });
+                            spans.push(Span { start: i + 2, end: c, kind: SpanKind::MathDisplay });
+                            spans.push(Span { start: c, end: (c + 2).min(s.len()), kind: SpanKind::Marker });
+                            i = (c + 2).min(s.len());
+                        }
+                        _ => i += 2,
+                    }
+                    continue;
+                }
+                if n > 2 {
+                    i += n;
                     continue;
                 }
                 match find_run(b, i + 1, b'$', 1) {
@@ -197,6 +210,19 @@ pub fn scan_line(s: &str) -> Vec<Span> {
                     }
                     _ => i += 1,
                 }
+            }
+            b'!' if s[i..].starts_with("![[") => {
+                if let Some(rel) = s[i + 3..].find("]]") {
+                    if rel > 0 && !s[i + 3..i + 3 + rel].contains('\n') {
+                        let close = i + 3 + rel;
+                        spans.push(Span { start: i, end: i + 3, kind: SpanKind::Marker });
+                        spans.push(Span { start: i + 3, end: close, kind: SpanKind::WikiImage });
+                        spans.push(Span { start: close, end: close + 2, kind: SpanKind::Marker });
+                        i = close + 2;
+                        continue;
+                    }
+                }
+                i = scan_bracket(s, b, i, true, &mut spans);
             }
             b'!' if i + 1 < b.len() && b[i + 1] == b'[' => {
                 i = scan_bracket(s, b, i, true, &mut spans);
@@ -379,5 +405,39 @@ mod tests {
     #[test]
     fn strip_removes_markers() {
         assert_eq!(strip_markup("## Hello **world**"), "Hello world");
+    }
+
+    #[test]
+    fn inline_display_math_preserves_latex_backslashes() {
+        let line = "- 添加参数：$$\\min_\\theta \\frac{1}{N}\\sum_{i=1}^N \\mathcal{L}(y_i,f_\\theta(x_i))+\\lambda\\Omega(\\theta)$$";
+        let k = kinds(line);
+        assert!(
+            k.iter().any(|(t, kind)| {
+                *kind == SpanKind::MathDisplay && t.starts_with("\\min_\\theta") && t.contains("\\lambda\\Omega")
+            }),
+            "{:?}",
+            k
+        );
+    }
+
+    #[test]
+    fn backslash_escape_only_hides_backslash_on_punctuation() {
+        let k_punct = kinds("\\*star\\*");
+        assert_eq!(k_punct[0], ("\\".to_string(), SpanKind::Marker));
+        assert_eq!(k_punct[1], ("\\".to_string(), SpanKind::Marker));
+
+        let k_alpha = kinds("\\min and C:\\path");
+        assert!(k_alpha.is_empty(), "{:?}", k_alpha);
+    }
+
+    #[test]
+    fn wiki_image_embed_splits_markers_and_target() {
+        let k = kinds("图：![[Pasted image 20251214200211.png]]");
+        assert_eq!(k[0], ("![[".to_string(), SpanKind::Marker));
+        assert_eq!(k[1], ("Pasted image 20251214200211.png".to_string(), SpanKind::WikiImage));
+        assert_eq!(k[2], ("]]".to_string(), SpanKind::Marker));
+
+        let k2 = kinds("![[pic.png|360]]");
+        assert!(k2.iter().any(|(t, kind)| t == "pic.png|360" && *kind == SpanKind::WikiImage), "{:?}", k2);
     }
 }

@@ -547,6 +547,44 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
         try { window.hljs.highlightElement(codes[i]); } catch (e) {}
       }
     }
+    var wikiScope = document.querySelector(".pdf-sheet") || document.body;
+    if (wikiScope) {
+      var wWalker = document.createTreeWalker(wikiScope, NodeFilter.SHOW_TEXT, null);
+      var wNodes = [];
+      while (wWalker.nextNode()) {
+        var wt = wWalker.currentNode;
+        if (wt.parentElement && wt.parentElement.closest("code, pre, .katex")) continue;
+        if (wt.nodeValue && wt.nodeValue.indexOf("![[") >= 0) wNodes.push(wt);
+      }
+      for (var wi = 0; wi < wNodes.length; wi++) {
+        var wtn = wNodes[wi];
+        var wval = wtn.nodeValue;
+        var wre = /!\[\[([^\]\n]+?)\]\]/g;
+        if (!wre.test(wval)) continue;
+        wre.lastIndex = 0;
+        var wfrag = document.createDocumentFragment();
+        var wlast = 0, wm;
+        while ((wm = wre.exec(wval)) !== null) {
+          if (wm.index > wlast) wfrag.appendChild(document.createTextNode(wval.slice(wlast, wm.index)));
+          var rawSpec = wm[1].trim();
+          var pipeIdx = rawSpec.indexOf("|");
+          var targetPath = (pipeIdx >= 0 ? rawSpec.slice(0, pipeIdx) : rawSpec).trim();
+          var metaText = pipeIdx >= 0 ? rawSpec.slice(pipeIdx + 1).trim() : "";
+          var img = document.createElement("img");
+          img.src = /^(https?:\/\/|data:image\/)/i.test(targetPath)
+            ? targetPath
+            : "/api/asset?path=" + encodeURIComponent(targetPath);
+          img.alt = (metaText && !/^\d+(?:px)?$/i.test(metaText)) ? metaText : targetPath;
+          if (/^\d+(?:px)?$/i.test(metaText)) {
+            img.style.maxWidth = parseInt(metaText, 10) + "px";
+          }
+          wfrag.appendChild(img);
+          wlast = wre.lastIndex;
+        }
+        if (wlast < wval.length) wfrag.appendChild(document.createTextNode(wval.slice(wlast)));
+        wtn.parentNode.replaceChild(wfrag, wtn);
+      }
+    }
     if (window.katex) {
       var paras = document.querySelectorAll("p, li, td, th, blockquote");
       for (var j = 0; j < paras.length; j++) {
@@ -572,15 +610,17 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
         for (var n = 0; n < nodes.length; n++) {
           var tn = nodes[n];
           var val = tn.nodeValue;
-          if (!/\$[^$\n]+?\$/.test(val)) continue;
+          if (!/\$\$[^$\n]+?\$\$|\$[^$\n]+?\$/.test(val)) continue;
           var frag = document.createDocumentFragment();
-          var re = /\$([^$\n]+?)\$/g;
+          var re = /\$\$([^$\n]+?)\$\$|\$([^$\n]+?)\$/g;
           var last = 0, m;
           while ((m = re.exec(val)) !== null) {
             if (m.index > last) frag.appendChild(document.createTextNode(val.slice(last, m.index)));
             var span = document.createElement("span");
+            var isDisplay = typeof m[1] === "string";
+            var expr = isDisplay ? m[1].trim() : m[2];
             try {
-              span.innerHTML = window.katex.renderToString(m[1], { displayMode: false, throwOnError: false, strict: false });
+              span.innerHTML = window.katex.renderToString(expr, { displayMode: isDisplay, throwOnError: false, strict: false });
             } catch (e) {
               span.textContent = m[0];
             }

@@ -148,6 +148,7 @@ public class MainActivity extends Activity {
     private Uri pendingOpenUri;
     private String pendingOpenText;
     private Uri treeUri;
+    private final java.util.concurrent.ConcurrentHashMap<String, Uri> assetUriCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -1575,6 +1576,7 @@ public class MainActivity extends Activity {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
             s.setSupportZoom(false);
             s.setBuiltInZoomControls(false);
+            s.setDisplayZoomControls(false);
             s.setTextZoom(100);
             webView.setBackgroundColor(bgPrimary);
             // allows adb-driven verification (chrome://inspect); harmless in a
@@ -3237,12 +3239,190 @@ public class MainActivity extends Activity {
         String host = u.getHost();
         if (host == null || !"mdrs.local".equals(host)) return null;
         String path = u.getPath();
-        if (path == null || path.equals("/") || path.startsWith("/api/")) return null;
+        if (path == null || path.equals("/")) return null;
+        if ("/api/asset".equals(path)) {
+            return serveLocalAsset(u.getQueryParameter("path"));
+        }
+        if (path.startsWith("/api/")) return null;
         if (path.contains("..")) return null;
         try {
             java.io.InputStream in = getAssets().open("web" + path);
             return new WebResourceResponse(mimeOf(path), null, in);
         } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String imageMimeOf(String name) {
+        if (name == null) return null;
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot + 1 >= name.length()) return null;
+        String ext = name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        if ("png".equals(ext)) return "image/png";
+        if ("jpg".equals(ext) || "jpeg".equals(ext)) return "image/jpeg";
+        if ("gif".equals(ext)) return "image/gif";
+        if ("webp".equals(ext)) return "image/webp";
+        if ("svg".equals(ext)) return "image/svg+xml";
+        if ("bmp".equals(ext)) return "image/bmp";
+        if ("ico".equals(ext)) return "image/x-icon";
+        return null;
+    }
+
+    private String parentDocIdOf(Uri treeDoc, String rootDocId, Uri docUri) {
+        if (docUri == null) return null;
+        try {
+            String docId = DocumentsContract.getDocumentId(docUri);
+            if (docId == null || !docId.startsWith(rootDocId)) return null;
+            int slash = docId.lastIndexOf('/');
+            if (slash > rootDocId.length()) {
+                return docId.substring(0, slash);
+            }
+            if (slash >= 0) {
+                int colon = docId.indexOf(':');
+                if (colon >= 0 && slash > colon) {
+                    String candidate = docId.substring(0, slash);
+                    if (candidate.startsWith(rootDocId)) return candidate;
+                }
+            }
+            return rootDocId;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private Uri findChildByPath(Uri treeDoc, String startDocId, String[] parts) {
+        if (startDocId == null || parts == null || parts.length == 0) return null;
+        String curId = startDocId;
+        for (int i = 0; i < parts.length; i++) {
+            String target = parts[i];
+            if (target == null || target.isEmpty() || ".".equals(target)) continue;
+            if ("..".equals(target)) return null;
+            boolean needDir = i < parts.length - 1;
+            String nextId = null;
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, curId);
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(children, new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                }, null, null, null);
+                while (c != null && c.moveToNext()) {
+                    String cid = c.getString(0);
+                    String cname = c.getString(1);
+                    String cmime = c.getString(2);
+                    boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(cmime);
+                    if (isDir != needDir || cname == null) continue;
+                    if (cname.equals(target) || (nextId == null && cname.equalsIgnoreCase(target))) {
+                        nextId = cid;
+                        if (cname.equals(target)) break;
+                    }
+                }
+            } catch (Throwable ignored) {
+                return null;
+            } finally {
+                if (c != null) c.close();
+            }
+            if (nextId == null) return null;
+            curId = nextId;
+        }
+        return DocumentsContract.buildDocumentUriUsingTree(treeDoc, curId);
+    }
+
+    private Uri findImageRecursive(Uri treeDoc, String rootDocId, String fileName) {
+        java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
+        queue.add(rootDocId);
+        int dirsVisited = 0;
+        while (!queue.isEmpty() && dirsVisited < 300) {
+            String dirId = queue.poll();
+            dirsVisited++;
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, dirId);
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(children, new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                }, null, null, null);
+                while (c != null && c.moveToNext()) {
+                    String cid = c.getString(0);
+                    String cname = c.getString(1);
+                    String cmime = c.getString(2);
+                    if (cname == null || cname.startsWith(".")) continue;
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cmime)) {
+                        queue.add(cid);
+                    } else if (cname.equalsIgnoreCase(fileName)) {
+                        return DocumentsContract.buildDocumentUriUsingTree(treeDoc, cid);
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) c.close();
+            }
+        }
+        return null;
+    }
+
+    private Uri resolveSafAssetUri(String rawPath) {
+        String tree = treeRoot();
+        if (tree.isEmpty() || rawPath == null) return null;
+        String clean = rawPath.replace('\\', '/').trim();
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        if (clean.isEmpty() || clean.contains("..")) return null;
+        String[] parts = clean.split("/");
+        Uri treeDoc = Uri.parse(tree);
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeDoc);
+        String docParentId = parentDocIdOf(treeDoc, rootDocId, currentDocUri);
+        String cacheKey = tree + "|" + (docParentId == null ? "" : docParentId) + "|" + clean.toLowerCase(java.util.Locale.ROOT);
+        Uri cached = assetUriCache.get(cacheKey);
+        if (cached != null) return cached;
+
+        Uri found = null;
+        if (docParentId != null) {
+            found = findChildByPath(treeDoc, docParentId, parts);
+            if (found == null && parts.length == 1) {
+                for (String sub : new String[]{"assets", "attachments", "images"}) {
+                    found = findChildByPath(treeDoc, docParentId, new String[]{sub, parts[0]});
+                    if (found != null) break;
+                }
+            }
+        }
+        if (found == null && !rootDocId.equals(docParentId)) {
+            found = findChildByPath(treeDoc, rootDocId, parts);
+            if (found == null && parts.length == 1) {
+                for (String sub : new String[]{"assets", "attachments", "images"}) {
+                    found = findChildByPath(treeDoc, rootDocId, new String[]{sub, parts[0]});
+                    if (found != null) break;
+                }
+            }
+        }
+        if (found == null && parts.length == 1) {
+            found = findImageRecursive(treeDoc, rootDocId, parts[0]);
+        }
+        if (found != null) {
+            assetUriCache.put(cacheKey, found);
+        }
+        return found;
+    }
+
+    private WebResourceResponse serveLocalAsset(String rawPath) {
+        String mime = imageMimeOf(rawPath);
+        if (mime == null) return null;
+        Uri target = resolveSafAssetUri(rawPath);
+        if (target == null) return null;
+        try {
+            java.io.InputStream in = getContentResolver().openInputStream(target);
+            if (in == null) return null;
+            WebResourceResponse resp = new WebResourceResponse(mime, null, in);
+            java.util.Map<String, String> headers = new java.util.HashMap<>();
+            headers.put("Cache-Control", "no-cache");
+            headers.put("X-Content-Type-Options", "nosniff");
+            if ("image/svg+xml".equals(mime)) {
+                headers.put("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+            }
+            resp.setResponseHeaders(headers);
+            return resp;
+        } catch (Throwable t) {
             return null;
         }
     }

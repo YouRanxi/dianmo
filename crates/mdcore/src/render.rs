@@ -125,12 +125,14 @@ fn class_of(kind: &SpanKind) -> &'static str {
         SpanKind::Url => "md-url",
         SpanKind::WikiLink => "md-wiki",
         SpanKind::Math => "md-math",
+        SpanKind::MathDisplay => "md-math md-math-display",
         SpanKind::Html => "md-raw",
         SpanKind::Emph => "md-em",
         SpanKind::Strong => "md-strong",
         SpanKind::Del => "md-del",
         SpanKind::Mark => "md-mark",
         SpanKind::Image => "md-img",
+        SpanKind::WikiImage => "md-img md-wiki-img",
     }
 }
 
@@ -426,7 +428,7 @@ fn build_range_inner(
             let inline_spans = inline::scan_line(&line[start..]);
             for sp in footnote_spans(line) {
                 let inside_code_or_math = inline_spans.iter().any(|isp| {
-                    matches!(isp.kind, SpanKind::Code | SpanKind::Math)
+                    matches!(isp.kind, SpanKind::Code | SpanKind::Math | SpanKind::MathDisplay | SpanKind::WikiImage)
                         && sp.0 >= isp.start + start
                         && sp.1 <= isp.end + start
                 });

@@ -6,6 +6,15 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.38 — 公式与图片修复、五套界面风格、禁止双指缩放
+
+- **行内公式**：`$…$` 在列表/引用/段落内也能识别（新增 `SpanKind::MathDisplay`），编辑器与 PDF/HTML 导出都以 KaTeX 展示模式居中渲染
+- **反斜杠转义**：按 CommonMark 收紧为「仅当后接 ASCII 标点才转义并只隐藏反斜杠」，修掉 `\min→in`、`\theta→heta`、`\frac→rac`、`\sum→um` 这类被吃掉首字母的问题
+- **本地图片**：Android 端 `/api/asset` 由原生 `serveLocalAsset` 读取（按当前笔记同级 → `assets`/`attachments`/`images` → 库根 → 有界广度查找，带 nosniff 与 SVG CSP、路径缓存）；桌面端同样支持裸文件名在附件目录内查找
+- **`![[…]]` 嵌入**：新增 `SpanKind::WikiImage`，识别 `![[图片.png]]` 与 `![[图片.png|360]]`，编辑器与导出均按图片卡片渲染
+- **禁止双指缩放**：viewport 锁 `maximum-scale=1,user-scalable=no`，`html,body` 加 `touch-action: pan-x pan-y`，拦截多指 `touchmove` 与 `gesturestart`；Android WebView 关掉 display zoom controls
+- **界面风格扩到五套**：经典 / 墨刻 / **刊印**（书卷双线、零阴影）/ **柔塑**（同色双侧柔光、微浮雕）/ **蓝图**（点阵底、等宽工程标号），替换原「霜璃」；每套均可与 4 套配色 × 浅深 × 5 强调色自由组合
+- 测试 107 → **110 项**（新增行内公式保留反斜杠、反斜杠转义、`![[…]]` 拆分、裸文件名查找）
 ## 1.8.37 — 新增「霜璃」风格、墨刻强化
 
 - 新增第三套界面风格 **霜璃（glass）**：主题色多点光晕底 + 半透明毛玻璃面板（backdrop blur 16px）+ 高光内描边 + 大圆角胶囊控件，兼容 4 套配色 × 浅/深 × 5 强调色；界面风格展示升级为三列微缩预览（经典 / 墨刻 / 霜璃）

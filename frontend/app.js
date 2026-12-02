@@ -355,13 +355,37 @@
         if (d) span.setAttribute("data-fn", d[1]);
       } else if (run.c.indexOf("md-math") >= 0 && line.cls.indexOf("is-active") < 0 && window.katex) {
         try {
-          var kbox = el("span", "md-katex-inline");
+          var isDisplay = run.c.indexOf("md-math-display") >= 0;
+          var kbox = el("span", isDisplay ? "md-katex-inline is-display" : "md-katex-inline");
           kbox.setAttribute("data-ui", "1");
           kbox.setAttribute("contenteditable", "false");
-          kbox.innerHTML = window.katex.renderToString(run.t, { displayMode: false, throwOnError: false, strict: false });
+          kbox.innerHTML = window.katex.renderToString(run.t.trim(), { displayMode: isDisplay, throwOnError: false, strict: false });
           span.classList.add("has-katex");
           span.appendChild(kbox);
         } catch (e) {}
+      } else if (run.c.indexOf("md-wiki-img") >= 0 && line.cls.indexOf("is-active") < 0) {
+        var rawWiki = (run.t || "").trim();
+        var pipeIdx = rawWiki.indexOf("|");
+        var wSrc = (pipeIdx >= 0 ? rawWiki.slice(0, pipeIdx) : rawWiki).trim();
+        var wMeta = pipeIdx >= 0 ? rawWiki.slice(pipeIdx + 1).trim() : "";
+        if (wSrc && !/^(javascript:|vbscript:)/i.test(wSrc)) {
+          var wResolved = /^(https?:\/\/|data:image\/)/i.test(wSrc)
+            ? wSrc
+            : "/api/asset?path=" + encodeURIComponent(wSrc);
+          var wWrap = el("span", "md-img-card");
+          wWrap.setAttribute("data-ui", "1");
+          wWrap.setAttribute("contenteditable", "false");
+          var wImg = document.createElement("img");
+          wImg.src = wResolved;
+          var isWidth = /^\d+(?:px)?$/i.test(wMeta);
+          wImg.alt = (wMeta && !isWidth) ? wMeta : wSrc;
+          wImg.loading = "lazy";
+          if (isWidth) wImg.style.maxWidth = parseInt(wMeta, 10) + "px";
+          wWrap.appendChild(wImg);
+          if (wMeta && !isWidth) wWrap.appendChild(el("span", "md-img-cap", wMeta));
+          span.classList.add("has-img");
+          span.appendChild(wWrap);
+        }
       } else if (run.c.indexOf("md-img") >= 0 && line.cls.indexOf("is-active") < 0) {
         var urlRun = line.runs[j + 3];
         if (urlRun && urlRun.c === "md-url" && urlRun.t) {
@@ -6976,9 +7000,9 @@
 
   var STYLE_LABELS = { paper: "纸张", neutral: "中性", ocean: "海洋", contrast: "高对比" };
   var THEME_MODE_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
-  var UI_STYLES = ["classic", "inkline", "glass"];
+  var UI_STYLES = ["classic", "inkline", "editorial", "soft", "blueprint"];
   var uiStyle = "classic";
-  var UI_STYLE_LABELS = { classic: "", inkline: "墨刻", glass: "霜璃" };
+  var UI_STYLE_LABELS = { classic: "", inkline: "墨刻", editorial: "刊印", soft: "柔塑", blueprint: "蓝图" };
   var ACCENT_PRESETS = ["default", "crimson", "cobalt", "amber", "teal", "ink"];
   var accentMode = "default";
   var ACCENT_LABELS = { default: "", crimson: "朱红", cobalt: "钴蓝", amber: "琥珀黄", teal: "青蓝", ink: "纯墨" };
@@ -6990,6 +7014,7 @@
   function normalizeUiStyle(name) {
     var key = String(name || "").trim().toLowerCase();
     if (key === "manga") key = "inkline";
+    if (key === "glass") key = "classic";
     return UI_STYLES.indexOf(key) >= 0 ? key : "classic";
   }
 
@@ -7348,5 +7373,15 @@
         }
       } catch (e) {}
     }
+  });
+
+  // Prevent browser pinch-zoom across mobile WebView while preserving scroll/tap.
+  document.addEventListener("touchmove", function (ev) {
+    if (ev.touches && ev.touches.length > 1) {
+      ev.preventDefault();
+    }
+  }, { passive: false });
+  document.addEventListener("gesturestart", function (ev) {
+    ev.preventDefault();
   });
 })();
