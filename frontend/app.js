@@ -6439,11 +6439,13 @@
   var resetAppearanceBtn = document.getElementById("btn-reset-appearance");
   if (resetAppearanceBtn) {
     resetAppearanceBtn.addEventListener("click", function () {
+      if (typeof applyUiStyle === "function") applyUiStyle("classic");
+      if (typeof applyAccent === "function") applyAccent("default");
       applyFontPrefs("ui", "system");
       applyFontPrefs("text", "theme");
       applyFontPrefs("mono", "jetbrains");
       applyReadScale(1);
-      showToast("已恢复默认字体与字号");
+      showToast("已恢复默认外观与字体");
     });
   }
 
@@ -6974,13 +6976,94 @@
 
   var STYLE_LABELS = { paper: "纸张", neutral: "中性", ocean: "海洋", contrast: "高对比" };
   var THEME_MODE_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
+  var UI_STYLES = ["classic", "manga"];
+  var uiStyle = "classic";
+  var ACCENT_PRESETS = ["default", "crimson", "cobalt", "amber", "teal", "ink"];
+  var accentMode = "default";
+  var ACCENT_LABELS = { default: "", crimson: "朱红", cobalt: "钴蓝", amber: "琥珀黄", teal: "青蓝", ink: "纯墨" };
+
+  var uiStyleModes = document.getElementById("ui-style-modes");
+  var accentModes = document.getElementById("accent-modes");
+  var btnAccentAuto = document.getElementById("btn-accent-auto");
+
+  function normalizeUiStyle(name) {
+    var key = String(name || "").trim().toLowerCase();
+    return UI_STYLES.indexOf(key) >= 0 ? key : "classic";
+  }
+
+  function normalizeAccent(name) {
+    var key = String(name || "").trim().toLowerCase();
+    return ACCENT_PRESETS.indexOf(key) >= 0 ? key : "default";
+  }
+
+  function syncUiStyleModes(mode) {
+    if (!uiStyleModes) return;
+    var kids = uiStyleModes.querySelectorAll("button[data-ui-style]");
+    for (var i = 0; i < kids.length; i++) {
+      var active = kids[i].getAttribute("data-ui-style") === mode;
+      kids[i].classList.toggle("is-on", active);
+      kids[i].setAttribute("aria-checked", active ? "true" : "false");
+    }
+  }
+
+  function syncAccentModes(name) {
+    if (btnAccentAuto) {
+      btnAccentAuto.classList.toggle("is-on", name === "default");
+    }
+    if (!accentModes) return;
+    var kids = accentModes.querySelectorAll("button[data-accent]");
+    for (var i = 0; i < kids.length; i++) {
+      var active = kids[i].getAttribute("data-accent") === name;
+      kids[i].classList.toggle("is-on", active);
+      kids[i].setAttribute("aria-checked", active ? "true" : "false");
+    }
+  }
 
   function syncAppearanceSummary() {
     var elSummary = document.getElementById("val-appearance");
     if (!elSummary) return;
     var curStyle = document.documentElement.getAttribute("data-theme-style") || "paper";
     var curTheme = (typeof themeMode === "string" && THEME_MODE_LABELS[themeMode]) ? THEME_MODE_LABELS[themeMode] : "跟随系统";
-    elSummary.textContent = curTheme + " · " + (STYLE_LABELS[curStyle] || "纸张");
+    var parts = [curTheme];
+    if (uiStyle === "manga") parts.push("MANGA");
+    parts.push(STYLE_LABELS[curStyle] || "纸张");
+    if (accentMode !== "default" && ACCENT_LABELS[accentMode]) parts.push(ACCENT_LABELS[accentMode]);
+    elSummary.textContent = parts.join(" · ");
+  }
+
+  function applyUiStyle(mode) {
+    var s = normalizeUiStyle(mode);
+    uiStyle = s;
+    if (s === "manga") {
+      document.documentElement.setAttribute("data-ui-style", "manga");
+    } else {
+      document.documentElement.removeAttribute("data-ui-style");
+    }
+    syncUiStyleModes(s);
+    syncAppearanceSummary();
+    try { localStorage.setItem("mdrs.uiStyle", s); } catch (e) {}
+    if (typeof syncNativeChrome === "function") {
+      syncNativeChrome(document.body.getAttribute("data-theme") === "dark");
+    }
+  }
+
+  function applyAccent(name) {
+    var a = normalizeAccent(name);
+    accentMode = a;
+    if (a !== "default") {
+      document.documentElement.setAttribute("data-accent", a);
+    } else {
+      document.documentElement.removeAttribute("data-accent");
+    }
+    syncAccentModes(a);
+    syncAppearanceSummary();
+    try {
+      if (a === "default") localStorage.removeItem("mdrs.accent");
+      else localStorage.setItem("mdrs.accent", a);
+    } catch (e) {}
+    if (typeof syncNativeChrome === "function") {
+      syncNativeChrome(document.body.getAttribute("data-theme") === "dark");
+    }
   }
 
   function applyStylePreset(styleName) {
@@ -7008,6 +7091,25 @@
       var btn = ev.target.closest && ev.target.closest("button[data-style]");
       if (!btn) return;
       applyStylePreset(btn.getAttribute("data-style"));
+    });
+  }
+  if (uiStyleModes) {
+    uiStyleModes.addEventListener("click", function (ev) {
+      var btn = ev.target.closest && ev.target.closest("button[data-ui-style]");
+      if (!btn) return;
+      applyUiStyle(btn.getAttribute("data-ui-style"));
+    });
+  }
+  if (accentModes) {
+    accentModes.addEventListener("click", function (ev) {
+      var btn = ev.target.closest && ev.target.closest("button[data-accent]");
+      if (!btn) return;
+      applyAccent(btn.getAttribute("data-accent"));
+    });
+  }
+  if (btnAccentAuto) {
+    btnAccentAuto.addEventListener("click", function () {
+      applyAccent("default");
     });
   }
 
@@ -7199,6 +7301,8 @@
       state.readonly = localStorage.getItem("mdrs.readonly") === "1";
       setAutoSaveUi(localStorage.getItem("mdrs.autosave") !== "0");
       applyStylePreset(localStorage.getItem("mdrs.style"));
+      applyUiStyle(localStorage.getItem("mdrs.uiStyle") || "classic");
+      applyAccent(localStorage.getItem("mdrs.accent") || "default");
       applyThemeMode(localStorage.getItem("mdrs.theme") || "system");
       var savedZoom = parseInt(localStorage.getItem("mdrs.zoom"), 10);
       if (!isNaN(savedZoom)) setZoom(savedZoom);

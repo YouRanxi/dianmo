@@ -192,12 +192,11 @@
             <div class="set-row">
               <div>
                 <div class="set-lab">拼写检查</div>
-                <div class="set-sub">中文输入法容易误报，手机端默认关闭</div>
+                <div class="set-sub">中文输入法容易误报</div>
               </div>
               <label class="set-sw"><input type="checkbox" id="opt-spell"><i></i></label>
             </div>
           </div>
-          <div class="set-note">桌面端默认开启拼写检查，手机端默认关闭。</div>
         </div>
 
         <div class="set-group">
@@ -224,18 +223,6 @@
               <div class="set-lab">回收站</div>
               <div class="set-val"><span id="val-trash">—</span><span class="set-chev">›</span></div>
             </button>
-            <div class="set-row">
-              <div>
-                <div class="set-lab">回收站保留</div>
-                <div class="set-sub">超过保留期的项目会在下次启动时自动清理</div>
-              </div>
-              <select id="trash-keep" class="set-select" title="回收站保留天数" aria-label="回收站保留天数">
-                <option value="3">3 天</option>
-                <option value="7">7 天</option>
-                <option value="30">30 天</option>
-                <option value="0">永不清理</option>
-              </select>
-            </div>
             <button class="set-row set-nav" type="button" data-page="clean" data-title="附件清理">
               <div class="set-lab">附件清理</div>
               <div class="set-val"><span class="set-chev">›</span></div>
@@ -279,6 +266,55 @@
 
       <!-- 二级页 -->
       <div id="set-page-appearance" class="set-scroll set-page is-hidden">
+        <div class="set-group">
+          <div class="set-glabel">界面风格</div>
+          <div class="set-card">
+            <div class="set-row set-row-stack">
+              <div class="personality-grid" id="ui-style-modes" role="radiogroup" aria-label="界面风格">
+                <button type="button" class="pers-card" data-ui-style="manga">
+                  <div class="pers-canvas pc-manga" aria-hidden="true">
+                    <span class="pc-sfx">ドン</span>
+                    <span class="pc-check">✓</span>
+                    <div class="pc-panel">
+                      <span class="pc-sq"></span>
+                      <div class="pc-lines"><i></i><s></s></div>
+                    </div>
+                  </div>
+                  <div class="pers-meta">
+                    <span class="pers-title">MANGA</span>
+                    <span class="pers-sub">漫画分镜 · 墨线硬影</span>
+                  </div>
+                </button>
+                <button type="button" class="pers-card is-on" data-ui-style="classic">
+                  <div class="pers-canvas pc-classic" aria-hidden="true">
+                    <span class="pc-check">✓</span>
+                    <div class="pc-pill">
+                      <span class="pc-sq"></span>
+                      <div class="pc-lines"><i></i><s></s></div>
+                    </div>
+                  </div>
+                  <div class="pers-meta">
+                    <span class="pers-title">CLASSIC</span>
+                    <span class="pers-sub">经典圆角 · 柔和留白</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+            <div class="set-row set-row-stack">
+              <div class="accent-head-row">
+                <div class="set-lab">强调色</div>
+                <button type="button" id="btn-accent-auto" class="accent-reset-btn is-on">跟随主题</button>
+              </div>
+              <div class="accent-grid" id="accent-modes" role="radiogroup" aria-label="强调色">
+                <button type="button" class="accent-swatch acc-crimson" data-accent="crimson" title="朱红"><span class="acc-tick">✓</span></button>
+                <button type="button" class="accent-swatch acc-cobalt" data-accent="cobalt" title="钴蓝"><span class="acc-tick">✓</span></button>
+                <button type="button" class="accent-swatch acc-amber" data-accent="amber" title="琥珀黄"><span class="acc-tick">✓</span></button>
+                <button type="button" class="accent-swatch acc-teal" data-accent="teal" title="青蓝"><span class="acc-tick">✓</span></button>
+                <button type="button" class="accent-swatch acc-ink" data-accent="ink" title="纯墨"><span class="acc-tick">✓</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="set-group">
           <div class="set-glabel">主题</div>
           <div class="set-card">
@@ -382,7 +418,7 @@
         <div class="set-group">
           <div class="set-card">
             <div class="set-block">
-              <button id="btn-reset-appearance" class="set-btn" type="button">恢复默认字体与字号</button>
+              <button id="btn-reset-appearance" class="set-btn" type="button">恢复默认外观与字体</button>
             </div>
           </div>
         </div>
@@ -421,6 +457,22 @@
               <div class="data-hero-sub">删除的笔记暂存于此，可在保留期内恢复到当前文件夹</div>
             </div>
             <button id="btn-empty-trash" class="data-danger-btn is-hidden" type="button">清空</button>
+          </div>
+        </div>
+        <div class="set-group">
+          <div class="set-card">
+            <div class="set-row">
+              <div>
+                <div class="set-lab">回收站保留</div>
+                <div class="set-sub">超过保留期的项目会在下次启动时自动清理</div>
+              </div>
+              <select id="trash-keep" class="set-select" title="回收站保留天数" aria-label="回收站保留天数">
+                <option value="3">3 天</option>
+                <option value="7">7 天</option>
+                <option value="30">30 天</option>
+                <option value="0">永不清理</option>
+              </select>
+            </div>
           </div>
         </div>
         <div id="trash-list" class="data-list"></div>
