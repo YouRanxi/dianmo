@@ -200,16 +200,22 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
+        // A phone that has gone through a few updates keeps every downloaded
+        // installer and every exported PDF in the cache dir; Android counts all
+        // of it as "缓存". Nothing there is needed across launches.
+        pruneCache();
         if (!buildWebUi()) {
             buildNativeUi();
             refreshDocument(false);
         } else {
             handleIntent(getIntent());
         }
-        long last = prefs().getLong("lastUpdateCheck", 0L);
-        if (System.currentTimeMillis() - last > 24L * 60 * 60 * 1000) {
-            prefs().edit().putLong("lastUpdateCheck", System.currentTimeMillis()).apply();
-            checkUpdateInBackground(false);
+        if (prefs().getBoolean("autoUpdateCheck", true)) {
+            long last = prefs().getLong("lastUpdateCheck", 0L);
+            if (System.currentTimeMillis() - last > 24L * 60 * 60 * 1000) {
+                prefs().edit().putLong("lastUpdateCheck", System.currentTimeMillis()).apply();
+                checkUpdateInBackground(false);
+            }
         }
     }
 
@@ -1342,6 +1348,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void checkUpdate() {
             checkUpdateInBackground(true);
+        }
+
+        @JavascriptInterface
+        public void setAutoUpdate(final boolean enabled) {
+            prefs().edit().putBoolean("autoUpdateCheck", enabled).apply();
+        }
+
+        @JavascriptInterface
+        public boolean getAutoUpdate() {
+            return prefs().getBoolean("autoUpdateCheck", true);
         }
 
         @JavascriptInterface
@@ -3036,6 +3052,27 @@ public class MainActivity extends Activity {
         return fetchApk(url, name, sha256, new Progress() {
             @Override public void onProgress(long done, long total) { updateProgress(done, total); }
         });
+    }
+
+    /// Delete leftovers that only exist to be handed to the system once:
+    /// downloaded installers and the exported PDF. The WebView keeps its own
+    /// cache separately, which the settings action clears.
+    private void pruneCache() {
+        try {
+            File updates = new File(getCacheDir(), "updates");
+            File[] apks = updates.listFiles();
+            if (apks != null) {
+                for (File f : apks) {
+                    if (f.isFile() && f.getName().endsWith(".apk")) f.delete();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            File pdf = new File(getCacheDir(), "export-out.pdf");
+            if (pdf.exists()) pdf.delete();
+        } catch (Throwable ignored) {
+        }
     }
 
     private File fetchApk(String url, String name, String sha256, Progress cb) throws Exception {

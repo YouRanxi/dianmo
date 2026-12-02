@@ -6,6 +6,10 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.30 — 启动时清掉缓存里的更新包与导出残留
+
+- 手机上「设置 › 存储占用 › 缓存」长期偏大，来源是 `cacheDir/updates/` 里每次更新下载的安装包与 `cacheDir/export-out.pdf`——它们只在交给系统一次后就再没用了
+- 启动时 `pruneCache()` 清掉这两类残留；WebView 自身的 Chromium 缓存仍在（系统也计入「缓存」），清理缓存在系统设置里做即可，不影响笔记
 ## 1.8.29 — 导出不卡、版本历史按文档隔离
 
 - **导出响应**：Android 的 `exportPdf` 把 PDF 预渲染与写盘移到后台线程，前端先用 `requestAnimationFrame` 画出「正在生成…」再触发桥接，点击不再卡住
