@@ -338,96 +338,106 @@
 </div>
 
 <div id="pdf-modal" class="pdf-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="pdf-modal-title">
-  <div class="pdf-card">
-    <div class="settings-head">
-      <span class="settings-title" id="pdf-modal-title">导出为 PDF</span>
+  <div class="pdf-card" id="pdf-card">
+    <div class="pdf-head">
+      <span class="pdf-head-title" id="pdf-modal-title">导出 PDF</span>
+      <div class="pdf-mobile-tabs" id="pdf-mobile-tabs">
+        <button type="button" id="pdf-tab-opts" class="is-on">设置</button>
+        <button type="button" id="pdf-tab-preview">预览</button>
+      </div>
       <button id="pdf-close" class="icon" type="button" title="关闭 (Esc)">✕</button>
     </div>
+
     <div class="pdf-body">
       <div class="pdf-controls">
-        <div class="set-group">
-          <div class="set-glabel">页面设置</div>
-          <div class="set-card">
-            <div class="set-row">
-              <div class="set-lab">纸张大小</div>
-              <div class="seg" id="pdf-size">
-                <button type="button" data-size="A4" class="is-on">A4</button>
-                <button type="button" data-size="Letter">Letter</button>
-                <button type="button" data-size="Legal">Legal</button>
-                <button type="button" data-size="A5">A5</button>
-                <button type="button" data-size="A3">A3</button>
-              </div>
-            </div>
-            <div class="set-row">
-              <div class="set-lab">页面方向</div>
-              <div class="seg" id="pdf-orient">
+        <div class="pdf-sec">
+          <div class="pdf-sec-head">页面布局</div>
+          <div class="pdf-layout-grid">
+            <label class="pdf-field">
+              <span class="pdf-field-lab">纸张</span>
+              <select id="pdf-size-sel" class="pdf-select">
+                <option value="A4">A4 (210×297 mm)</option>
+                <option value="Letter">Letter</option>
+                <option value="Legal">Legal</option>
+                <option value="A5">A5</option>
+                <option value="A3">A3</option>
+              </select>
+            </label>
+            <div class="pdf-field">
+              <span class="pdf-field-lab">方向</span>
+              <div class="pdf-pills" id="pdf-orient">
                 <button type="button" data-land="0" class="is-on">纵向</button>
                 <button type="button" data-land="1">横向</button>
               </div>
             </div>
-            <div class="set-row">
-              <div class="set-lab">页边距</div>
-              <div class="seg" id="pdf-margin">
-                <button type="button" data-margin="0">无</button>
-                <button type="button" data-margin="10">紧凑</button>
-                <button type="button" data-margin="18" class="is-on">标准</button>
-                <button type="button" data-margin="25">宽松</button>
-              </div>
-            </div>
-            <div class="set-row">
-              <div class="set-lab">缩放比例</div>
-              <div class="seg" id="pdf-scale">
-                <button type="button" data-scale="0.75">75%</button>
-                <button type="button" data-scale="0.85">85%</button>
-                <button type="button" data-scale="1" class="is-on">100%</button>
-                <button type="button" data-scale="1.15">115%</button>
-                <button type="button" data-scale="1.25">125%</button>
-              </div>
-            </div>
           </div>
         </div>
 
-        <div class="set-group">
-          <div class="set-glabel">排版内容</div>
-          <div class="set-card">
-            <div class="set-row">
-              <div class="set-lab">显示文档标题</div>
-              <label class="set-sw"><input type="checkbox" id="pdf-show-title" checked><i></i></label>
-            </div>
-            <div class="set-row">
-              <div class="set-lab">生成目录 (TOC)</div>
-              <label class="set-sw"><input type="checkbox" id="pdf-include-toc"><i></i></label>
-            </div>
-            <div class="set-row">
-              <div class="set-lab">页眉与页码</div>
-              <label class="set-sw"><input type="checkbox" id="pdf-header-footer" checked><i></i></label>
-            </div>
-            <div class="set-row">
-              <div class="set-lab">保留原始 HTML</div>
-              <label class="set-sw"><input type="checkbox" id="pdf-raw-html"><i></i></label>
-            </div>
+        <div class="pdf-sec">
+          <div class="pdf-sec-head">
+            <span>页边距</span>
+            <span id="pdf-margin-val" class="pdf-val-badge">22 mm</span>
+          </div>
+          <div class="pdf-pills pdf-pills-4" id="pdf-margin-presets">
+            <button type="button" data-m="12">窄 12</button>
+            <button type="button" data-m="22" class="is-on">标准 22</button>
+            <button type="button" data-m="30">宽 30</button>
+            <button type="button" data-m="custom">自定义</button>
+          </div>
+          <div class="pdf-slider-row">
+            <input id="pdf-margin-range" class="pdf-range" type="range" min="0" max="45" step="1" value="22">
+          </div>
+          <button type="button" id="pdf-margin-custom-btn" class="pdf-link-btn">分别调整上下左右 ▾</button>
+          <div id="pdf-margin-sides" class="pdf-margin-grid is-hidden">
+            <label><span>上</span><input id="pdf-mt" type="number" min="0" max="45" value="22"></label>
+            <label><span>下</span><input id="pdf-mb" type="number" min="0" max="45" value="22"></label>
+            <label><span>左</span><input id="pdf-ml" type="number" min="0" max="45" value="22"></label>
+            <label><span>右</span><input id="pdf-mr" type="number" min="0" max="45" value="22"></label>
           </div>
         </div>
 
-        <div class="set-group">
-          <div class="set-glabel" id="pdf-path-label">输出路径</div>
-          <div class="set-card">
-            <div class="set-block">
-              <input id="pdf-out-path" class="pdf-path-input" type="text" placeholder="export.pdf" autocomplete="off" spellcheck="false">
-            </div>
+        <div class="pdf-sec">
+          <div class="pdf-sec-head">
+            <span>内容缩放</span>
+            <span id="pdf-scale-val" class="pdf-val-badge">100%</span>
+          </div>
+          <div class="pdf-slider-row">
+            <input id="pdf-scale-range" class="pdf-range" type="range" min="65" max="140" step="5" value="100">
           </div>
         </div>
 
-        <div class="pdf-actions">
-          <button id="btn-pdf-do" class="pdf-primary-btn" type="button">直接导出 PDF</button>
-          <div id="pdf-status" class="pdf-status"></div>
+        <div class="pdf-sec">
+          <div class="pdf-sec-head">排版内容</div>
+          <div class="pdf-toggle-list">
+            <label class="pdf-toggle-row">
+              <span>显示文档标题</span>
+              <span class="set-sw"><input type="checkbox" id="pdf-show-title" checked><i></i></span>
+            </label>
+            <label class="pdf-toggle-row">
+              <span>生成目录 (TOC)</span>
+              <span class="set-sw"><input type="checkbox" id="pdf-include-toc"><i></i></span>
+            </label>
+            <label class="pdf-toggle-row">
+              <span>页眉与页码</span>
+              <span class="set-sw"><input type="checkbox" id="pdf-header-footer" checked><i></i></span>
+            </label>
+            <label class="pdf-toggle-row">
+              <span>保留原始 HTML</span>
+              <span class="set-sw"><input type="checkbox" id="pdf-raw-html"><i></i></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="pdf-sec">
+          <div class="pdf-sec-head" id="pdf-path-label">文件名</div>
+          <input id="pdf-out-path" class="pdf-path-input" type="text" placeholder="export.pdf" autocomplete="off" spellcheck="false">
         </div>
       </div>
 
       <div class="pdf-preview">
         <div class="pdf-preview-bar">
           <span>排版预览</span>
-          <span id="pdf-preview-meta" class="pdf-preview-meta">A4 · 纵向 · 18mm</span>
+          <span id="pdf-preview-meta" class="pdf-preview-meta">A4 · 纵向 · 边距 22mm · 100%</span>
         </div>
         <div class="pdf-preview-stage">
           <div id="pdf-sheet-frame" class="pdf-sheet-frame">
@@ -435,6 +445,11 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <div class="pdf-foot">
+      <div id="pdf-status" class="pdf-status"></div>
+      <button id="btn-pdf-do" class="pdf-primary-btn" type="button">导出 PDF</button>
     </div>
   </div>
 </div>

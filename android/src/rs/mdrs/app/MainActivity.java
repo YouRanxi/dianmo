@@ -3164,7 +3164,10 @@ public class MainActivity extends Activity {
         String html = "";
         String pageSize = "A4";
         boolean landscape = false;
-        int marginMm = 18;
+        int marginTopMm = 22;
+        int marginRightMm = 22;
+        int marginBottomMm = 22;
+        int marginLeftMm = 22;
         boolean headerFooter = true;
         String titleText = (currentDocName == null || currentDocName.isEmpty())
                 ? "点墨文档"
@@ -3172,9 +3175,14 @@ public class MainActivity extends Activity {
         String fileName = titleText + ".pdf";
         try {
             JSONObject opts = new JSONObject(optsJson);
+            opts.put("preview", false);
             pageSize = opts.optString("pageSize", "A4");
             landscape = opts.optBoolean("landscape", false);
-            marginMm = Math.max(0, Math.min(40, opts.optInt("marginMm", 18)));
+            int baseMargin = Math.max(0, Math.min(45, opts.optInt("marginMm", 22)));
+            marginTopMm = Math.max(0, Math.min(45, opts.optInt("marginTop", baseMargin)));
+            marginRightMm = Math.max(0, Math.min(45, opts.optInt("marginRight", baseMargin)));
+            marginBottomMm = Math.max(0, Math.min(45, opts.optInt("marginBottom", baseMargin)));
+            marginLeftMm = Math.max(0, Math.min(45, opts.optInt("marginLeft", baseMargin)));
             headerFooter = opts.optBoolean("headerFooter", true);
             String customTitle = opts.optString("title", "").trim();
             if (!customTitle.isEmpty()) titleText = customTitle;
@@ -3183,7 +3191,7 @@ public class MainActivity extends Activity {
                 fileName = customFile.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")
                         ? customFile : (customFile + ".pdf");
             }
-            JSONObject res = new JSONObject(nativeApi("POST", "/api/export/pdf-preview", optsJson));
+            JSONObject res = new JSONObject(nativeApi("POST", "/api/export/pdf-preview", opts.toString()));
             html = res.optString("html", "");
         } catch (Throwable t) {
             notifyPdfDone(false, "准备 PDF 内容失败：" + t.getMessage());
@@ -3202,13 +3210,19 @@ public class MainActivity extends Activity {
         else if ("A3".equals(upper)) { baseW = 842; baseH = 1191; }
         final int pageW = landscape ? baseH : baseW;
         final int pageH = landscape ? baseW : baseH;
-        final int marginPt = Math.round(marginMm * 72f / 25.4f);
-        final int headerPad = headerFooter ? Math.max(marginPt, 26) : marginPt;
-        final int footerPad = headerFooter ? Math.max(marginPt, 26) : marginPt;
-        final int contentW = Math.max(120, pageW - 2 * marginPt);
+        final int marginTopPt = Math.round(marginTopMm * 72f / 25.4f);
+        final int marginRightPt = Math.round(marginRightMm * 72f / 25.4f);
+        final int marginBottomPt = Math.round(marginBottomMm * 72f / 25.4f);
+        final int marginLeftPt = Math.round(marginLeftMm * 72f / 25.4f);
+        final int headerPad = headerFooter ? Math.max(marginTopPt, 28) : marginTopPt;
+        final int footerPad = headerFooter ? Math.max(marginBottomPt, 26) : marginBottomPt;
+        final int contentW = Math.max(120, pageW - marginLeftPt - marginRightPt);
         final int contentH = Math.max(120, pageH - headerPad - footerPad);
+        final float density = Math.max(1f, getResources().getDisplayMetrics().density);
         final int cssW = Math.max(240, Math.round(contentW * 96f / 72f));
         final int cssPageH = Math.max(240, Math.round(contentH * 96f / 72f));
+        final int viewW = Math.max(240, Math.round(cssW * density));
+        final int viewPageH = Math.max(240, Math.round(cssPageH * density));
         final String finalHtml = html;
         final boolean finalHf = headerFooter;
         final String finalTitle = titleText;
@@ -3230,7 +3244,7 @@ public class MainActivity extends Activity {
                     es.setAllowContentAccess(false);
                     es.setTextZoom(100);
 
-                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(cssW, cssPageH);
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(viewW, viewPageH);
                     webHost.addView(exportView, 0, lp);
 
                     exportView.setWebViewClient(new WebViewClient() {
@@ -3261,13 +3275,13 @@ public class MainActivity extends Activity {
                                             + "return Math.max(ph,document.documentElement.scrollHeight);})();";
                                     exportView.evaluateJavascript(paginateJs, new ValueCallback<String>() {
                                         @Override public void onReceiveValue(String val) {
-                                            int totalH = cssPageH;
+                                            int totalCssH = cssPageH;
                                             try {
-                                                totalH = Math.max(cssPageH, (int) Math.ceil(Double.parseDouble(val)));
+                                                totalCssH = Math.max(cssPageH, (int) Math.ceil(Double.parseDouble(val)));
                                             } catch (Throwable ignored) {
                                             }
-                                            drawWebViewToPdf(exportView, cssW, cssPageH, totalH,
-                                                    pageW, pageH, marginPt, headerPad, contentW, contentH,
+                                            drawWebViewToPdf(exportView, viewW, viewPageH, cssPageH, totalCssH, density,
+                                                    pageW, pageH, marginLeftPt, headerPad, contentW, contentH,
                                                     finalHf, finalTitle, finalFileName);
                                         }
                                     });
@@ -3293,18 +3307,19 @@ public class MainActivity extends Activity {
     }
 
     private void drawWebViewToPdf(
-            WebView exportView, int cssW, int cssPageH, int totalH,
-            int pageW, int pageH, int marginPt, int headerPad, int contentW, int contentH,
+            WebView exportView, int viewW, int viewPageH, int cssPageH, int totalCssH, float density,
+            int pageW, int pageH, int marginLeftPt, int headerPad, int contentW, int contentH,
             boolean headerFooter, String titleText, String fileName) {
         PdfDocument pdf = new PdfDocument();
         try {
-            int wSpec = View.MeasureSpec.makeMeasureSpec(cssW, View.MeasureSpec.EXACTLY);
-            int hSpec = View.MeasureSpec.makeMeasureSpec(totalH, View.MeasureSpec.EXACTLY);
+            int totalViewH = Math.max(viewPageH, Math.round(totalCssH * density));
+            int wSpec = View.MeasureSpec.makeMeasureSpec(viewW, View.MeasureSpec.EXACTLY);
+            int hSpec = View.MeasureSpec.makeMeasureSpec(totalViewH, View.MeasureSpec.EXACTLY);
             exportView.measure(wSpec, hSpec);
-            exportView.layout(0, 0, cssW, totalH);
+            exportView.layout(0, 0, viewW, totalViewH);
 
-            int pageCount = Math.max(1, (int) Math.ceil(totalH / (double) cssPageH));
-            float scale = 72f / 96f;
+            int pageCount = Math.max(1, (int) Math.ceil(totalCssH / (double) cssPageH));
+            float invScale = 72f / (96f * density);
             Paint metaPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             metaPaint.setColor(0xFF7A828E);
             metaPaint.setTextSize(8.5f);
@@ -3315,16 +3330,16 @@ public class MainActivity extends Activity {
                 Canvas c = page.getCanvas();
                 c.drawColor(Color.WHITE);
                 c.save();
-                c.clipRect(marginPt, headerPad, marginPt + contentW, headerPad + contentH);
-                c.translate(marginPt, headerPad - p * contentH);
-                c.scale(scale, scale);
+                c.clipRect(marginLeftPt, headerPad, marginLeftPt + contentW, headerPad + contentH);
+                c.translate(marginLeftPt, headerPad - p * contentH);
+                c.scale(invScale, invScale);
                 exportView.draw(c);
                 c.restore();
 
                 if (headerFooter) {
                     if (p > 0 && titleText != null && !titleText.isEmpty()) {
                         metaPaint.setTextAlign(Paint.Align.LEFT);
-                        c.drawText(titleText, marginPt, Math.max(14f, headerPad - 8f), metaPaint);
+                        c.drawText(titleText, marginLeftPt, Math.max(14f, headerPad - 8f), metaPaint);
                     }
                     metaPaint.setTextAlign(Paint.Align.CENTER);
                     c.drawText((p + 1) + " / " + pageCount, pageW / 2f, pageH - 10f, metaPaint);

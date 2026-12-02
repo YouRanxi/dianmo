@@ -103,11 +103,16 @@ pub struct PdfHtmlOptions {
     pub page_size: String,
     pub landscape: bool,
     pub margin_mm: u32,
+    pub margin_top_mm: u32,
+    pub margin_right_mm: u32,
+    pub margin_bottom_mm: u32,
+    pub margin_left_mm: u32,
     pub scale: f32,
     pub show_title: bool,
     pub include_toc: bool,
     pub header_footer: bool,
     pub allow_raw_html: bool,
+    pub preview: bool,
     pub vendor_prefix: String,
     pub date_text: Option<String>,
 }
@@ -118,16 +123,32 @@ impl Default for PdfHtmlOptions {
             title: None,
             page_size: "A4".to_string(),
             landscape: false,
-            margin_mm: 18,
+            margin_mm: 22,
+            margin_top_mm: 22,
+            margin_right_mm: 22,
+            margin_bottom_mm: 22,
+            margin_left_mm: 22,
             scale: 1.0,
             show_title: true,
             include_toc: false,
             header_footer: true,
             allow_raw_html: false,
+            preview: false,
             vendor_prefix: "/vendor".to_string(),
             date_text: None,
         }
     }
+}
+
+fn page_dims_mm(page_size: &str, landscape: bool) -> (f32, f32) {
+    let (w, h) = match page_size {
+        "Letter" => (216.0, 279.0),
+        "Legal" => (216.0, 356.0),
+        "A5" => (148.0, 210.0),
+        "A3" => (297.0, 420.0),
+        _ => (210.0, 297.0),
+    };
+    if landscape { (h, w) } else { (w, h) }
 }
 
 fn heading_num(lvl: HeadingLevel) -> u8 {
@@ -283,10 +304,19 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
 
     let page_size = sanitize_page_size(&opts.page_size);
     let orientation = if opts.landscape { "landscape" } else { "portrait" };
-    let margin_mm = opts.margin_mm.min(40);
+    let mt = opts.margin_top_mm.min(45);
+    let mr = opts.margin_right_mm.min(45);
+    let mb = opts.margin_bottom_mm.min(45);
+    let ml = opts.margin_left_mm.min(45);
     let scale = opts.scale.clamp(0.6, 1.5);
     let base_pt = 10.5_f32 * scale;
     let vendor = opts.vendor_prefix.trim_end_matches('/');
+    let (page_w_mm, _page_h_mm) = page_dims_mm(page_size, opts.landscape);
+    let pad_t = (mt as f32 / page_w_mm) * 100.0;
+    let pad_r = (mr as f32 / page_w_mm) * 100.0;
+    let pad_b = (mb as f32 / page_w_mm) * 100.0;
+    let pad_l = (ml as f32 / page_w_mm) * 100.0;
+    let font_vw = (base_pt * 0.352778 / page_w_mm) * 100.0;
 
     let mut toc_html = String::new();
     if opts.include_toc && !headings.is_empty() {
@@ -329,7 +359,7 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
     let css = format!(
         r#"@page {{
   size: {page_size} {orientation};
-  margin: {margin_mm}mm;
+  margin: {mt}mm {mr}mm {mb}mm {ml}mm;
   {running_css}
 }}
 @page :first {{
@@ -347,8 +377,35 @@ html, body {{
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }}
+body.is-preview {{
+  padding: {pad_t:.2}% {pad_r:.2}% {pad_b:.2}% {pad_l:.2}%;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  font-size: clamp(8.5px, {font_vw:.3}vw, 15px);
+}}
+.pdf-preview-run-head, .pdf-preview-run-foot {{
+  font-size: 0.78em;
+  color: #7a828e;
+}}
+.pdf-preview-run-head {{
+  margin-bottom: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}}
+.pdf-preview-run-foot {{
+  margin-top: auto;
+  padding-top: 14px;
+  text-align: center;
+}}
+@media print {{
+  body.is-preview {{ padding: 0; display: block; font-size: {base_pt:.2}pt; }}
+  .pdf-preview-run-head, .pdf-preview-run-foot {{ display: none; }}
+}}
 main.pdf-sheet {{
   max-width: 100%;
+  width: 100%;
   margin: 0 auto;
 }}
 .pdf-doc-header {{
@@ -541,14 +598,29 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
 })();
 </script>"#;
 
+    let body_cls = if opts.preview { " class=\"is-preview\"" } else { "" };
+    let preview_head = if opts.preview && opts.header_footer {
+        format!("<div class=\"pdf-preview-run-head\">{}</div>", escape_html(&doc_title))
+    } else {
+        String::new()
+    };
+    let preview_foot = if opts.preview && opts.header_footer {
+        "<div class=\"pdf-preview-run-foot\">1 / 1</div>"
+    } else {
+        ""
+    };
+
     format!(
-        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<link rel=\"stylesheet\" href=\"{}/katex.min.css\">\n<style>\n{}\n</style>\n</head>\n<body>\n<main class=\"pdf-sheet\">\n{}{}{}\n</main>\n<script src=\"{}/katex.min.js\"></script>\n<script src=\"{}/hljs.min.js\"></script>\n{}\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<link rel=\"stylesheet\" href=\"{}/katex.min.css\">\n<style>\n{}\n</style>\n</head>\n<body{}>\n{}<main class=\"pdf-sheet\">\n{}{}{}\n</main>\n{}\n<script src=\"{}/katex.min.js\"></script>\n<script src=\"{}/hljs.min.js\"></script>\n{}\n</body>\n</html>\n",
         escape_html(&doc_title),
         vendor,
         css,
+        body_cls,
+        preview_head,
         header_html,
         toc_html,
         body,
+        preview_foot,
         vendor,
         vendor,
         enhance_script
@@ -583,17 +655,24 @@ mod tests {
             page_size: "Letter".to_string(),
             landscape: true,
             margin_mm: 12,
+            margin_top_mm: 15,
+            margin_right_mm: 12,
+            margin_bottom_mm: 18,
+            margin_left_mm: 20,
             scale: 1.15,
             show_title: true,
             include_toc: true,
             header_footer: true,
             allow_raw_html: false,
+            preview: true,
             vendor_prefix: "/vendor".to_string(),
             date_text: Some("2026-12-02".to_string()),
         };
         let html = to_pdf_html(md, &opts);
         assert!(html.contains("size: Letter landscape;"));
-        assert!(html.contains("margin: 12mm;"));
+        assert!(html.contains("margin: 15mm 12mm 18mm 20mm;"));
+        assert!(html.contains("<body class=\"is-preview\">"));
+        assert!(html.contains("pdf-preview-run-foot"));
         assert!(html.contains("<nav class=\"pdf-toc\">"));
         assert!(html.contains("<h1 id=\"pdf-h-0\">Title One</h1>"));
         assert!(html.contains("<a href=\"#pdf-h-1\">Sub Two</a>"));

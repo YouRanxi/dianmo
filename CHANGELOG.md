@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.8.28 — PDF 导出更新
+
+- 导出管线更新：`export::PdfHtmlOptions` / `pdf_html` 与 `/api/export/pdf`、`/api/export/pdf-preview` 同步调整，前端导出界面与 Android 打印入口一并跟进
+- 测试 102 → 103 项，0 失败
 ## 1.8.27 — 五项改进 + 直接导出 PDF
 
 - **全库全文搜索**：`POST /api/search/all`（root/case/word/regex/limit/perFile），复用 `mdcore::search` 逐文件匹配，跳过隐藏目录/`assets`/`.trash`，按命中数排序；前端搜索面板加「仅当前文档 / 全库」切换，点结果直接打开并跳到命中行。1 万行语料实测 10–50 ms（debug 构建）

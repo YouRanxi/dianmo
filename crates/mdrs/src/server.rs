@@ -143,6 +143,18 @@ impl Session {
 
     fn doc_title(engine: &Engine) -> String {
         if let Some(p) = engine.path() {
+            let raw = p.to_string_lossy();
+            if raw.starts_with("content://") {
+                let decoded = decode_percent(&raw);
+                let tail = decoded
+                    .rsplit_once("/document/")
+                    .map(|(_, r)| r)
+                    .unwrap_or(decoded.as_str());
+                let leaf = tail.rsplit(['/', ':']).find(|s| !s.is_empty()).unwrap_or("");
+                if !leaf.is_empty() {
+                    return leaf.to_string();
+                }
+            }
             return p
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
@@ -1550,7 +1562,8 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                         json!({ "error": "当前环境不支持服务端 PDF 导出" }).to_string(),
                     );
                 }
-                let opts = pdf_opts_from_json(&v, &s);
+                let mut opts = pdf_opts_from_json(&v, &s);
+                opts.preview = false;
                 let html = s.engine.pdf_html(&opts);
                 let raw_path = v
                     .get("path")
@@ -1634,16 +1647,28 @@ fn pdf_opts_from_json(v: &Value, s: &Session) -> mdcore::export::PdfHtmlOptions 
         .filter(|t| !t.is_empty())
         .map(|t| t.to_string())
         .or(Some(stem));
+    let base_margin = v.get("marginMm").and_then(Value::as_u64).unwrap_or(22).min(45) as u32;
+    let margin_side = |key: &str| -> u32 {
+        v.get(key)
+            .and_then(Value::as_u64)
+            .map(|n| n.min(45) as u32)
+            .unwrap_or(base_margin)
+    };
     mdcore::export::PdfHtmlOptions {
         title,
         page_size: v.get("pageSize").and_then(Value::as_str).unwrap_or("A4").to_string(),
         landscape: v.get("landscape").and_then(Value::as_bool).unwrap_or(false),
-        margin_mm: v.get("marginMm").and_then(Value::as_u64).unwrap_or(18) as u32,
+        margin_mm: base_margin,
+        margin_top_mm: margin_side("marginTop"),
+        margin_right_mm: margin_side("marginRight"),
+        margin_bottom_mm: margin_side("marginBottom"),
+        margin_left_mm: margin_side("marginLeft"),
         scale: v.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
         show_title: v.get("showTitle").and_then(Value::as_bool).unwrap_or(true),
         include_toc: v.get("includeToc").and_then(Value::as_bool).unwrap_or(false),
         header_footer: v.get("headerFooter").and_then(Value::as_bool).unwrap_or(true),
         allow_raw_html: v.get("allowRawHtml").and_then(Value::as_bool).unwrap_or(false),
+        preview: v.get("preview").and_then(Value::as_bool).unwrap_or(false),
         vendor_prefix: "/vendor".to_string(),
         date_text: v
             .get("date")
@@ -2104,4 +2129,18 @@ mod asset_tests {
         assert_eq!(code, 400);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn saf_content_uri_decodes_to_readable_doc_title() {
+        let mut eng = Engine::new("body");
+        eng.attach_path("content://com.android.externalstorage.documents/tree/primary%3A%E7%AC%94%E8%AE%B0/document/primary%3A%E7%AC%94%E8%AE%B0%2F%E5%BC%82%E5%B8%B8%E5%80%BC%E5%A4%84%E7%90%86.md");
+        assert_eq!(Session::doc_title(&eng), "异常值处理.md");
+        let s = Session::new(eng);
+        let opts = pdf_opts_from_json(&json!({ "marginTop": 25, "marginLeft": 15, "preview": true }), &s);
+        assert_eq!(opts.title.as_deref(), Some("异常值处理"));
+        assert_eq!(opts.margin_top_mm, 25);
+        assert_eq!(opts.margin_left_mm, 15);
+        assert_eq!(opts.margin_right_mm, 22);
+        assert!(opts.preview);
     }
