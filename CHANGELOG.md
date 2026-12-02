@@ -6,6 +6,11 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.44 — 内部笔记不再弹「选择保存位置」
+
+- 根因：桥接的 `/api/save` 只判断 `currentDocUri == null` 就打开 SAF 保存对话框。内部笔记（`files/notes/…`）从来不走 SAF，`currentDocUri` 永远为空，于是每次保存都被要求选位置
+- 修法：新增 `privateWritableFile(path)`——当引擎路径是绝对路径且位于应用私有目录内时，直接用 `writeFileText` 写入并 `mark-saved`；只有「未命名」或应用目录之外的文件才打开 SAF 选择器
+- `mark-saved` 与回填的 `state.path` 也按实际写入目标（URI 或私有文件路径）设置
 ## 1.8.43 — 默认外观改为「墨刻 · 纸张 · 朱红」
 
 - 根节点直接写 `data-ui-style="inkline" data-theme-style="paper" data-accent="crimson"`，冷启动零闪烁

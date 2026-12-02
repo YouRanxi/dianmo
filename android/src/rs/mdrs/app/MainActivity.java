@@ -511,6 +511,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    /// The file behind `path` when it lives inside our own directory, else null.
+    /// Those notes are written directly; the SAF picker only belongs to buffers
+    /// that have no file yet or files we do not own.
+    private File privateWritableFile(String path) {
+        if (path == null || path.isEmpty() || path.contains("://")) return null;
+        try {
+            File file = new File(path);
+            if (!file.isAbsolute()) return null;
+            String base = getFilesDir().getCanonicalPath();
+            if (!file.getCanonicalPath().startsWith(base)) return null;
+            return file;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private void pickSaveAs() {
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1543,28 +1559,40 @@ public class MainActivity extends Activity {
                 }
                 if ("/api/save".equals(path)) {
                     final Uri targetUri = currentDocUri;
-                    if (targetUri == null) {
-                        runOnUiThread(new Runnable() {
-                            @Override public void run() { pickSaveAs(); }
-                        });
-                        return "{\"pending\":true}";
-                    }
                     org.json.JSONObject boot;
                     org.json.JSONObject marked;
+                    String savedAs;
                     synchronized (docWriteLock) {
                         boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
-                        writeUriText(targetUri, boot.optString("text", ""));
+                        // A note in our own directory needs no SAF picker: we own
+                        // the file. Only an untitled buffer or a path outside the
+                        // app dir has to ask where to put it.
+                        String enginePath = boot.optJSONObject("state") != null
+                                ? boot.getJSONObject("state").optString("path", "") : "";
+                        File ownFile = privateWritableFile(enginePath);
+                        if (targetUri == null && ownFile == null) {
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() { pickSaveAs(); }
+                            });
+                            return "{\"pending\":true}";
+                        }
+                        if (targetUri != null) {
+                            writeUriText(targetUri, boot.optString("text", ""));
+                        } else {
+                            writeFileText(ownFile, boot.optString("text", ""));
+                        }
                         // the engine's /api/save clears the crash-recovery draft and the
                         // dirty flag; this bridge branch bypasses it, so do both here
                         nativeApi("POST", "/api/draft/discard", "{}");
+                        savedAs = targetUri != null ? targetUri.toString() : ownFile.getAbsolutePath();
                         marked = new org.json.JSONObject(nativeApi(
-                                "POST", "/api/mark-saved", "{\"path\":\"" + jsonEscape(targetUri.toString()) + "\"}"));
+                                "POST", "/api/mark-saved", "{\"path\":\"" + jsonEscape(savedAs) + "\"}"));
                     }
                     if (marked.optJSONObject("state") != null) {
                         boot.put("state", marked.getJSONObject("state"));
                     }
                     org.json.JSONObject state = boot.optJSONObject("state");
-                    if (state != null) state.put("path", targetUri.toString());
+                    if (state != null) state.put("path", savedAs);
                     boot.put("saved", currentDocName);
                     return boot.toString();
                 }
