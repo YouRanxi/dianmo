@@ -2691,6 +2691,7 @@
       if (root) body.root = root;
       body.limit = 200;
       body.perFile = 5;
+      setSearchSummary("正在全库搜索…");
       api("/api/search/all", body).then(renderAllResults);
       return;
     }
@@ -3266,7 +3267,7 @@
   // Settings is a multi-level sheet: the root page lists grouped rows, and rows
   // that carry "›" push onto a navigation stack inside the same dialog.
   var SET_PAGES = [
-    "appearance", "history", "trash", "clean", "keymap",
+    "appearance", "font-picker", "history", "trash", "clean", "keymap",
     "about", "changelog", "docs", "privacy", "license"
   ];
   var setPageStack = [];
@@ -3355,29 +3356,47 @@
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm;
   }
 
+  function renderDataEmpty(iconPath, title, sub) {
+    var wrap = el("div", "data-empty");
+    wrap.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + iconPath + '</svg>';
+    wrap.appendChild(el("div", "data-empty-title", title));
+    if (sub) wrap.appendChild(el("div", "data-empty-sub", sub));
+    return wrap;
+  }
+
   function loadSnapshots() {
     var box = document.getElementById("history-list");
     var docEl = document.getElementById("history-doc-name");
+    var badgeEl = document.getElementById("history-count-badge");
     if (!box) return;
     box.replaceChildren(el("div", "kmap-hint", "加载中…"));
     api("/api/snapshots", {}).then(function (r) {
       box.replaceChildren();
       var docPath = (r && typeof r.docPath === "string") ? r.docPath : "";
       var docTitle = (r && r.docTitle) || "";
-      if (docEl) docEl.textContent = "当前文档：" + (docTitle || defaultExportStem());
+      if (docEl) docEl.textContent = docTitle || defaultExportStem();
       var list = (r && r.snapshots) || [];
+      if (badgeEl) badgeEl.textContent = list.length ? (list.length + " 个版本") : "暂无";
       if (!list.length) {
-        box.appendChild(el("div", "kmap-hint", "暂无历史版本"));
+        box.appendChild(renderDataEmpty(
+          '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+          "暂无历史版本",
+          "保存当前文档后将自动生成快照"
+        ));
         return;
       }
+      var card = el("div", "set-card");
       list.forEach(function (s) {
         var row = el("div", "history-row");
         var info = el("div", "history-info");
+        var top = el("div", "history-top");
         var dt = formatSnapTime(s.time);
-        info.appendChild(el("div", "history-meta", (dt ? dt + " · " : "") + s.lines + " 行 / " + s.chars + " 字"));
+        top.appendChild(el("span", "history-meta", dt || ("版本 #" + s.id)));
+        top.appendChild(el("span", "history-stat", s.lines + " 行 · " + s.chars + " 字"));
+        info.appendChild(top);
         if (s.preview) info.appendChild(el("div", "history-preview", s.preview));
         row.appendChild(info);
-        var btn = el("button", "mini", "恢复此版本");
+        var btn = el("button", "data-action-btn", "恢复");
         btn.setAttribute("type", "button");
         btn.addEventListener("click", function () {
           if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
@@ -3400,8 +3419,9 @@
           });
         });
         row.appendChild(btn);
-        box.appendChild(row);
+        card.appendChild(row);
       });
+      box.appendChild(card);
     });
   }
 
@@ -5071,21 +5091,33 @@
 
   function loadTrash() {
     var box = document.getElementById("trash-list");
+    var badgeEl = document.getElementById("trash-count-badge");
+    var emptyAction = document.getElementById("btn-empty-trash");
     if (!box) return;
     box.replaceChildren(el("div", "kmap-hint", "加载中…"));
     api("/api/trash", {}).then(function (r) {
       box.replaceChildren();
       var list = (r && r.items) || [];
+      if (badgeEl) badgeEl.textContent = list.length ? (list.length + " 项") : "空";
+      if (emptyAction) emptyAction.classList.toggle("is-hidden", !list.length);
       if (!list.length) {
-        box.appendChild(el("div", "kmap-hint", "回收站是空的"));
+        box.appendChild(renderDataEmpty(
+          '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+          "回收站为空",
+          "删除的笔记会暂存于此"
+        ));
         return;
       }
+      var card = el("div", "set-card");
       list.forEach(function (item) {
-        var row = el("div", "kmap-row");
+        var row = el("div", "data-row");
+        var main = el("div", "data-row-main");
+        main.appendChild(el("div", "data-row-title", item.name));
         var when = item.time ? trashDate(item.time) : "";
-        row.appendChild(el("span", "kmap-label", item.name + (when ? "  ·  删除于 " + when : "")));
+        if (when) main.appendChild(el("div", "data-row-sub", "删除于 " + when));
+        row.appendChild(main);
         if (item.time) row.title = new Date(item.time * 1000).toLocaleString();
-        var back = el("button", "mini", "恢复");
+        var back = el("button", "data-action-btn", "恢复");
         back.setAttribute("type", "button");
         back.addEventListener("click", function () {
           var dir = state.folder || "";
@@ -5094,11 +5126,13 @@
             if (res && res.error) { alert(res.error); return; }
             loadTrash();
             refreshFolder(dir);
+            if (typeof showToast === "function") showToast("已恢复 " + item.name);
           });
         });
         row.appendChild(back);
-        box.appendChild(row);
+        card.appendChild(row);
       });
+      box.appendChild(card);
     });
   }
 
@@ -5108,9 +5142,8 @@
       if (!window.confirm("永久删除回收站里的全部内容？")) return;
       api("/api/trash/empty", {}).then(function (r) {
         loadTrash();
-        if (r && typeof r.removed === "number") {
-          var hint = document.getElementById("trash-list");
-          if (hint) hint.insertBefore(el("div", "kmap-hint", "已清除 " + r.removed + " 项"), hint.firstChild);
+        if (r && typeof r.removed === "number" && typeof showToast === "function") {
+          showToast("已永久删除 " + r.removed + " 项");
         }
       });
     });
@@ -5598,6 +5631,36 @@
     });
   }
 
+  function formatSpeed(bps) {
+    if (!bps || bps <= 0) return "";
+    if (bps >= 1048576) return (bps / 1048576).toFixed(1) + " MB/s";
+    if (bps >= 1024) return Math.round(bps / 1024) + " KB/s";
+    return Math.round(bps) + " B/s";
+  }
+
+  function showDownloadProgressDialog(version, initialText) {
+    showDialog({
+      title: "正在下载 " + (version || "新版本"),
+      body: initialText || "正在测速选择最快线路…",
+      actions: [
+        {
+          label: "后台下载",
+          primary: true,
+          onClick: function () { showToast("已转入后台下载，可在通知栏查看进度"); }
+        },
+        {
+          label: "取消下载",
+          onClick: function () {
+            if (nativeBridge && nativeBridge.cancelUpdateDownload) {
+              nativeBridge.cancelUpdateDownload();
+            }
+          }
+        }
+      ]
+    });
+    setDialogProgress(0);
+  }
+
   function startUpdateDownload(r) {
     var url = embedMode ? r.apk : r.exe;
     if (!url) url = r.url || "https://github.com/YouRanxi/dianmo/releases";
@@ -5617,12 +5680,7 @@
         list = list.concat(mirrors);
       }
       if (!list.length && url) list.push(url);
-      showDialog({
-        title: "正在下载 " + (r.latest || "新版本"),
-        body: "准备中…",
-        actions: []
-      });
-      setDialogProgress(0);
+      showDownloadProgressDialog(r.latest || "新版本", "正在测速选择最快线路…");
       var name = "dianmo-" + (r.latest || "latest") + ".apk";
       if (nativeBridge.installUpdateUrls) {
         // several mirrors + a checksum: a truncated download is retried instead
@@ -5657,12 +5715,21 @@
     showToast("已是最新（" + (r.latest || state.version) + "）");
   }
 
-  window.__mdrsUpdateProgress = function (done, total) {
+  window.__mdrsUpdateProgress = function (done, total, speedBps, route) {
     var text = document.querySelector("#dialog-body .dialog-text");
     if (!text) return;
-    var pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    text.textContent = "正在下载… " + (total > 0 ? pct + "%  ·  " + (done / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB" : done + " 字节");
-    setDialogProgress(total > 0 ? done / total : 0);
+    var routePart = route ? (route + " · ") : "";
+    var spd = formatSpeed(speedBps);
+    var spdPart = spd ? (" · " + spd) : "";
+    if (total > 0) {
+      var pct = Math.min(100, Math.round((done / total) * 100));
+      text.textContent = routePart + pct + "% · " + (done / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB" + spdPart;
+      setDialogProgress(done / total);
+    } else if (done > 0) {
+      text.textContent = routePart + "已下载 " + (done / 1048576).toFixed(1) + " MB" + spdPart;
+    } else if (route) {
+      text.textContent = route + "…";
+    }
   };
 
   function setDialogProgress(ratio) {
@@ -5674,11 +5741,25 @@
   }
 
   window.__mdrsToast = showToast;
+  window.__mdrsUpdateCancelled = function () {
+    hideDialog();
+    showToast("已取消更新下载");
+  };
   window.__mdrsUpdateFailed = function (msg) {
     showDialog({ title: "下载失败", body: msg || "网络不可用", actions: [{ label: "好", primary: true }] });
   };
 
   function checkUpdate() {
+    if (nativeBridge && nativeBridge.updateDownloadState) {
+      try {
+        var st = JSON.parse(nativeBridge.updateDownloadState() || "{}");
+        if (st && st.running) {
+          showDownloadProgressDialog(st.version || "新版本", "正在后台下载…");
+          window.__mdrsUpdateProgress(st.done || 0, st.total || -1, st.speedBps || 0, st.route || "");
+          return;
+        }
+      } catch (e) {}
+    }
     if (!checkUpdateBtn || checkUpdateBtn.disabled) return;
     checkUpdateBtn.disabled = true;
     if (updateStatusValEl) updateStatusValEl.textContent = "检查中…";
@@ -6186,50 +6267,139 @@
     try { localStorage.setItem("mdrs.readScale", String(v)); } catch (e) {}
   }
 
-  var UI_FONTS = {
-    system: '-apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
-    sans: '"Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif',
-    serif: '"Iowan Old Style", Georgia, "Songti SC", "Noto Serif CJK SC", serif',
-    rounded: '"SF Pro Rounded", "Hiragino Maru Gothic ProN", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
-  };
-  var TEXT_FONTS = {
-    theme: "",
-    serif: '"Iowan Old Style", Georgia, "Songti SC", "Noto Serif CJK SC", "SimSun", serif',
-    sans: '-apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif',
-    kai: '"Kaiti SC", "STKaiti", "KaiTi", "FangSong", serif',
-    mono: 'var(--mono)'
-  };
-  var MONO_FONTS = {
-    "default": '"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace',
-    system: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-    classic: '"Courier New", "Noto Sans Mono CJK SC", Consolas, monospace'
+  var LXGW_STACK = '"LXGW WenKai Screen", "LXGW WenKai", "霞鹜文楷", "Kaiti SC", "STKaiti", "KaiTi", serif';
+  var FONT_CATALOG = {
+    ui: [
+      { id: "system", name: "系统默认", desc: "跟随设备默认无衬线界面字体", css: '-apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif', sample: "设置 · 大纲 · 搜索与文件目录" },
+      { id: "lxgw", name: "霞鹜文楷", badge: "推荐", desc: "温润清秀的开源中文楷体，兼顾界面美感与易读性", css: LXGW_STACK, sample: "一砚轻墨写尽思绪 · 点墨 Markdown" },
+      { id: "sans", name: "现代无衬线", desc: "清晰凝练的现代几何黑体", css: '"Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif', sample: "简洁利落的现代笔记工作区" },
+      { id: "serif", name: "优雅衬线", desc: "古典报刊与图书式的典雅排版", css: '"Iowan Old Style", Georgia, "Songti SC", "Noto Serif CJK SC", serif', sample: "纸墨相映的古典阅读气质" },
+      { id: "rounded", name: "柔和圆体", desc: "笔画圆润舒展，视觉更显轻松", css: '"SF Pro Rounded", "Hiragino Maru Gothic ProN", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif', sample: "轻盈舒适的日常记录界面" }
+    ],
+    text: [
+      { id: "theme", name: "跟随主题", desc: "随当前配色风格自动匹配最适合的正文字体", css: "", sample: "跟随「纸张 / 中性 / 海洋 / 高对比」主题切换字体" },
+      { id: "lxgw", name: "霞鹜文楷", badge: "推荐", desc: "开源纸书手写楷体，长文阅读柔和不刺眼", css: LXGW_STACK, sample: "春山如笑，静室闻香；于方寸屏幕间铺展一页暖纸。" },
+      { id: "serif", name: "宋体衬线", desc: "传统书籍印刷感，适合长篇笔记与论文", css: '"Iowan Old Style", Georgia, "Songti SC", "Noto Serif CJK SC", "SimSun", serif', sample: "字句疏朗有度，保有纸质书卷的阅读韵味。" },
+      { id: "sans", name: "黑体无衬线", desc: "横向平直清晰，屏幕小字号依旧锐利", css: '-apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif', sample: "结构明晰，适合技术文档与高密度清单。" },
+      { id: "kai", name: "系统楷体", desc: "调用设备本地预装楷体字库", css: '"Kaiti SC", "STKaiti", "KaiTi", "FangSong", serif', sample: "墨色浓淡相宜，兼具手写笔记的温度。" },
+      { id: "mono", name: "等宽正文", desc: "所有字符等宽对齐，专注纯文本节奏", css: 'var(--mono)', sample: "Every character aligns on a crisp fixed grid." }
+    ],
+    mono: [
+      { id: "jetbrains", name: "JetBrains Mono", badge: "内置", desc: "为编程与代码块优化，高字怀、易区分 0/O 与 1/l/I", css: '"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace', sample: "fn render(n: usize) -> bool { n != 0 && true }" },
+      { id: "system", name: "系统等宽", desc: "遵循设备原生终端等宽字体", css: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', sample: "const view = parseBlocks(doc, range);" },
+      { id: "classic", name: "经典等宽", desc: "老派打字机与经典控制台质感", css: '"Courier New", "Noto Sans Mono CJK SC", Consolas, monospace', sample: "SELECT id, title FROM notes WHERE dirty = 0;" }
+    ]
   };
 
-  var fontUiSel = document.getElementById("font-ui-sel");
-  var fontTextSel = document.getElementById("font-text-sel");
-  var fontMonoSel = document.getElementById("font-mono-sel");
+  var lxgwLoaded = false;
+  function ensureLxgwWebfont() {
+    if (lxgwLoaded) return;
+    lxgwLoaded = true;
+    var urls = [
+      "https://npm.elemecdn.com/lxgw-wenkai-screen-webfont@1.7.0/style.css",
+      "https://cdn.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.7.0/style.css",
+      "https://fastly.jsdelivr.net/npm/lxgw-wenkai-screen-webfont@1.7.0/style.css"
+    ];
+    var tryLoad = function (idx) {
+      if (idx >= urls.length) return;
+      var link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = urls[idx];
+      link.onerror = function () {
+        if (link.parentNode) link.parentNode.removeChild(link);
+        tryLoad(idx + 1);
+      };
+      document.head.appendChild(link);
+    };
+    tryLoad(0);
+  }
+
+  var fontPrefs = { ui: "system", text: "theme", mono: "jetbrains" };
+
+  function findFontItem(kind, id) {
+    var list = FONT_CATALOG[kind] || [];
+    var norm = (kind === "mono" && id === "default") ? "jetbrains" : id;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === norm) return list[i];
+    }
+    return list[0];
+  }
 
   function applyFontPrefs(kind, val) {
+    var item = findFontItem(kind, val);
+    if (!item) return;
+    fontPrefs[kind] = item.id;
+    if (item.id === "lxgw") ensureLxgwWebfont();
     var rootStyle = document.documentElement.style;
     if (kind === "ui") {
-      var kUi = Object.prototype.hasOwnProperty.call(UI_FONTS, val) ? val : "system";
-      if (kUi === "system") rootStyle.removeProperty("--ui");
-      else rootStyle.setProperty("--ui", UI_FONTS[kUi]);
-      if (fontUiSel) fontUiSel.value = kUi;
-      try { localStorage.setItem("mdrs.fontUi", kUi); } catch (e) {}
+      if (item.id === "system") rootStyle.removeProperty("--ui");
+      else rootStyle.setProperty("--ui", item.css);
+      try { localStorage.setItem("mdrs.fontUi", item.id); } catch (e) {}
     } else if (kind === "text") {
-      var kText = Object.prototype.hasOwnProperty.call(TEXT_FONTS, val) ? val : "theme";
-      if (kText === "theme") rootStyle.removeProperty("--text");
-      else rootStyle.setProperty("--text", TEXT_FONTS[kText]);
-      if (fontTextSel) fontTextSel.value = kText;
-      try { localStorage.setItem("mdrs.fontText", kText); } catch (e) {}
+      if (item.id === "theme") rootStyle.removeProperty("--text");
+      else rootStyle.setProperty("--text", item.css);
+      try { localStorage.setItem("mdrs.fontText", item.id); } catch (e) {}
     } else if (kind === "mono") {
-      var kMono = Object.prototype.hasOwnProperty.call(MONO_FONTS, val) ? val : "default";
-      if (kMono === "default") rootStyle.removeProperty("--mono");
-      else rootStyle.setProperty("--mono", MONO_FONTS[kMono]);
-      if (fontMonoSel) fontMonoSel.value = kMono;
-      try { localStorage.setItem("mdrs.fontMono", kMono); } catch (e) {}
+      if (item.id === "jetbrains") rootStyle.removeProperty("--mono");
+      else rootStyle.setProperty("--mono", item.css);
+      try { localStorage.setItem("mdrs.fontMono", item.id); } catch (e) {}
     }
+    var chip = document.getElementById("val-font-" + kind);
+    if (chip) {
+      chip.textContent = item.name;
+      chip.style.fontFamily = item.css || "";
+    }
+  }
+
+  var activeFontPickerKind = "ui";
+  var FONT_PICKER_META = {
+    ui: { title: "选择界面字体", hint: "实时预览各字体用于菜单、标题栏与按钮的效果，点击即可应用" },
+    text: { title: "选择正文字体", hint: "实时预览各字体用于 Markdown 编辑与长文阅读的效果" },
+    mono: { title: "选择等宽字体", hint: "用于代码块、行内代码、表格与源码模式；JetBrains Mono 已内置离线支持" }
+  };
+
+  function renderFontPicker(kind) {
+    activeFontPickerKind = kind;
+    var listEl = document.getElementById("font-picker-list");
+    var hintEl = document.getElementById("font-picker-hint");
+    if (!listEl) return;
+    var meta = FONT_PICKER_META[kind] || FONT_PICKER_META.ui;
+    if (hintEl) hintEl.textContent = meta.hint;
+    listEl.replaceChildren();
+    var items = FONT_CATALOG[kind] || [];
+    var current = fontPrefs[kind];
+    items.forEach(function (item) {
+      var on = item.id === current;
+      var card = el("button", "font-card" + (on ? " is-on" : ""));
+      card.setAttribute("type", "button");
+
+      var head = el("div", "font-card-head");
+      var title = el("span", "font-card-title", item.name);
+      if (item.css) title.style.fontFamily = item.css;
+      head.appendChild(title);
+      if (item.badge) head.appendChild(el("span", "font-card-badge", item.badge));
+      head.appendChild(el("span", "font-card-check", on ? "✓" : ""));
+      card.appendChild(head);
+
+      if (item.desc) card.appendChild(el("div", "font-card-desc", item.desc));
+      var sample = el("div", "font-card-sample", item.sample);
+      if (item.css) sample.style.fontFamily = item.css;
+      card.appendChild(sample);
+
+      card.addEventListener("click", function () {
+        applyFontPrefs(kind, item.id);
+        renderFontPicker(kind);
+        showToast("已切换为「" + item.name + "」");
+      });
+      listEl.appendChild(card);
+    });
+  }
+
+  function openFontPicker(kind) {
+    if (kind === "ui" || kind === "text") ensureLxgwWebfont();
+    var meta = FONT_PICKER_META[kind] || FONT_PICKER_META.ui;
+    renderFontPicker(kind);
+    openSetPage("font-picker", meta.title);
   }
 
   function applySpellcheck(on) {
@@ -6246,13 +6416,13 @@
     var savedSpell = null;
     var savedUiFont = "system";
     var savedTextFont = "theme";
-    var savedMonoFont = "default";
+    var savedMonoFont = "jetbrains";
     try {
       savedScale = Number(localStorage.getItem("mdrs.readScale")) || 1;
       savedSpell = localStorage.getItem("mdrs.spellcheck");
       savedUiFont = localStorage.getItem("mdrs.fontUi") || "system";
       savedTextFont = localStorage.getItem("mdrs.fontText") || "theme";
-      savedMonoFont = localStorage.getItem("mdrs.fontMono") || "default";
+      savedMonoFont = localStorage.getItem("mdrs.fontMono") || "jetbrains";
     } catch (e) {}
     applyFontPrefs("ui", savedUiFont);
     applyFontPrefs("text", savedTextFont);
@@ -6262,21 +6432,16 @@
     else applySpellcheck(savedSpell === "1");
   })();
 
-  if (fontUiSel) {
-    fontUiSel.addEventListener("change", function () { applyFontPrefs("ui", fontUiSel.value); });
-  }
-  if (fontTextSel) {
-    fontTextSel.addEventListener("change", function () { applyFontPrefs("text", fontTextSel.value); });
-  }
-  if (fontMonoSel) {
-    fontMonoSel.addEventListener("change", function () { applyFontPrefs("mono", fontMonoSel.value); });
-  }
+  ["ui", "text", "mono"].forEach(function (kind) {
+    var btn = document.getElementById("btn-font-" + kind);
+    if (btn) btn.addEventListener("click", function () { openFontPicker(kind); });
+  });
   var resetAppearanceBtn = document.getElementById("btn-reset-appearance");
   if (resetAppearanceBtn) {
     resetAppearanceBtn.addEventListener("click", function () {
       applyFontPrefs("ui", "system");
       applyFontPrefs("text", "theme");
-      applyFontPrefs("mono", "default");
+      applyFontPrefs("mono", "jetbrains");
       applyReadScale(1);
       showToast("已恢复默认字体与字号");
     });
@@ -6849,19 +7014,35 @@
   var cleanBtn = document.getElementById("btn-clean-assets");
   if (cleanBtn) {
     cleanBtn.addEventListener("click", function () {
+      if (cleanBtn.disabled) return;
+      cleanBtn.disabled = true;
+      var origLabel = cleanBtn.textContent;
+      cleanBtn.textContent = "正在扫描…";
       var resEl = document.getElementById("clean-result");
-      if (resEl) resEl.textContent = "正在扫描…";
+      if (resEl) {
+        resEl.textContent = "正在扫描无用图片…";
+        resEl.className = "clean-result";
+      }
       api("/api/assets/clean", {}).then(function (r) {
+        cleanBtn.disabled = false;
+        cleanBtn.textContent = origLabel;
         if (!resEl) return;
         if (!r || r.error) {
           resEl.textContent = "清理失败：" + ((r && r.error) || "未知错误");
-          resEl.className = "kmap-hint is-error";
+          resEl.className = "clean-result is-error";
         } else if (!r.removed || !r.removed.length) {
-          resEl.textContent = "检查完毕：没有发现无用图片。";
-          resEl.className = "kmap-hint is-ok";
+          resEl.textContent = "检查完毕：未发现未被引用的图片。";
+          resEl.className = "clean-result is-ok";
         } else {
           resEl.textContent = "已清理 " + r.removed.length + " 张无用图片：" + r.removed.join(", ");
-          resEl.className = "kmap-hint is-ok";
+          resEl.className = "clean-result is-ok";
+        }
+      }).catch(function () {
+        cleanBtn.disabled = false;
+        cleanBtn.textContent = origLabel;
+        if (resEl) {
+          resEl.textContent = "清理失败：请求异常";
+          resEl.className = "clean-result is-error";
         }
       });
     });

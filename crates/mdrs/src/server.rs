@@ -44,6 +44,8 @@ const FONTS: &[(&str, &[u8])] = &[
     ("KaTeX_Size3-Regular.woff2", include_bytes!("../../../frontend/vendor/fonts/KaTeX_Size3-Regular.woff2")),
     ("KaTeX_Size4-Regular.woff2", include_bytes!("../../../frontend/vendor/fonts/KaTeX_Size4-Regular.woff2")),
     ("KaTeX_Typewriter-Regular.woff2", include_bytes!("../../../frontend/vendor/fonts/KaTeX_Typewriter-Regular.woff2")),
+    ("JetBrainsMono-Regular.woff2", include_bytes!("../../../frontend/vendor/fonts/JetBrainsMono-Regular.woff2")),
+    ("JetBrainsMono-Bold.woff2", include_bytes!("../../../frontend/vendor/fonts/JetBrainsMono-Bold.woff2")),
 ];
 
 fn font_bytes(name: &str) -> Option<&'static [u8]> {
@@ -1182,7 +1184,13 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                         .map(|l| l.trim())
                         .find(|l| !l.is_empty())
                         .unwrap_or("");
-                    let cleaned = first.trim_start_matches(['#', '>', '-', '*', ' ']).trim();
+                    let cleaned_raw = first.trim_start_matches(['#', '>', '-', '*', ' ']).trim();
+                    let stripped = cleaned_raw
+                        .replace("**", "")
+                        .replace("__", "")
+                        .replace("~~", "")
+                        .replace('`', "");
+                    let cleaned = stripped.trim_matches('*').trim();
                     let mut preview: String = cleaned.chars().take(48).collect();
                     if cleaned.chars().count() > 48 {
                         preview.push('…');

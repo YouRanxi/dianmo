@@ -131,18 +131,19 @@ public class MainActivity extends Activity {
     private FrameLayout webHost;
     private Uri currentDocUri;
     private String currentDocName = "";
+    public static final String ACTION_INSTALL_UPDATE = "rs.mdrs.app.action.INSTALL_UPDATE";
+    public static final String EXTRA_APK_NAME = "apkName";
     private static final int REQ_OPEN = 41;
     private static final int REQ_SAVE = 42;
     private static final int REQ_TREE = 43;
     private static final int REQ_INSTALL_PERMISSION = 44;
     private static final int REQ_EXPORT = 45;
     private static final int REQ_EXPORT_PDF = 46;
+    private static final int REQ_NOTIF_PERM = 47;
     private String pendingExportText;
     private File pendingExportPdfFile;
-    private String pendingUpdateUrl;
-    private String pendingUpdateVersion;
-    private String pendingUpdateSha;
     private java.io.File pendingInstallFile;
+    private volatile boolean activityResumed = false;
     private boolean webReady = false;
     private Uri pendingOpenUri;
     private String pendingOpenText;
@@ -211,7 +212,33 @@ public class MainActivity extends Activity {
             handleIntent(getIntent());
         }
         if (prefs().getBoolean("autoUpdateCheck", true)) {
-            long last = prefs().getLong("lastUpdateCheck", 0L);
+            UpdateDownloadService.setListener(new UpdateDownloadService.Listener() {
+            @Override
+            public void onProgress(long done, long total, long speedBps, String route) {
+                updateProgress(done, total, speedBps, route);
+            }
+
+            @Override
+            public void onComplete(final File apk, String version) {
+                if (activityResumed) {
+                    android.app.NotificationManager nm =
+                            (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                    if (nm != null) nm.cancel(UpdateDownloadService.NOTIF_DONE_ID);
+                    openInstaller(apk);
+                }
+            }
+
+            @Override
+            public void onError(String msg) {
+                updateFailed(msg);
+            }
+
+            @Override
+            public void onCancelled() {
+                updateCancelled();
+            }
+        });
+        long last = prefs().getLong("lastUpdateCheck", 0L);
             if (System.currentTimeMillis() - last > 24L * 60 * 60 * 1000) {
                 prefs().edit().putLong("lastUpdateCheck", System.currentTimeMillis()).apply();
                 checkUpdateInBackground(false);
@@ -538,6 +565,21 @@ public class MainActivity extends Activity {
     private void handleIntent(Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
+        if (ACTION_INSTALL_UPDATE.equals(action)) {
+            String apkName = intent.getStringExtra(EXTRA_APK_NAME);
+            if (apkName != null && !apkName.isEmpty() && !apkName.contains("/") && !apkName.contains("..")) {
+                android.app.NotificationManager nm =
+                        (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm != null) nm.cancel(UpdateDownloadService.NOTIF_DONE_ID);
+                File apk = new File(new File(getCacheDir(), "updates"), apkName);
+                if (apk.isFile()) {
+                    openInstaller(apk);
+                } else {
+                    toast("安装包已失效，请重新下载");
+                }
+            }
+            return;
+        }
         Uri uri = null;
         if (Intent.ACTION_VIEW.equals(action)) {
             uri = intent.getData();
@@ -599,20 +641,6 @@ public class MainActivity extends Activity {
 
     private static final String REPO = "YouRanxi/dianmo";
 
-    /// Third-party proxies that mirror GitHub release assets. They are content
-    //  delivery only: a mirrored APK must match the published SHA-256.
-    private static final String[] UPDATE_MIRRORS = {
-            "https://gh-proxy.com/", "https://ghfast.top/"
-    };
-
-    /// Hosts an update may be downloaded from. The URL comes from GitHub's API,
-    //  but a compromised response must not be able to fetch an APK from
-    //  somewhere else.
-    private static final String[] UPDATE_HOSTS = {
-            "github.com", "objects.githubusercontent.com",
-            "github-releases.githubusercontent.com", "gh-proxy.com", "ghfast.top"
-    };
-
     private boolean canInstallPackages() {
         return android.os.Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
     }
@@ -630,31 +658,46 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static String hostOf(String url) {
-        try {
-            String h = new java.net.URL(url).getHost();
-            return h == null ? "" : h.toLowerCase(java.util.Locale.ROOT);
-        } catch (Throwable t) {
-            return "";
+    private void ensureNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            try {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF_PERM);
+            } catch (Throwable ignored) {
+            }
         }
+    }
+
+    private void startBackgroundUpdateDownload(String[] urls, String name, String version, String sha256) {
+        ensureNotificationPermission();
+        Intent svc = new Intent(this, UpdateDownloadService.class);
+        svc.setAction(UpdateDownloadService.ACTION_START);
+        svc.putExtra(UpdateDownloadService.EXTRA_URLS, urls);
+        svc.putExtra(UpdateDownloadService.EXTRA_NAME, name);
+        svc.putExtra(UpdateDownloadService.EXTRA_VERSION, version);
+        svc.putExtra(UpdateDownloadService.EXTRA_SHA256, sha256);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(svc);
+            } else {
+                startService(svc);
+            }
+        } catch (Throwable t) {
+            updateFailed("无法启动后台下载：" + t.getMessage());
+        }
+    }
+
+    private static String hostOf(String url) {
+        return UpdateDownloadService.hostOf(url);
     }
 
     private static boolean isAllowedUpdateUrl(String url) {
-        if (url == null || !url.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) return false;
-        String host = hostOf(url);
-        if (host.isEmpty()) return false;
-        for (String h : UPDATE_HOSTS) {
-            if (host.equals(h) || host.endsWith("." + h)) return true;
-        }
-        return false;
+        return UpdateDownloadService.isAllowedUpdateUrl(url);
     }
 
-    /// True for the hosts GitHub itself serves release bytes from. A file from
-    //  one of these can be trusted without a digest (TLS to GitHub); a mirror
-    //  copy cannot.
     private static boolean isGithubOwnedHost(String host) {
-        return host.equals("github.com") || host.endsWith(".github.com")
-                || host.equals("githubusercontent.com") || host.endsWith(".githubusercontent.com");
+        return UpdateDownloadService.isGithubOwnedHost(host);
     }
 
     /// The version the app reports and compares against releases.
@@ -691,30 +734,60 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    /** Blocking GitHub release lookup; called off the UI thread. */
-    private String fetchUpdateJson() {
-        String current = appVersion();
+    private String fetchJsonUrl(String rawUrl) throws Exception {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL("https://api.github.com/repos/" + REPO + "/releases/latest");
+            URL url = new URL(rawUrl);
             conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(6000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(5000);
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("User-Agent", "dianmo-android");
             int code = conn.getResponseCode();
-            if (code != 200) {
-                android.util.Log.w("dianmo", "update: HTTP " + code);
-                return new org.json.JSONObject().put("current", current)
-                        .put("error", "HTTP " + code).toString();
-            }
+            if (code != 200) throw new java.io.IOException("HTTP " + code);
             java.io.InputStream in = conn.getInputStream();
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             byte[] chunk = new byte[8192];
             int n;
             while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
             in.close();
-            org.json.JSONObject v = new org.json.JSONObject(new String(buf.toByteArray(), StandardCharsets.UTF_8));
+            return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /** Blocking GitHub release lookup; called off the UI thread. */
+    private String fetchUpdateJson() {
+        String current = appVersion();
+        String direct = "https://api.github.com/repos/" + REPO + "/releases/latest";
+        String body = null;
+        String lastErr = "网络不可用";
+        try {
+            body = fetchJsonUrl(direct);
+        } catch (Throwable t) {
+            if (t.getMessage() != null && !t.getMessage().isEmpty()) lastErr = t.getMessage();
+            for (String m : UpdateDownloadService.UPDATE_MIRRORS) {
+                try {
+                    body = fetchJsonUrl(m + direct);
+                    if (body != null && !body.isEmpty()) break;
+                } catch (Throwable mt) {
+                    if (mt.getMessage() != null && !mt.getMessage().isEmpty()) lastErr = mt.getMessage();
+                }
+            }
+        }
+        if (body == null || body.isEmpty()) {
+            android.util.Log.w("dianmo", "update failed: " + lastErr);
+            try {
+                return new org.json.JSONObject().put("current", current)
+                        .put("error", lastErr).toString();
+            } catch (Exception ignored) {
+                return "{\"current\":\"" + current + "\"}";
+            }
+        }
+        try {
+            org.json.JSONObject v = new org.json.JSONObject(body);
             String latest = v.optString("tag_name", "").replaceFirst("^v", "");
             String apk = "";
             String sha = "";
@@ -739,21 +812,19 @@ public class MainActivity extends Activity {
             out.put("apk", apk);
             out.put("apkSha256", sha);
             org.json.JSONArray mirrors = new org.json.JSONArray();
-            for (String m : UPDATE_MIRRORS) { if (!apk.isEmpty()) mirrors.put(m + apk); }
+            for (String m : UpdateDownloadService.UPDATE_MIRRORS) { if (!apk.isEmpty()) mirrors.put(m + apk); }
             out.put("apkMirrors", mirrors);
             out.put("notes", v.optString("body", ""));
             out.put("source", "github");
             return out.toString();
         } catch (Throwable t) {
-            android.util.Log.e("dianmo", "update failed", t);
+            android.util.Log.e("dianmo", "update parse failed", t);
             try {
                 return new org.json.JSONObject().put("current", current)
-                        .put("error", t.getMessage() == null ? "网络不可用" : t.getMessage()).toString();
+                        .put("error", t.getMessage() == null ? "响应解析失败" : t.getMessage()).toString();
             } catch (Exception ignored) {
                 return "{\"current\":\"" + current + "\"}";
             }
-        } finally {
-            if (conn != null) conn.disconnect();
         }
     }
 
@@ -786,6 +857,8 @@ public class MainActivity extends Activity {
         final String page = j.optString("url", "https://github.com/" + REPO + "/releases");
         final String apkUrl = j.optString("apk", "");
         final String latest = j.optString("latest");
+        final String sha256 = j.optString("apkSha256", "");
+        final org.json.JSONArray mirrorArr = j.optJSONArray("apkMirrors");
         String notes = j.optString("notes", "");
         if (notes.length() > 400) notes = notes.substring(0, 400) + "…";
         AlertDialog.Builder b = new AlertDialog.Builder(this)
@@ -796,7 +869,25 @@ public class MainActivity extends Activity {
             b.setPositiveButton("下载并安装", new DialogInterface.OnClickListener() {
                 @Override
                 public void onClick(DialogInterface dialog, int which) {
-                    downloadAndInstall(apkUrl, latest, j.optString("apkSha256", ""));
+                    ArrayList<String> candidates = new ArrayList<String>();
+                    boolean hasHash = sha256 != null && !sha256.trim().isEmpty();
+                    if (hasHash && mirrorArr != null) {
+                        for (int i = 0; i < mirrorArr.length(); i++) {
+                            String m = mirrorArr.optString(i, "");
+                            if (!m.isEmpty()) candidates.add(m);
+                        }
+                    }
+                    candidates.add(apkUrl);
+                    if (!hasHash && mirrorArr != null) {
+                        for (int i = 0; i < mirrorArr.length(); i++) {
+                            String m = mirrorArr.optString(i, "");
+                            if (!m.isEmpty()) candidates.add(m);
+                        }
+                    }
+                    String name = "dianmo-" + (latest == null || latest.isEmpty() ? "latest" : latest) + ".apk";
+                    startBackgroundUpdateDownload(
+                            candidates.toArray(new String[0]), name, latest, sha256);
+                    toast("已开始后台下载，可在通知栏查看进度");
                 }
             });
             b.setNeutralButton("浏览器打开", new DialogInterface.OnClickListener() {
@@ -820,102 +911,6 @@ public class MainActivity extends Activity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Throwable ignored) {
-        }
-    }
-
-    /// Download the release APK into the app cache and hand it to the system
-    /// installer. Android still shows its own "install?" confirmation: silent
-    /// installs need device-owner or root, which this app does not ask for.
-    ///
-    /// Shares one downloader with the WebView path, so the native dialog also
-    /// verifies the published SHA-256 instead of trusting whatever arrived.
-    private void downloadAndInstall(final String url, final String version, final String sha256) {
-        if (!isAllowedUpdateUrl(url)) {
-            toast("更新地址无效");
-            return;
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-            pendingUpdateUrl = url;
-            pendingUpdateVersion = version;
-            pendingUpdateSha = sha256;
-            try {
-                Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getPackageName()));
-                startActivity(i);
-                Toast.makeText(this, "允许「安装未知应用」后会自动继续", Toast.LENGTH_LONG).show();
-            } catch (Throwable t) {
-                Toast.makeText(this, "请在系统设置中允许安装未知应用后重试", Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
-
-        final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
-        pd.setTitle("正在下载 " + version);
-        pd.setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL);
-        pd.setMax(100);
-        pd.setCancelable(false);
-        try {
-            pd.show();
-        } catch (Throwable ignored) {
-            return;
-        }
-
-        final Progress sink = new Progress() {
-            @Override public void onProgress(final long done, final long total) {
-                if (total <= 0) return;
-                final int pct = (int) (done * 100 / total);
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (!alive() || !pd.isShowing()) return;
-                        pd.setProgress(pct);
-                    }
-                });
-            }
-        };
-
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                java.io.File apk = null;
-                String error = "下载失败，请检查网络后重试";
-                try {
-                    apk = fetchApk(url, "dianmo-" + (version == null ? "" : version), sha256, sink);
-                    if (apk == null) error = "文件校验失败，已丢弃下载";
-                } catch (Throwable t) {
-                    apk = null;
-                    if (t.getMessage() != null) error = "下载失败：" + t.getMessage();
-                }
-                final java.io.File ready = apk;
-                final String why = error;
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!alive()) return;
-                        try { pd.dismiss(); } catch (Throwable ignored) {}
-                        if (ready == null) {
-                            Toast.makeText(MainActivity.this, why, Toast.LENGTH_LONG).show();
-                        } else {
-                            installApk(ready);
-                        }
-                    }
-                });
-            }
-        }).start();
-    }
-
-    private void installApk(java.io.File apk) {
-        try {
-            Uri uri = new Uri.Builder()
-                    .scheme("content")
-                    .authority(UpdateProvider.AUTHORITY)
-                    .appendPath(apk.getName())
-                    .build();
-            Intent i = new Intent(Intent.ACTION_VIEW);
-            i.setDataAndType(uri, "application/vnd.android.package-archive");
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        } catch (Throwable t) {
-            Toast.makeText(this, "无法启动安装器：" + t.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1057,6 +1052,135 @@ public class MainActivity extends Activity {
             }
         }
         return "{\"files\":" + found.toString() + "}";
+    }
+
+    /** Full-text markdown search across the authorized SAF folder tree. */
+    private String searchAllJson(org.json.JSONObject body) {
+        String q = body.optString("q", "");
+        if (q.isEmpty()) return "{\"root\":\"\",\"files\":[]}";
+        String tree = treeRoot();
+        String reqRoot = body.optString("root", "");
+        if (tree.isEmpty()) {
+            return "{\"error\":\"请先在文件面板打开一个文件夹\"}";
+        }
+        String startRoot = reqRoot.startsWith("content://") ? reqRoot : tree;
+
+        boolean caseSensitive = body.optBoolean("case", false);
+        boolean wholeWord = body.optBoolean("word", false);
+        boolean isRegex = body.optBoolean("regex", false);
+        int limit = Math.max(1, Math.min(500, body.optInt("limit", 200)));
+        int perFile = Math.max(1, Math.min(50, body.optInt("perFile", 5)));
+
+        int flags = caseSensitive
+                ? 0
+                : (java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+        String expr = isRegex ? q : java.util.regex.Pattern.quote(q);
+        if (wholeWord && !isRegex) {
+            expr = "(?<![\\p{L}\\p{N}_])" + expr + "(?![\\p{L}\\p{N}_])";
+        }
+        final java.util.regex.Pattern pat;
+        try {
+            pat = java.util.regex.Pattern.compile(expr, flags);
+        } catch (java.util.regex.PatternSyntaxException e) {
+            return "{\"error\":\"正则表达式无效：" + jsonEscape(e.getDescription()) + "\"}";
+        }
+
+        java.util.List<org.json.JSONObject> matchedFiles = new java.util.ArrayList<>();
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+        stack.push(startRoot);
+        int filesScanned = 0;
+        int totalStoredHits = 0;
+
+        while (!stack.isEmpty() && filesScanned < 400 && totalStoredHits < limit) {
+            String dir = stack.pop();
+            try {
+                org.json.JSONObject listing = new org.json.JSONObject(listDirJson(dir));
+                if (listing.has("error")) continue;
+                org.json.JSONArray files = listing.optJSONArray("files");
+                if (files != null) {
+                    for (int i = 0; i < files.length() && filesScanned < 400 && totalStoredHits < limit; i++) {
+                        org.json.JSONObject f = files.getJSONObject(i);
+                        String filePath = f.optString("path", "");
+                        String fileName = f.optString("name", "");
+                        if (filePath.isEmpty()) continue;
+                        filesScanned++;
+                        String text;
+                        try {
+                            text = readUriText(Uri.parse(filePath));
+                        } catch (Throwable ignored) {
+                            continue;
+                        }
+                        String[] lines = text.split("\r?\n", -1);
+                        org.json.JSONArray hits = new org.json.JSONArray();
+                        int fileTotal = 0;
+                        for (int li = 0; li < lines.length; li++) {
+                            String lineStr = lines[li];
+                            java.util.regex.Matcher m = pat.matcher(lineStr);
+                            while (m.find()) {
+                                fileTotal++;
+                                if (hits.length() < perFile && totalStoredHits < limit) {
+                                    int start = m.start();
+                                    int end = m.end();
+                                    int bStart = Math.max(0, start - 60);
+                                    int aEnd = Math.min(lineStr.length(), end + 60);
+                                    org.json.JSONObject hit = new org.json.JSONObject();
+                                    hit.put("line", li);
+                                    hit.put("col", start);
+                                    hit.put("before", lineStr.substring(bStart, start));
+                                    hit.put("matched", lineStr.substring(start, end));
+                                    hit.put("after", lineStr.substring(end, aEnd));
+                                    hits.put(hit);
+                                    totalStoredHits++;
+                                }
+                                if (m.end() == m.start()) break;
+                            }
+                        }
+                        if (fileTotal > 0) {
+                            org.json.JSONObject entry = new org.json.JSONObject();
+                            entry.put("path", filePath);
+                            entry.put("name", fileName);
+                            entry.put("hits", hits);
+                            entry.put("total", fileTotal);
+                            entry.put("truncated", fileTotal > perFile);
+                            matchedFiles.add(entry);
+                        }
+                    }
+                }
+                org.json.JSONArray dirs = listing.optJSONArray("dirs");
+                if (dirs != null) {
+                    for (int i = dirs.length() - 1; i >= 0; i--) {
+                        org.json.JSONObject d = dirs.getJSONObject(i);
+                        String dName = d.optString("name", "");
+                        String dPath = d.optString("path", "");
+                        if (dPath.isEmpty() || dName.startsWith(".") || "assets".equalsIgnoreCase(dName)) {
+                            continue;
+                        }
+                        stack.push(dPath);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        java.util.Collections.sort(matchedFiles, new java.util.Comparator<org.json.JSONObject>() {
+            @Override
+            public int compare(org.json.JSONObject a, org.json.JSONObject b) {
+                int cmp = Integer.compare(b.optInt("total", 0), a.optInt("total", 0));
+                if (cmp != 0) return cmp;
+                return a.optString("name").compareToIgnoreCase(b.optString("name"));
+            }
+        });
+
+        org.json.JSONArray arr = new org.json.JSONArray();
+        for (org.json.JSONObject mf : matchedFiles) arr.put(mf);
+        try {
+            org.json.JSONObject res = new org.json.JSONObject();
+            res.put("root", startRoot);
+            res.put("files", arr);
+            return res.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
     }
 
     /// True for a URI the user actually granted: a child of the folder tree they
@@ -1247,6 +1371,12 @@ public class MainActivity extends Activity {
                 if (path.startsWith("/api/fs/find")) {
                     return findJson(docPath);
                 }
+                if ("/api/search/all".equals(path)) {
+                    String searchRoot = bodyJson != null ? bodyJson.optString("root", "") : "";
+                    if (searchRoot.startsWith("content://") || !treeRoot().isEmpty()) {
+                        return searchAllJson(bodyJson != null ? bodyJson : new org.json.JSONObject());
+                    }
+                }
                 if ("/api/fs/create".equals(path) || "/api/fs/new".equals(path)) {
                     String dir = bodyJson != null ? bodyJson.optString("dir", "") : "";
                     String name = bodyJson != null ? bodyJson.optString("name", "") : "";
@@ -1294,16 +1424,35 @@ public class MainActivity extends Activity {
                 updateFailed("更新地址无效");
                 return;
             }
-            new Thread(new Runnable() {
-                @Override public void run() { downloadUpdateFrom(urls, name, sha256); }
-            }).start();
+            String ver = "";
+            if (name != null) {
+                ver = name.replaceFirst("^dianmo-", "").replaceFirst("\\.apk$", "");
+            }
+            startBackgroundUpdateDownload(urls, name, ver, sha256);
         }
 
         @JavascriptInterface
         public void installUpdate(final String url, final String name) {
-            new Thread(new Runnable() {
-                @Override public void run() { downloadUpdate(url, name); }
-            }).start();
+            if (!isAllowedUpdateUrl(url) || !isGithubOwnedHost(hostOf(url))) {
+                updateFailed("更新地址无效或缺少校验值");
+                return;
+            }
+            startBackgroundUpdateDownload(new String[]{url}, name, "", "");
+        }
+
+        @JavascriptInterface
+        public void cancelUpdateDownload() {
+            Intent svc = new Intent(MainActivity.this, UpdateDownloadService.class);
+            svc.setAction(UpdateDownloadService.ACTION_CANCEL);
+            try {
+                startService(svc);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public String updateDownloadState() {
+            return UpdateDownloadService.stateJson();
         }
 
         @JavascriptInterface
@@ -1564,6 +1713,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        UpdateDownloadService.setListener(null);
         WebView view = webView;
         webView = null;
         webReady = false;
@@ -1574,16 +1724,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (pendingUpdateUrl != null
-                && (android.os.Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
-            String url = pendingUpdateUrl;
-            String version = pendingUpdateVersion;
-            String sha = pendingUpdateSha;
-            pendingUpdateUrl = null;
-            pendingUpdateVersion = null;
-            pendingUpdateSha = null;
-            downloadAndInstall(url, version, sha);
-        }
+        activityResumed = true;
         if (pendingInstallFile != null && canInstallPackages()) {
             java.io.File apk = pendingInstallFile;
             pendingInstallFile = null;
@@ -1593,6 +1734,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        activityResumed = false;
         super.onPause();
         if (sourceMode && rawSourceEditor != null) {
             String t = rawSourceEditor.getText().toString();
@@ -3004,69 +3146,23 @@ public class MainActivity extends Activity {
         });
     }
 
-    /// Tries each candidate URL in order and keeps the first download whose
-    /// SHA-256 matches; a truncated file would otherwise only fail at install
-    /// time looking like a "signature" problem.
-    /// Mirrors are held to a stricter rule than GitHub itself: a mirrored file is
-    /// only accepted with a digest, because the proxy is not the project.
-    private void downloadUpdateFrom(String[] urls, String name, String sha256) {
-        String hash = sha256 == null ? "" : sha256.trim();
-        String lastError = "没有可用的下载地址";
-        boolean anyAllowed = false;
-        for (String candidate : urls) {
-            if (candidate == null || candidate.isEmpty()) continue;
-            if (!isAllowedUpdateUrl(candidate)) {
-                lastError = "更新地址不在允许范围内";
-                continue;
-            }
-            anyAllowed = true;
-            if (!isGithubOwnedHost(hostOf(candidate)) && hash.isEmpty()) {
-                lastError = "镜像下载缺少校验值";
-                continue;
-            }
-            try {
-                File apk = fetchApk(candidate, name, hash);
-                if (apk != null) {
-                    updateProgress(apk.length(), apk.length());
-                    openInstaller(apk);
-                    return;
-                }
-                lastError = "文件校验失败";
-            } catch (Throwable t) {
-                lastError = t.getMessage() == null ? "下载失败" : t.getMessage();
-            }
-        }
-        if (!anyAllowed) {
-            updateFailed("更新地址不被允许");
-            return;
-        }
-        // Say that every candidate was tried: a single okhttp message reads like
-        // the app gave up after one attempt.
-        updateFailed("所有下载地址都失败：" + lastError);
-    }
-
-    private interface Progress { void onProgress(long done, long total); }
-
-    /// Streams one URL to the cache; returns null when the checksum differs.
-    private File fetchApk(String url, String name, String sha256) throws Exception {
-        return fetchApk(url, name, sha256, new Progress() {
-            @Override public void onProgress(long done, long total) { updateProgress(done, total); }
-        });
-    }
-
     /// Delete leftovers that only exist to be handed to the system once:
     /// downloaded installers and the exported PDF. The WebView keeps its own
     /// cache separately, which the settings action clears.
     private void pruneCache() {
-        try {
-            File updates = new File(getCacheDir(), "updates");
-            File[] apks = updates.listFiles();
-            if (apks != null) {
-                for (File f : apks) {
-                    if (f.isFile() && f.getName().endsWith(".apk")) f.delete();
+        if (!UpdateDownloadService.isRunning()) {
+            try {
+                File updates = new File(getCacheDir(), "updates");
+                File[] apks = updates.listFiles();
+                if (apks != null) {
+                    for (File f : apks) {
+                        if (f.isFile() && (f.getName().endsWith(".apk") || f.getName().endsWith(".part"))) {
+                            f.delete();
+                        }
+                    }
                 }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
         try {
             File pdf = new File(getCacheDir(), "export-out.pdf");
@@ -3075,80 +3171,26 @@ public class MainActivity extends Activity {
         }
     }
 
-    private File fetchApk(String url, String name, String sha256, Progress cb) throws Exception {
-        File dir = new File(getCacheDir(), "updates");
-        if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("缓存目录不可用");
-        String safe = (name == null || name.isEmpty())
-                ? "update.apk"
-                : name.replaceAll("[^A-Za-z0-9._-]", "_");
-        if (!safe.endsWith(".apk")) safe = safe + ".apk";
-        File out = new File(dir, safe);
-
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        // A blocked host hangs until the connect timeout, and several candidates
-        // are tried in a row: keep it short so one dead address does not eat the
-        // whole update window.
-        conn.setConnectTimeout(7000);
-        conn.setReadTimeout(20000);
-        conn.setRequestProperty("User-Agent", "dianmo-updater");
-        int code = conn.getResponseCode();
-        if (code != 200) throw new java.io.IOException("HTTP " + code);
-        long total = conn.getContentLength();
-
-        java.io.InputStream in = conn.getInputStream();
-        FileOutputStream fos = new FileOutputStream(out);
-        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-        byte[] buf = new byte[64 * 1024];
-        long done = 0, reported = 0;
-        try {
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                fos.write(buf, 0, n);
-                md.update(buf, 0, n);
-                done += n;
-                if (done - reported > 256 * 1024) {
-                    reported = done;
-                    if (cb != null) cb.onProgress(done, total);
+    private void updateProgress(final long done, final long total, final long speedBps, final String route) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (webView != null && alive()) {
+                    String safeRoute = route == null ? "" : route.replace("\\", "\\\\").replace("\"", "\\\"");
+                    webView.evaluateJavascript(
+                            "window.__mdrsUpdateProgress && window.__mdrsUpdateProgress("
+                                    + done + "," + total + "," + speedBps + ",\"" + safeRoute + "\")",
+                            null);
                 }
             }
-        } finally {
-            try { fos.close(); } catch (Throwable ignored) {}
-            try { in.close(); } catch (Throwable ignored) {}
-        }
-
-        if (total > 0 && done != total) {
-            out.delete();
-            throw new java.io.IOException("下载不完整（" + done + "/" + total + "）");
-        }
-        if (sha256 != null && !sha256.isEmpty()) {
-            StringBuilder sb = new StringBuilder();
-            for (byte b : md.digest()) sb.append(String.format("%02x", b));
-            if (!sb.toString().equalsIgnoreCase(sha256)) {
-                out.delete();
-                return null;
-            }
-        }
-        return out;
+        });
     }
 
-    /// Legacy bridge entry (`installUpdate`) kept for older pages. It carries no
-    /// digest, so only a direct GitHub download is accepted; everything else has
-    /// to go through installUpdateUrls with a SHA-256.
-    private void downloadUpdate(String url, String name) {
-        if (!isAllowedUpdateUrl(url) || !isGithubOwnedHost(hostOf(url))) {
-            updateFailed("更新地址无效或缺少校验值");
-            return;
-        }
-        downloadUpdateFrom(new String[]{url}, name, "");
-    }
-
-    private void updateProgress(final long done, final long total) {
+    private void updateCancelled() {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (webView != null && alive()) {
                     webView.evaluateJavascript(
-                            "window.__mdrsUpdateProgress && window.__mdrsUpdateProgress(" + done + "," + total + ")",
+                            "window.__mdrsUpdateCancelled && window.__mdrsUpdateCancelled()",
                             null);
                 }
             }

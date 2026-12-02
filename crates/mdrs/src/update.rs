@@ -25,7 +25,7 @@ pub fn check() -> String {
 
 /// GitHub is unreliable from mainland China, so a failed request is retried
 /// through a public proxy. The proxy only forwards bytes; the JSON is the same.
-const MIRRORS: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];
+const MIRRORS: [&str; 3] = ["https://gh-proxy.com/", "https://ghfast.top/", "https://ghproxy.net/"];
 
 fn curl_json(url: &str) -> Result<std::process::Output, String> {
     Command::new("curl")
