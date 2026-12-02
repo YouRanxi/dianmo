@@ -207,7 +207,7 @@
     if (lineMenuEl && lineMenuEl.className.indexOf("is-hidden") < 0) { hideLineMenu(); return true; }
     if (pdfModalEl && pdfModalEl.className.indexOf("is-hidden") < 0) { closePdfModal(); return true; }
     if (quickEl && quickEl.className.indexOf("is-hidden") < 0) { closeQuick(); return true; }
-    if (settingsOpen) { closeSettings(); return true; }
+    if (settingsOpen) { closeSettings(false); return true; }
     if (window.innerWidth <= 768 && sidebar.className.indexOf("is-hidden") < 0) { toggleSidebar(); return true; }
     return false;
   };
@@ -662,6 +662,8 @@
     if (meta) {
       state.meta = meta;
       dirtyEl.className = "dirty" + (meta.dirty && !embedMode ? " is-on" : "");
+      var saveBtnEl = document.getElementById("btn-save");
+      if (saveBtnEl) saveBtnEl.classList.toggle("is-dirty", !!meta.dirty);
       if (embedMode) {
         titleEl.textContent = (view.title || "未命名") + (meta.dirty ? " •" : "");
       }
@@ -690,6 +692,8 @@
         if (r && !r.error && r.state) {
           state.meta = r.state;
           dirtyEl.className = "dirty" + (r.state.dirty && !embedMode ? " is-on" : "");
+          var saveBtnEl = document.getElementById("btn-save");
+          if (saveBtnEl) saveBtnEl.classList.toggle("is-dirty", !!r.state.dirty);
           var docName = state.view && state.view.title ? state.view.title : "未命名";
           if (embedMode) titleEl.textContent = docName + (r.state.dirty ? " •" : "");
           var fname = r.state.path ? r.state.path.split(/[\\/]/).pop() : "未命名";
@@ -706,6 +710,8 @@
       btn.className = "bar-switch" + (state.autosave ? " is-on" : "");
       btn.setAttribute("aria-checked", state.autosave ? "true" : "false");
     }
+    var optAuto = document.getElementById("opt-autosave");
+    if (optAuto) optAuto.checked = state.autosave;
     try { localStorage.setItem("mdrs.autosave", state.autosave ? "1" : "0"); } catch (e) {}
     scheduleAutoSave();
   }
@@ -2554,6 +2560,28 @@
     return p ? folderOf(p) : "";
   }
 
+  var searchSummaryEl = document.getElementById("search-summary");
+  var searchClearBtn = document.getElementById("search-q-clear");
+  var searchReplaceRowEl = document.getElementById("search-replace-row");
+
+  function setSearchSummary(text) {
+    if (!searchSummaryEl) return;
+    searchSummaryEl.textContent = text || "";
+    searchSummaryEl.classList.toggle("is-hidden", !text);
+  }
+
+  function syncSearchClearBtn() {
+    if (searchClearBtn) searchClearBtn.classList.toggle("is-hidden", !(qInput && qInput.value.length > 0));
+  }
+
+  function syncSearchChips() {
+    var ids = ["opt-case", "opt-word", "opt-regex"];
+    for (var i = 0; i < ids.length; i++) {
+      var cb = document.getElementById(ids[i]);
+      if (cb && cb.parentElement) cb.parentElement.classList.toggle("is-on", !!cb.checked);
+    }
+  }
+
   function syncSearchScopeUi() {
     var box = document.getElementById("search-scope");
     if (box) {
@@ -2564,6 +2592,9 @@
     }
     if (qInput) {
       qInput.placeholder = searchScope === "all" ? "在整个文件夹中查找" : "在文档中查找";
+    }
+    if (searchReplaceRowEl) {
+      searchReplaceRowEl.classList.toggle("is-hidden", searchScope === "all");
     }
   }
 
@@ -2594,17 +2625,25 @@
   function renderAllResults(r) {
     resultsEl.replaceChildren();
     if (!r || r.error) {
-      resultsEl.appendChild(el("div", "result", (r && r.error) || "搜索失败"));
+      setSearchSummary("");
+      resultsEl.appendChild(el("div", "search-empty", (r && r.error) || "搜索失败"));
       return;
     }
     var files = r.files || [];
     if (!files.length) {
-      resultsEl.appendChild(el("div", "result", "没有匹配"));
+      setSearchSummary("0 处匹配");
+      resultsEl.appendChild(el("div", "search-empty", "没有找到匹配结果"));
       return;
     }
-    var where = el("div", "search-root", "在 " + (r.root || "") + " 中搜索");
-    where.title = r.root || "";
-    resultsEl.appendChild(where);
+    var totalHits = 0;
+    files.forEach(function (f) { totalHits += Number(f.total) || (f.hits ? f.hits.length : 0); });
+    setSearchSummary(files.length + " 个文件 · 共 " + totalHits + " 处匹配");
+    var rootLabel = readablePath(r.root || "") || (r.root || "");
+    if (rootLabel) {
+      var where = el("div", "search-root", "搜索范围：" + rootLabel);
+      where.title = r.root || "";
+      resultsEl.appendChild(where);
+    }
     files.forEach(function (f) {
       var head = el("div", "result-file");
       head.title = f.path;
@@ -2634,8 +2673,13 @@
   }
 
   function searchPanel() {
+    syncSearchClearBtn();
     var q = qInput.value;
-    if (!q) { resultsEl.replaceChildren(); return; }
+    if (!q) {
+      setSearchSummary("");
+      resultsEl.replaceChildren();
+      return;
+    }
     var body = {
       q: q,
       case: document.getElementById("opt-case").checked,
@@ -2652,12 +2696,15 @@
     }
     api("/api/search", body).then(function (r) {
       resultsEl.replaceChildren();
-      if (r.error) {
-        resultsEl.appendChild(el("div", "result", r.error));
+      if (!r || r.error) {
+        setSearchSummary("");
+        resultsEl.appendChild(el("div", "search-empty", (r && r.error) || "搜索失败"));
         return;
       }
-      for (var i = 0; i < r.hits.length; i++) {
-        var h = r.hits[i];
+      var hits = r.hits || [];
+      setSearchSummary(hits.length ? ("共 " + hits.length + " 处匹配") : "0 处匹配");
+      for (var i = 0; i < hits.length; i++) {
+        var h = hits[i];
         var btn = el("button", "result");
         btn.appendChild(el("span", "ln", String(h.line + 1)));
         var text = el("span");
@@ -2669,7 +2716,7 @@
         btn.setAttribute("data-col", String(h.col));
         resultsEl.appendChild(btn);
       }
-      if (!r.hits.length) resultsEl.appendChild(el("div", "result", "没有匹配"));
+      if (!hits.length) resultsEl.appendChild(el("div", "search-empty", "没有找到匹配结果"));
     });
   }
 
@@ -3216,9 +3263,13 @@
   var settingsEl = document.getElementById("settings");
   var settingsOpen = false;
 
-  // Settings is a two-level sheet: the root page lists grouped rows, and rows
-  // that carry "›" open a detail page inside the same dialog.
-  var SET_PAGES = ["history", "trash", "clean", "keymap"];
+  // Settings is a multi-level sheet: the root page lists grouped rows, and rows
+  // that carry "›" push onto a navigation stack inside the same dialog.
+  var SET_PAGES = [
+    "appearance", "history", "trash", "clean", "keymap",
+    "about", "changelog", "docs", "privacy", "license"
+  ];
+  var setPageStack = [];
   var setPageNow = "";
 
   function resetSetScroll(id) {
@@ -3226,45 +3277,52 @@
     if (node) node.scrollTop = 0;
   }
 
-  function openSetPage(name, title) {
-    resetSetScroll("set-page-" + name);
+  function renderSetView() {
+    var top = setPageStack.length ? setPageStack[setPageStack.length - 1] : null;
+    var activePage = top ? top.name : "";
+    setPageNow = activePage;
     var rootEl = document.getElementById("set-root");
-    if (rootEl) rootEl.classList.add("is-hidden");
+    if (rootEl) rootEl.classList.toggle("is-hidden", !!activePage);
     SET_PAGES.forEach(function (p) {
       var node = document.getElementById("set-page-" + p);
-      if (node) node.classList.toggle("is-hidden", p !== name);
+      if (node) node.classList.toggle("is-hidden", p !== activePage);
     });
-    setPageNow = name;
     var titleEl = document.getElementById("settings-title");
-    if (titleEl) titleEl.textContent = title || "设置";
+    if (titleEl) titleEl.textContent = top ? top.title : "设置";
     var back = document.getElementById("set-back");
-    if (back) back.classList.remove("is-hidden");
-    if (name === "history") loadSnapshots();
-    if (name === "trash") loadTrash();
+    if (back) back.classList.toggle("is-hidden", !top);
+    resetSetScroll(activePage ? ("set-page-" + activePage) : "set-root");
+    if (activePage === "history") loadSnapshots();
+    if (activePage === "trash") loadTrash();
+    if (activePage === "about") showVersion();
+    if (!activePage) refreshSetCounts();
   }
 
-  function closeSetPage() {
-    resetSetScroll("set-root");
-    SET_PAGES.forEach(function (p) {
-      var node = document.getElementById("set-page-" + p);
-      if (node) node.classList.add("is-hidden");
-    });
-    var rootEl = document.getElementById("set-root");
-    if (rootEl) rootEl.classList.remove("is-hidden");
-    setPageNow = "";
-    var titleEl = document.getElementById("settings-title");
-    if (titleEl) titleEl.textContent = "设置";
-    var back = document.getElementById("set-back");
-    if (back) back.classList.add("is-hidden");
-    refreshSetCounts();
+  function openSetPage(name, title) {
+    if (!name) return;
+    setPageStack.push({ name: name, title: title || "设置" });
+    renderSetView();
+  }
+
+  function popSetPage() {
+    if (!setPageStack.length) return false;
+    setPageStack.pop();
+    renderSetView();
+    return true;
+  }
+
+  function resetSetPages() {
+    setPageStack = [];
+    renderSetView();
   }
 
   function settingsSection() {
-    closeSetPage();
+    resetSetPages();
   }
 
   /// The root page shows a one-line summary next to each row.
   function refreshSetCounts() {
+    if (typeof syncAppearanceSummary === "function") syncAppearanceSummary();
     api("/api/snapshots", {}).then(function (r) {
       var el = document.getElementById("val-history");
       if (!el) return;
@@ -3336,7 +3394,7 @@
               paintMeta(res.view, res.state);
               setCaret(0, 0);
               scheduleAutoSave();
-              closeSettings();
+              closeSettings(true);
               if (typeof showToast === "function") showToast("已恢复到所选版本（恢复前内容已自动备份）");
             }
           });
@@ -3351,8 +3409,9 @@
     settingsOpen = true;
     settingsEl.className = "settings";
     settingsEl.setAttribute("aria-hidden", "false");
-    closeSetPage();
-    refreshSetCounts();
+    resetSetPages();
+    var optAuto = document.getElementById("opt-autosave");
+    if (optAuto) optAuto.checked = !!state.autosave;
     var filterEl = document.getElementById("kmap-filter");
     if (filterEl) filterEl.value = "";
     var content = settingsEl.querySelector(".settings-content");
@@ -3363,11 +3422,13 @@
     else renderKeymap();
   }
 
-  function closeSettings() {
+  function closeSettings(force) {
     if (!settingsOpen) return;
-    // a detail page closes back to the root first
-    if (setPageNow) { closeSetPage(); return; }
+    // a detail page pops back up the stack before closing the modal
+    if (!force && setPageStack.length) { popSetPage(); return; }
     settingsOpen = false;
+    setPageStack = [];
+    setPageNow = "";
     if (recordingCmd) recordingCmd = null;
     settingsEl.className = "settings is-hidden";
     settingsEl.setAttribute("aria-hidden", "true");
@@ -3375,7 +3436,7 @@
   }
 
   function toggleSettings() {
-    if (settingsOpen) closeSettings();
+    if (settingsOpen) closeSettings(true);
     else openSettings();
   }
 
@@ -4646,6 +4707,25 @@
   });
 
   qInput.addEventListener("input", searchPanel);
+  if (searchClearBtn) {
+    searchClearBtn.addEventListener("click", function () {
+      qInput.value = "";
+      syncSearchClearBtn();
+      setSearchSummary("");
+      resultsEl.replaceChildren();
+      qInput.focus();
+    });
+  }
+  ["opt-case", "opt-word", "opt-regex"].forEach(function (id) {
+    var box = document.getElementById(id);
+    if (!box) return;
+    box.addEventListener("change", function () {
+      syncSearchChips();
+      searchPanel();
+    });
+  });
+  syncSearchChips();
+  syncSearchClearBtn();
   qInput.addEventListener("keydown", function (ev) {
     if (ev.key === "Enter") {
       ev.preventDefault();
@@ -5410,22 +5490,56 @@
   // ----- about / update -----
 
   var versionEl = document.getElementById("about-version");
+  var valAboutVerEl = document.getElementById("val-about-ver");
   var checkUpdateBtn = document.getElementById("btn-check-update");
+  var updateStatusValEl = document.getElementById("update-status-val");
+  var autoUpdateBox = document.getElementById("opt-auto-update");
+  var autoUpdateEnabled = true;
+
+  function applyVersionText(ver) {
+    var display = ver ? ("v" + String(ver).replace(/^v/i, "")) : "未知";
+    if (versionEl) versionEl.textContent = display;
+    if (valAboutVerEl) valAboutVerEl.textContent = display;
+  }
 
   function showVersion() {
-    if (!versionEl) return;
     if (state.version) {
-      versionEl.textContent = state.version;
+      applyVersionText(state.version);
       return;
     }
-    // the boot payload carries it; if that has not landed yet, ask again rather
-    // than showing a placeholder that never updates
-    versionEl.textContent = "…";
+    if (versionEl) versionEl.textContent = "…";
+    if (valAboutVerEl) valAboutVerEl.textContent = "…";
     fetch("/api/boot").then(function (r) { return r.json(); }).then(function (b) {
       if (b && b.version) state.version = b.version;
-      versionEl.textContent = state.version || "未知";
+      applyVersionText(state.version);
     }).catch(function () {
-      versionEl.textContent = "未知";
+      applyVersionText("");
+    });
+  }
+
+  function applyAutoUpdate(on) {
+    autoUpdateEnabled = !!on;
+    if (autoUpdateBox) autoUpdateBox.checked = autoUpdateEnabled;
+    try { localStorage.setItem("mdrs.autoUpdate", autoUpdateEnabled ? "1" : "0"); } catch (e) {}
+    if (nativeBridge && nativeBridge.setAutoUpdate) {
+      try { nativeBridge.setAutoUpdate(autoUpdateEnabled); } catch (e) {}
+    }
+  }
+
+  (function initAutoUpdate() {
+    var on = true;
+    if (nativeBridge && nativeBridge.getAutoUpdate) {
+      try { on = !!nativeBridge.getAutoUpdate(); } catch (e) {}
+    } else {
+      try { on = localStorage.getItem("mdrs.autoUpdate") !== "0"; } catch (e) {}
+    }
+    applyAutoUpdate(on);
+  })();
+
+  if (autoUpdateBox) {
+    autoUpdateBox.addEventListener("change", function () {
+      applyAutoUpdate(autoUpdateBox.checked);
+      showToast(autoUpdateEnabled ? "已开启自动检查更新提醒" : "已关闭自动检查更新提醒");
     });
   }
 
@@ -5543,11 +5657,6 @@
     showToast("已是最新（" + (r.latest || state.version) + "）");
   }
 
-  // called by the Android shell
-  window.__mdrsUpdateResult = function (payload) {
-    if (checkUpdateBtn) checkUpdateBtn.disabled = false;
-    renderUpdate(payload);
-  };
   window.__mdrsUpdateProgress = function (done, total) {
     var text = document.querySelector("#dialog-body .dialog-text");
     if (!text) return;
@@ -5570,18 +5679,17 @@
   };
 
   function checkUpdate() {
-    if (!checkUpdateBtn) return;
+    if (!checkUpdateBtn || checkUpdateBtn.disabled) return;
     checkUpdateBtn.disabled = true;
-    var label = checkUpdateBtn.textContent;
-    checkUpdateBtn.textContent = "检查中…";
+    if (updateStatusValEl) updateStatusValEl.textContent = "检查中…";
     var restore = function () {
       checkUpdateBtn.disabled = false;
-      checkUpdateBtn.textContent = label;
+      if (updateStatusValEl) updateStatusValEl.textContent = "点击检查";
     };
     // Android has no curl: the shell does the request and calls back
     if (nativeBridge && nativeBridge.checkUpdate) {
       nativeBridge.checkUpdate();
-      setTimeout(restore, 100);
+      setTimeout(restore, 1200);
       return;
     }
     api("/api/update", {}, { timeout: 25000 }).then(function (r) {
@@ -5595,6 +5703,7 @@
 
   window.__mdrsUpdateResult = function (json) {
     if (checkUpdateBtn) checkUpdateBtn.disabled = false;
+    if (updateStatusValEl) updateStatusValEl.textContent = "点击检查";
     try {
       renderUpdate(typeof json === "string" ? JSON.parse(json) : json);
     } catch (e) {
@@ -5613,14 +5722,14 @@
           exportSheetBtn.disabled = false;
           if (!r || r.error) { showToast((r && r.error) || "导出失败"); return; }
           nativeBridge.exportText(r.html || "", name);
-          closeSettings();
+          closeSettings(true);
         }).catch(function () {
           exportSheetBtn.disabled = false;
           showToast("导出失败");
         });
         return;
       }
-      closeSettings();
+      closeSettings(true);
       exportHtml();
     });
   }
@@ -5842,7 +5951,7 @@
 
   function openPdfModal() {
     if (!pdfModalEl) return;
-    if (settingsOpen) closeSettings();
+    if (settingsOpen) closeSettings(true);
     if (pdfPathLabelEl) pdfPathLabelEl.textContent = embedMode ? "文件名" : "输出路径";
     if (pdfStatusEl) { pdfStatusEl.textContent = ""; pdfStatusEl.className = "pdf-status"; }
     if (pdfDoBtn) { pdfDoBtn.disabled = false; pdfDoBtn.textContent = "导出 PDF"; }
@@ -6072,9 +6181,55 @@
     var btns = document.querySelectorAll("#font-scale [data-scale]");
     for (var i = 0; i < btns.length; i++) {
       var on = Math.abs(Number(btns[i].getAttribute("data-scale")) - v) < 0.001;
-      btns[i].className = "mini" + (on ? " is-on" : "");
+      btns[i].classList.toggle("is-on", on);
     }
     try { localStorage.setItem("mdrs.readScale", String(v)); } catch (e) {}
+  }
+
+  var UI_FONTS = {
+    system: '-apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif',
+    sans: '"Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif',
+    serif: '"Iowan Old Style", Georgia, "Songti SC", "Noto Serif CJK SC", serif',
+    rounded: '"SF Pro Rounded", "Hiragino Maru Gothic ProN", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
+  };
+  var TEXT_FONTS = {
+    theme: "",
+    serif: '"Iowan Old Style", Georgia, "Songti SC", "Noto Serif CJK SC", "SimSun", serif',
+    sans: '-apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif',
+    kai: '"Kaiti SC", "STKaiti", "KaiTi", "FangSong", serif',
+    mono: 'var(--mono)'
+  };
+  var MONO_FONTS = {
+    "default": '"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace',
+    system: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    classic: '"Courier New", "Noto Sans Mono CJK SC", Consolas, monospace'
+  };
+
+  var fontUiSel = document.getElementById("font-ui-sel");
+  var fontTextSel = document.getElementById("font-text-sel");
+  var fontMonoSel = document.getElementById("font-mono-sel");
+
+  function applyFontPrefs(kind, val) {
+    var rootStyle = document.documentElement.style;
+    if (kind === "ui") {
+      var kUi = Object.prototype.hasOwnProperty.call(UI_FONTS, val) ? val : "system";
+      if (kUi === "system") rootStyle.removeProperty("--ui");
+      else rootStyle.setProperty("--ui", UI_FONTS[kUi]);
+      if (fontUiSel) fontUiSel.value = kUi;
+      try { localStorage.setItem("mdrs.fontUi", kUi); } catch (e) {}
+    } else if (kind === "text") {
+      var kText = Object.prototype.hasOwnProperty.call(TEXT_FONTS, val) ? val : "theme";
+      if (kText === "theme") rootStyle.removeProperty("--text");
+      else rootStyle.setProperty("--text", TEXT_FONTS[kText]);
+      if (fontTextSel) fontTextSel.value = kText;
+      try { localStorage.setItem("mdrs.fontText", kText); } catch (e) {}
+    } else if (kind === "mono") {
+      var kMono = Object.prototype.hasOwnProperty.call(MONO_FONTS, val) ? val : "default";
+      if (kMono === "default") rootStyle.removeProperty("--mono");
+      else rootStyle.setProperty("--mono", MONO_FONTS[kMono]);
+      if (fontMonoSel) fontMonoSel.value = kMono;
+      try { localStorage.setItem("mdrs.fontMono", kMono); } catch (e) {}
+    }
   }
 
   function applySpellcheck(on) {
@@ -6089,14 +6244,51 @@
   (function initPrefs() {
     var savedScale = 1;
     var savedSpell = null;
+    var savedUiFont = "system";
+    var savedTextFont = "theme";
+    var savedMonoFont = "default";
     try {
       savedScale = Number(localStorage.getItem("mdrs.readScale")) || 1;
       savedSpell = localStorage.getItem("mdrs.spellcheck");
+      savedUiFont = localStorage.getItem("mdrs.fontUi") || "system";
+      savedTextFont = localStorage.getItem("mdrs.fontText") || "theme";
+      savedMonoFont = localStorage.getItem("mdrs.fontMono") || "default";
     } catch (e) {}
+    applyFontPrefs("ui", savedUiFont);
+    applyFontPrefs("text", savedTextFont);
+    applyFontPrefs("mono", savedMonoFont);
     applyReadScale(savedScale);
     if (savedSpell === null) applySpellcheck(!embedMode);   // desktop: on, phone: off
     else applySpellcheck(savedSpell === "1");
   })();
+
+  if (fontUiSel) {
+    fontUiSel.addEventListener("change", function () { applyFontPrefs("ui", fontUiSel.value); });
+  }
+  if (fontTextSel) {
+    fontTextSel.addEventListener("change", function () { applyFontPrefs("text", fontTextSel.value); });
+  }
+  if (fontMonoSel) {
+    fontMonoSel.addEventListener("change", function () { applyFontPrefs("mono", fontMonoSel.value); });
+  }
+  var resetAppearanceBtn = document.getElementById("btn-reset-appearance");
+  if (resetAppearanceBtn) {
+    resetAppearanceBtn.addEventListener("click", function () {
+      applyFontPrefs("ui", "system");
+      applyFontPrefs("text", "theme");
+      applyFontPrefs("mono", "default");
+      applyReadScale(1);
+      showToast("已恢复默认字体与字号");
+    });
+  }
+
+  var optAutoSaveBox = document.getElementById("opt-autosave");
+  if (optAutoSaveBox) {
+    optAutoSaveBox.addEventListener("change", function () {
+      setAutoSaveUi(optAutoSaveBox.checked);
+      showToast(state.autosave ? "已开启自动保存" : "已关闭自动保存");
+    });
+  }
 
   var fontScaleBox = document.getElementById("font-scale");
   if (fontScaleBox) {
@@ -6204,9 +6396,9 @@
   })();
 
   document.getElementById("btn-settings").addEventListener("click", toggleSettings);
-  document.getElementById("settings-close").addEventListener("click", closeSettings);
+  document.getElementById("settings-close").addEventListener("click", function () { closeSettings(true); });
   settingsEl.addEventListener("mousedown", function (ev) {
-    if (ev.target === settingsEl) closeSettings();      // click on the backdrop
+    if (ev.target === settingsEl) closeSettings(true);      // click on the backdrop
   });
 
   // rows with › push a detail page; the back arrow pops it
@@ -6218,14 +6410,14 @@
     });
   }
   var setBackEl = document.getElementById("set-back");
-  if (setBackEl) setBackEl.addEventListener("click", closeSetPage);
+  if (setBackEl) setBackEl.addEventListener("click", popSetPage);
 
-  // Esc closes the dialog; the recording handler above consumes it while recording.
+  // Esc pops the subpage or closes the dialog; the recording handler above consumes it while recording.
   document.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape" && settingsOpen && !recordingCmd) {
       ev.preventDefault();
       ev.stopPropagation();
-      closeSettings();
+      closeSettings(false);
     }
   }, true);
 
@@ -6615,6 +6807,17 @@
     return STYLE_PRESETS.indexOf(key) >= 0 ? key : STYLE_PRESETS[0];
   }
 
+  var STYLE_LABELS = { paper: "纸张", neutral: "中性", ocean: "海洋", contrast: "高对比" };
+  var THEME_MODE_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
+
+  function syncAppearanceSummary() {
+    var elSummary = document.getElementById("val-appearance");
+    if (!elSummary) return;
+    var curStyle = document.documentElement.getAttribute("data-theme-style") || "paper";
+    var curTheme = (typeof themeMode === "string" && THEME_MODE_LABELS[themeMode]) ? THEME_MODE_LABELS[themeMode] : "跟随系统";
+    elSummary.textContent = curTheme + " · " + (STYLE_LABELS[curStyle] || "纸张");
+  }
+
   function applyStylePreset(styleName) {
     var s = normalizeStyle(styleName);
     document.documentElement.setAttribute("data-theme-style", s);
@@ -6622,6 +6825,7 @@
     document.body.setAttribute("data-style", s);
     if (styleSelect) styleSelect.value = s;
     syncStyleModes(s);
+    syncAppearanceSummary();
     try { localStorage.setItem("mdrs.style", s); } catch (e) {}
     // the phone paints its own status bar from --bg-soft
     if (typeof syncNativeChrome === "function") {
@@ -6730,6 +6934,7 @@
     if (btn) btn.title = "当前外观：" + THEME_LABELS[mode] + "（点击切换 跟随系统 / 亮色 / 暗色）";
     try { localStorage.setItem("mdrs.theme", mode); } catch (e) {}
     if (typeof syncThemeModes === "function") syncThemeModes();
+    if (typeof syncAppearanceSummary === "function") syncAppearanceSummary();
     syncNativeChrome(isDark);
   }
 
@@ -6845,5 +7050,16 @@
     setCaret(0, 0);
     write.focus();
     if (!r.source) jumpTo(0, 0);
+    if (!embedMode && window.location.search.indexOf("e2e") < 0 && autoUpdateEnabled) {
+      try {
+        var lastChk = Number(localStorage.getItem("mdrs.lastUpdateCheck") || "0");
+        if (Date.now() - lastChk > 24 * 60 * 60 * 1000) {
+          localStorage.setItem("mdrs.lastUpdateCheck", String(Date.now()));
+          api("/api/update", {}, { timeout: 15000 }).then(function (u) {
+            if (u && u.hasUpdate) renderUpdate(u);
+          }).catch(function () {});
+        }
+      } catch (e) {}
+    }
   });
 })();

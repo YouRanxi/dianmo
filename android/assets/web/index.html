@@ -44,19 +44,27 @@
       <div class="search-box">
         <div class="seg search-scope" id="search-scope" role="group" aria-label="搜索范围">
           <button type="button" data-scope="doc" class="is-on">仅当前文档</button>
-          <button type="button" data-scope="all">全库</button>
+          <button type="button" data-scope="all">全库搜索</button>
         </div>
-        <input id="q" type="text" placeholder="在文档中查找" autocomplete="off" spellcheck="false">
-        <div class="opts">
-          <label><input type="checkbox" id="opt-case"> 区分大小写</label>
-          <label><input type="checkbox" id="opt-word"> 全词</label>
-          <label><input type="checkbox" id="opt-regex"> 正则</label>
+        <div class="search-field">
+          <svg class="search-field-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/></svg>
+          <input id="q" type="text" placeholder="在文档中查找" autocomplete="off" spellcheck="false">
+          <button id="search-q-clear" class="search-clear is-hidden" type="button" title="清空" aria-label="清空">✕</button>
         </div>
-        <div class="replace-row">
-          <input id="replace-with" type="text" placeholder="替换为" autocomplete="off" spellcheck="false">
-          <button id="btn-replace" class="mini">全部替换</button>
+        <div class="search-opts">
+          <label class="search-chip" title="区分大小写"><input type="checkbox" id="opt-case"><span>Aa</span><em>区分大小写</em></label>
+          <label class="search-chip" title="全词匹配"><input type="checkbox" id="opt-word"><span>W</span><em>全词</em></label>
+          <label class="search-chip" title="正则表达式"><input type="checkbox" id="opt-regex"><span>.*</span><em>正则</em></label>
+        </div>
+        <div class="replace-row" id="search-replace-row">
+          <div class="search-field replace-field">
+            <svg class="search-field-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h8M8.5 3l2.5 2.5L8.5 8"/><path d="M13 10.5H5M7.5 8 5 10.5 7.5 13"/></svg>
+            <input id="replace-with" type="text" placeholder="替换为" autocomplete="off" spellcheck="false">
+          </div>
+          <button id="btn-replace" class="search-replace-btn" type="button">全部替换</button>
         </div>
       </div>
+      <div id="search-summary" class="search-summary is-hidden"></div>
       <div id="results" class="results"></div>
     </div>
   </aside>
@@ -69,13 +77,16 @@
       <span id="doc-title">未命名</span>
       <span id="dirty" class="dirty" title="有未保存的修改"></span>
       <span class="grow"></span>
-      <div class="bar-group">
-        <button id="btn-open" class="bar-btn icon-only" title="打开文件 (Ctrl+O)">
-          <svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/></svg>
+      <div class="bar-actions">
+        <button id="btn-open" class="bar-action-btn" type="button" title="打开文件 (Ctrl+O)" aria-label="打开文件">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.2 4.6A1.6 1.6 0 0 1 3.8 3h2.6l1.3 1.4h4.5a1.6 1.6 0 0 1 1.6 1.6v5.4A1.6 1.6 0 0 1 12.2 13H3.8a1.6 1.6 0 0 1-1.6-1.6V4.6Z"/><path d="M2.4 7h11.2"/></svg>
         </button>
-        <button id="btn-save" class="bar-btn icon-only" title="保存 (Ctrl+S)">
-          <svg viewBox="0 0 16 16"><path d="M3.5 2.5h7.2L13.5 5.3v7.2a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z"/><path d="M5.5 2.5v3.5h5V2.5M5 13.5v-4h6v4"/></svg>
+        <button id="btn-save" class="bar-action-btn" type="button" title="保存 (Ctrl+S)" aria-label="保存">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.6 2.5h7l2.9 2.9v7a1.1 1.1 0 0 1-1.1 1.1H3.6a1.1 1.1 0 0 1-1.1-1.1V3.6a1.1 1.1 0 0 1 1.1-1.1Z"/><path d="M5.4 2.5v3.2h4.7V2.5"/><rect x="5" y="8.8" width="6" height="4.7" rx=".6"/></svg>
+          <span class="save-dot" aria-hidden="true"></span>
         </button>
+      </div>
+      <div class="bar-group bar-autosave-group">
         <button id="btn-autosave" class="bar-switch is-on" type="button" role="switch" aria-checked="true" title="自动保存（滑到右边开、左边关，默认开启）">
           <span class="switch-label">自动保存</span>
           <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -164,19 +175,17 @@
     </div>
     <div class="settings-body">
 
-      <!-- 根页：分组卡片，带 › 的行走二级页 -->
+      <!-- 根页：分组卡片，带 › 的行进二级页 -->
       <div id="set-root" class="set-scroll">
         <div class="set-group">
-          <div class="set-glabel">阅读</div>
+          <div class="set-glabel">编辑</div>
           <div class="set-card">
             <div class="set-row">
-              <div class="set-lab">正文大小</div>
-              <div class="seg" id="font-scale">
-                <button type="button" data-scale="0.85">小</button>
-                <button type="button" data-scale="1" class="is-on">标准</button>
-                <button type="button" data-scale="1.15">大</button>
-                <button type="button" data-scale="1.3">特大</button>
+              <div>
+                <div class="set-lab">自动保存</div>
+                <div class="set-sub">编辑停顿后自动写入磁盘，避免意外丢失</div>
               </div>
+              <label class="set-sw"><input type="checkbox" id="opt-autosave" checked><i></i></label>
             </div>
             <div class="set-row">
               <div>
@@ -192,26 +201,13 @@
         <div class="set-group">
           <div class="set-glabel">外观</div>
           <div class="set-card">
-            <div class="set-row">
-              <div class="set-lab">主题</div>
-              <div class="seg" id="theme-modes">
-                <button type="button" data-theme="system" class="is-on">跟随系统</button>
-                <button type="button" data-theme="light">浅色</button>
-                <button type="button" data-theme="dark">深色</button>
-              </div>
-            </div>
-            <div class="set-row">
+            <button class="set-row set-nav" type="button" data-page="appearance" data-title="外观">
               <div>
-                <div class="set-lab">外观风格</div>
-                <div class="set-sub">纸面、留白与强调色的整体气质</div>
+                <div class="set-lab">外观</div>
+                <div class="set-sub">主题配色、字体与字号</div>
               </div>
-              <div class="seg" id="style-modes">
-                <button type="button" data-style="paper" class="is-on">纸张</button>
-                <button type="button" data-style="neutral">中性</button>
-                <button type="button" data-style="ocean">海洋</button>
-                <button type="button" data-style="contrast">高对比</button>
-              </div>
-            </div>
+              <div class="set-val"><span id="val-appearance">跟随系统 · 纸张</span><span class="set-chev">›</span></div>
+            </button>
           </div>
         </div>
 
@@ -270,28 +266,109 @@
         </div>
 
         <div class="set-group">
-          <div class="set-glabel">关于</div>
           <div class="set-card">
-            <div class="set-row">
-              <div class="set-lab">版本</div>
-              <div class="set-val" id="about-version">—</div>
-            </div>
-            <a class="set-row set-nav" href="https://github.com/YouRanxi/dianmo" target="_blank" rel="noreferrer">
-              <div class="set-lab">源代码</div>
-              <div class="set-val">YouRanxi/dianmo<span class="set-chev">›</span></div>
-            </a>
+            <button class="set-row set-nav" type="button" data-page="about" data-title="关于点墨">
+              <div class="set-lab">关于</div>
+              <div class="set-val"><span id="val-about-ver">—</span><span class="set-chev">›</span></div>
+            </button>
           </div>
-          <div style="height:10px"></div>
-          <div class="set-card">
-            <div class="set-block">
-              <button id="btn-check-update" class="set-btn" type="button">检查更新</button>
-            </div>
-          </div>
-          <p id="about-shortcuts" class="set-note">快捷键配置保存在 <code>%APPDATA%\mdrs\keymap.json</code>；桌面端用 Ctrl+B / I / U 之类组合键排版。</p>
         </div>
       </div>
 
       <!-- 二级页 -->
+      <div id="set-page-appearance" class="set-scroll set-page is-hidden">
+        <div class="set-group" style="margin-top:6px">
+          <div class="set-glabel">主题</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div class="set-lab">主题模式</div>
+              <div class="seg" id="theme-modes">
+                <button type="button" data-theme="system" class="is-on">跟随系统</button>
+                <button type="button" data-theme="light">浅色</button>
+                <button type="button" data-theme="dark">深色</button>
+              </div>
+            </div>
+            <div class="set-row set-row-stack">
+              <div class="set-lab">配色风格</div>
+              <div class="style-grid" id="style-modes">
+                <button type="button" data-style="paper" class="is-on"><span class="style-swatch sw-paper"></span>纸张</button>
+                <button type="button" data-style="neutral"><span class="style-swatch sw-neutral"></span>中性</button>
+                <button type="button" data-style="ocean"><span class="style-swatch sw-ocean"></span>海洋</button>
+                <button type="button" data-style="contrast"><span class="style-swatch sw-contrast"></span>高对比</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">字体</div>
+          <div class="set-card">
+            <div class="set-row">
+              <div>
+                <div class="set-lab">界面字体</div>
+                <div class="set-sub">侧栏、菜单与按钮使用的字体</div>
+              </div>
+              <select id="font-ui-sel" class="set-select" aria-label="界面字体">
+                <option value="system">系统默认</option>
+                <option value="sans">现代无衬线</option>
+                <option value="serif">优雅衬线</option>
+                <option value="rounded">柔和圆体</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div>
+                <div class="set-lab">正文字体</div>
+                <div class="set-sub">编辑与阅读区域的主体字体</div>
+              </div>
+              <select id="font-text-sel" class="set-select" aria-label="正文字体">
+                <option value="theme">跟随主题</option>
+                <option value="serif">宋体衬线</option>
+                <option value="sans">黑体无衬线</option>
+                <option value="kai">楷体手写</option>
+                <option value="mono">等宽字体</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div>
+                <div class="set-lab">等宽字体</div>
+                <div class="set-sub">代码块、行内代码与源码模式字体</div>
+              </div>
+              <select id="font-mono-sel" class="set-select" aria-label="等宽字体">
+                <option value="default">默认等宽</option>
+                <option value="system">系统等宽</option>
+                <option value="classic">经典等宽</option>
+              </select>
+            </div>
+            <div class="set-row">
+              <div class="set-lab">字体大小</div>
+              <div class="seg" id="font-scale">
+                <button type="button" data-scale="0.85">小</button>
+                <button type="button" data-scale="1" class="is-on">标准</button>
+                <button type="button" data-scale="1.15">大</button>
+                <button type="button" data-scale="1.3">特大</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">实时预览</div>
+          <div class="appearance-preview">
+            <div class="ap-ui-label">界面字体示例 · 点墨编辑器</div>
+            <div class="ap-text-sample">一砚轻墨写尽思绪，即写即现的 Markdown 阅读与排版体验。</div>
+            <div class="ap-code-sample">fn dianmo() -&gt; &amp;'static str { "local-first" }</div>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-card">
+            <div class="set-block">
+              <button id="btn-reset-appearance" class="set-btn" type="button">恢复默认字体与字号</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div id="set-page-history" class="set-scroll set-page is-hidden">
         <div class="set-card"><div class="set-block">
           <div id="history-doc-name" class="history-doc-name"></div>
@@ -325,6 +402,205 @@
           <div id="kmap-hint" class="kmap-hint"></div>
           <div id="kmap-list" class="kmap-list"></div>
         </div></div>
+      </div>
+
+      <div id="set-page-about" class="set-scroll set-page is-hidden">
+        <div class="about-hero">
+          <svg class="about-logo" viewBox="0 0 512 512" aria-hidden="true">
+            <rect width="512" height="512" rx="116" fill="#F5F4F0"/>
+            <path d="M256 106L354 254 318 368H194L158 254z" fill="#181B22"/>
+            <rect x="194" y="386" width="124" height="22" rx="11" fill="#181B22"/>
+            <rect x="249" y="104" width="14" height="142" fill="#F5F4F0"/>
+            <circle cx="256" cy="246" r="24" fill="#2F6FEB"/>
+          </svg>
+          <div class="about-brand-row">
+            <span class="about-brand-name">点墨</span>
+            <span id="about-version" class="about-ver-pill">—</span>
+          </div>
+          <div class="about-tagline">轻量、本地优先的即时渲染 Markdown 编辑器</div>
+          <p class="about-desc">核心文档模型、块级增量解析、全文搜索、版本历史与导出管线均基于 Rust 本地运行，所有笔记和备份始终留在你的设备中。</p>
+          <div class="about-tags">
+            <span>Rust 引擎</span>
+            <span>即时渲染</span>
+            <span>本地优先</span>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">版本更新</div>
+          <div class="set-card">
+            <button id="btn-check-update" class="set-row set-nav" type="button">
+              <div>
+                <div class="set-lab">检查更新</div>
+                <div class="set-sub">对比 GitHub Releases 最新发布版本</div>
+              </div>
+              <div class="set-val"><span id="update-status-val">点击检查</span><span class="set-chev">›</span></div>
+            </button>
+            <div class="set-row">
+              <div>
+                <div class="set-lab">自动检查更新提醒</div>
+                <div class="set-sub">每日首次启动时自动检查新版本并提示</div>
+              </div>
+              <label class="set-sw"><input type="checkbox" id="opt-auto-update" checked><i></i></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="set-group">
+          <div class="set-glabel">信息</div>
+          <div class="set-card">
+            <a class="set-row set-nav" href="https://github.com/YouRanxi/dianmo" target="_blank" rel="noreferrer">
+              <div class="set-lab">源代码仓库</div>
+              <div class="set-val">YouRanxi/dianmo<span class="set-chev">›</span></div>
+            </a>
+            <button class="set-row set-nav" type="button" data-page="changelog" data-title="更新内容">
+              <div class="set-lab">更新内容</div>
+              <div class="set-val"><span class="set-chev">›</span></div>
+            </button>
+            <button class="set-row set-nav" type="button" data-page="docs" data-title="使用文档">
+              <div class="set-lab">使用文档</div>
+              <div class="set-val"><span class="set-chev">›</span></div>
+            </button>
+            <button class="set-row set-nav" type="button" data-page="privacy" data-title="隐私策略">
+              <div class="set-lab">隐私策略</div>
+              <div class="set-val"><span class="set-chev">›</span></div>
+            </button>
+            <button class="set-row set-nav" type="button" data-page="license" data-title="开源许可证">
+              <div class="set-lab">开源许可证</div>
+              <div class="set-val"><span class="set-chev">›</span></div>
+            </button>
+          </div>
+          <p id="about-shortcuts" class="set-note">快捷键配置保存在 <code>%APPDATA%\mdrs\keymap.json</code>；桌面端用 Ctrl+B / I / U 之类组合键排版。</p>
+        </div>
+      </div>
+
+      <div id="set-page-changelog" class="set-scroll set-page is-hidden">
+        <div class="info-doc">
+          <div class="changelog-entry">
+            <div class="changelog-head"><span class="changelog-ver">v1.8.29</span><span class="changelog-tag">当前版本</span></div>
+            <ul class="changelog-list">
+              <li>导出响应优化：Android PDF 预渲染与写盘后台执行，点击导出不再卡顿</li>
+              <li>导出体验升级：支持四向独立页边距调整与缩放比例滑块，重设计移动端导出面板</li>
+              <li>版本历史按文档隔离：基于稳定文档身份存储，恢复前自动备份当前内容</li>
+              <li>设置面板改版：新增自动保存开关、独立外观/字体设置页与全新关于界面</li>
+            </ul>
+          </div>
+          <div class="changelog-entry">
+            <div class="changelog-head"><span class="changelog-ver">v1.8.28</span></div>
+            <ul class="changelog-list">
+              <li>重构直接导出 PDF 管线，不再依赖系统打印对话框即可导出排版清晰的矢量 PDF</li>
+            </ul>
+          </div>
+          <div class="changelog-entry">
+            <div class="changelog-head"><span class="changelog-ver">v1.8.27</span></div>
+            <ul class="changelog-list">
+              <li>新增全库搜索、文件树悬停展开、回收站保留期限与笔记置顶功能</li>
+              <li>新增纸张 / 中性 / 海洋 / 高对比四套亮暗双态主题预设</li>
+            </ul>
+          </div>
+          <div class="changelog-entry">
+            <div class="changelog-head"><span class="changelog-ver">v1.8.26</span></div>
+            <ul class="changelog-list">
+              <li>引入块级增量解析引擎，百万字大文档敲键响应显著提速</li>
+            </ul>
+          </div>
+          <div class="changelog-entry">
+            <div class="changelog-head"><span class="changelog-ver">v1.8.20</span></div>
+            <ul class="changelog-list">
+              <li>新增手机端键盘上方快捷排版条、只读模式与自设计 PDF 印刷样式</li>
+            </ul>
+          </div>
+        </div>
+        <div class="set-group">
+          <div class="set-card">
+            <a class="set-row set-nav" href="https://github.com/YouRanxi/dianmo/releases" target="_blank" rel="noreferrer">
+              <div class="set-lab">查看完整发布说明</div>
+              <div class="set-val">GitHub Releases<span class="set-chev">›</span></div>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <div id="set-page-docs" class="set-scroll set-page is-hidden">
+        <div class="info-doc">
+          <div class="info-section">
+            <h4>即时渲染与编辑</h4>
+            <p>光标所在行展示原始 Markdown 语法以便精确修改，其余行自动渲染为标题、列表、表格、提示框（Callout）、数学公式（<code>$$...$$</code>）与代码高亮块。桌面端可通过状态栏或 <code>Ctrl+/</code> 随时切换源码模式。</p>
+          </div>
+          <div class="info-section">
+            <h4>目录树、大纲与全库搜索</h4>
+            <p>左侧边栏整合了可折叠大纲、全文查找与替换（支持当前文档与全库扫描、区分大小写、全词与正则）、以及支持拖拽整理与置顶的文件目录。</p>
+          </div>
+          <div class="info-section">
+            <h4>自动保存与版本历史</h4>
+            <p>开启自动保存后，编辑停顿会自动写入本地文件或 SAF 文档；每次保存均会在应用私有目录保留最多 25 个历史快照，恢复历史版本前会自动备份当前草稿，不同文档间严格隔离。</p>
+          </div>
+          <div class="info-section">
+            <h4>导出 HTML 与 PDF</h4>
+            <p>支持将文档导出为单文件自包含 HTML（无外部依赖）或直接导出带目录、页眉页脚与四向可调边距的矢量 PDF。</p>
+          </div>
+        </div>
+        <div class="set-group">
+          <div class="set-card">
+            <a class="set-row set-nav" href="https://github.com/YouRanxi/dianmo#readme" target="_blank" rel="noreferrer">
+              <div class="set-lab">在线完整文档</div>
+              <div class="set-val">README.md<span class="set-chev">›</span></div>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <div id="set-page-privacy" class="set-scroll set-page is-hidden">
+        <div class="info-doc">
+          <div class="info-section">
+            <h4>本地优先原则</h4>
+            <p>点墨是一款纯本地运行的笔记编辑器。你的所有笔记内容、图片附件、版本历史快照、草稿及外观偏好设置均只存储在你的设备本地（桌面端位于 <code>%APPDATA%\dianmo</code>，Android 端位于应用私有目录及你通过系统文件选择器 SAF 授权的文件夹）。</p>
+          </div>
+          <div class="info-section">
+            <h4>无账号与无遥测收集</h4>
+            <p>本软件不包含任何广告 SDK、用户行为统计、崩溃遥测上传或云端同步服务，也不会读取你在文件选择器授权范围之外的其他设备文件。</p>
+          </div>
+          <div class="info-section">
+            <h4>网络请求说明</h4>
+            <p>仅当你主动点击「检查更新」或开启「自动检查更新提醒」时，应用才会向 GitHub Releases API 发起只读请求以比对最新版本号与安装包校验值，不发送任何文档内容或设备识别码。</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="set-page-license" class="set-scroll set-page is-hidden">
+        <div class="info-doc">
+          <div class="info-section">
+            <h4>MIT License</h4>
+            <pre class="license-pre">Copyright (c) 2026 dianmo contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.</pre>
+          </div>
+          <div class="info-section">
+            <h4>第三方开源组件致谢</h4>
+            <ul class="changelog-list">
+              <li><code>pulldown-cmark</code> — MIT License（Markdown 解析）</li>
+              <li><code>KaTeX</code> v0.16.11 — MIT License（离线数学公式排版）</li>
+              <li><code>highlight.js</code> 11.9 — BSD-3-Clause License（代码块语法高亮）</li>
+              <li><code>serde / serde_json / regex</code> — MIT / Apache-2.0（Rust 基础库）</li>
+            </ul>
+          </div>
+        </div>
       </div>
 
     </div>
