@@ -6,6 +6,11 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.41 — 修长按拖拽被打断、只读模式更明确
+
+- **拖拽失效根因**：长按 460ms 激活后，系统约 500ms 触发 `contextmenu` 与 `pointercancel`，而原代码在 `contextmenu` 里直接 `stop()`，且激活瞬间没给列表加 `touch-action: none` → 刚激活就被打断。现在 `begin()` 立即加 `is-tree-dragging` 并锁定 `touch-action`，激活期间的 `contextmenu`/抖动只阻止默认菜单、不再中断拖拽，移除 `pointercancel` 的误中断
+- **只读模式**：底栏图标由「划掉的眼睛」改为**挂锁**（原图标易与专注模式混淆），切换时给明确提示；设置 →「编辑」新增只读开关；只读态点版本历史「恢复」不再直接拦截，而是提供「退出只读并恢复」
+- **墨刻风格**：剩余浅灰边框与分隔线统一改为 `var(--ink)`——`.quick-card`/`.data-empty`/`.clean-result`/`.changelog-entry`/`.info-section`/`.ctx-menu` 纳入 2px 墨线 + 4px 硬影（并修正原先错写的 `#ctx` 选择器）；`.set-card`/`.data-list`/`.kmap-list` 行间分隔线改 1px 墨线；徽标、状态组、`.style-preview`、`.pdf-path-input` 等小控件补齐墨框
 ## 1.8.40 — 安全与稳定性审计修复
 
 - **导出/HTML**：`is_safe_url` 白名单（拒 `javascript:`、`vbscript:`、`data:text/html`、`data:image/svg+xml`、`//` 协议相对）；`escape_css_string` 转义 `<`/`>`/`/` 防 `</style>` 逃逸；移除 `ENABLE_HEADING_ATTRIBUTES`

@@ -3506,8 +3506,7 @@
         row.appendChild(info);
         var btn = el("button", "data-action-btn", "恢复");
         btn.setAttribute("type", "button");
-        btn.addEventListener("click", function () {
-          if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
+        var doRestore = function () {
           var restoreEpoch = docEpoch;
           editSeq += 1;
           api("/api/snapshots/restore", { id: s.id, docPath: docPath }).then(function (res) {
@@ -3528,6 +3527,27 @@
               if (typeof showToast === "function") showToast("已恢复到所选版本（恢复前内容已自动备份）");
             }
           });
+        };
+        btn.addEventListener("click", function () {
+          if (state.readonly) {
+            showDialog({
+              title: "当前处于只读模式",
+              body: "恢复历史版本会修改当前文档内容，是否退出只读模式并继续恢复？",
+              actions: [
+                { label: "取消" },
+                {
+                  label: "退出只读并恢复",
+                  primary: true,
+                  onClick: function () {
+                    setReadonly(false, true);
+                    doRestore();
+                  }
+                }
+              ]
+            });
+            return;
+          }
+          doRestore();
         });
         row.appendChild(btn);
         card.appendChild(row);
@@ -3543,6 +3563,8 @@
     resetSetPages();
     var optAuto = document.getElementById("opt-autosave");
     if (optAuto) optAuto.checked = !!state.autosave;
+    var optRo = document.getElementById("opt-readonly");
+    if (optRo) optRo.checked = !!state.readonly;
     var filterEl = document.getElementById("kmap-filter");
     if (filterEl) filterEl.value = "";
     var content = settingsEl.querySelector(".settings-content");
@@ -4785,13 +4807,22 @@
     if (!write) return;
     write.setAttribute("contenteditable", state.readonly ? "false" : "true");
     document.body.classList.toggle("is-readonly", state.readonly);
+    var optRo = document.getElementById("opt-readonly");
+    if (optRo) optRo.checked = !!state.readonly;
     syncModeButtons();
   }
 
-  function toggleReadonly() {
-    state.readonly = !state.readonly;
+  function setReadonly(on, quiet) {
+    state.readonly = !!on;
     applyReadonly();
     try { localStorage.setItem("mdrs.readonly", state.readonly ? "1" : "0"); } catch (e) {}
+    if (!quiet && typeof showToast === "function") {
+      showToast(state.readonly ? "已开启只读模式（点击底栏锁图标或设置中关闭）" : "已退出只读模式");
+    }
+  }
+
+  function toggleReadonly() {
+    setReadonly(!state.readonly, false);
   }
 
   // ----- wiring -----
@@ -5112,6 +5143,7 @@
       stop();
       drag = { path: path, row: row, startX: x, startY: y, ghost: null, moved: false };
       touchHoldAt = Date.now();
+      document.body.classList.add("is-tree-dragging");
       row.classList.add("is-dragging");
       if (navigator.vibrate) {
         try { navigator.vibrate(12); } catch (e) {}
@@ -5197,17 +5229,21 @@
     }, { passive: true });
 
     var onScrollAbort = function () {
-      clearTimeout(timer);
-      timer = 0;
-      if (drag && !drag.moved) stop();
+      if (!drag) {
+        clearTimeout(timer);
+        timer = 0;
+      }
     };
     filesRoot.addEventListener("scroll", onScrollAbort, { passive: true, capture: true });
     if (filesPanel) filesPanel.addEventListener("scroll", onScrollAbort, { passive: true, capture: true });
 
-    filesRoot.addEventListener("contextmenu", function () {
+    filesRoot.addEventListener("contextmenu", function (ev) {
+      if (drag || (touchHoldAt && Date.now() - touchHoldAt < 900)) {
+        ev.preventDefault();
+        return;
+      }
       clearTimeout(timer);
       timer = 0;
-      if (drag) stop();
     });
 
     document.addEventListener("touchmove", function (ev) {
@@ -5245,10 +5281,6 @@
     }, { capture: true });
 
     window.addEventListener("touchcancel", function () {
-      stop();
-    }, { capture: true });
-
-    window.addEventListener("pointercancel", function () {
       stop();
     }, { capture: true });
 
@@ -6657,6 +6689,10 @@
   var spellBox = document.getElementById("opt-spell");
   if (spellBox) {
     spellBox.addEventListener("change", function () { applySpellcheck(spellBox.checked); });
+  }
+  var readonlyBox = document.getElementById("opt-readonly");
+  if (readonlyBox) {
+    readonlyBox.addEventListener("change", function () { setReadonly(readonlyBox.checked, false); });
   }
 
   // ----- app preferences kept by the server (not per document) -----

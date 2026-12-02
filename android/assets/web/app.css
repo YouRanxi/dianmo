@@ -3161,6 +3161,8 @@ body.is-tree-dragging {
   -webkit-user-select: none;
 }
 
+body.is-tree-dragging #files,
+body.is-tree-dragging #panel-files,
 body.is-tree-dragging .tree-row { touch-action: none; }
 
 /* ---------- phone UI (embedded shell) ----------
@@ -4557,6 +4559,8 @@ body.is-tree-dragging {
   -webkit-user-select: none;
 }
 
+body.is-tree-dragging #files,
+body.is-tree-dragging #panel-files,
 body.is-tree-dragging .tree-row { touch-action: none; }
 
 /* ---------- phone UI (embedded shell) ----------
@@ -5398,7 +5402,12 @@ html[data-ui-style="inkline"] .about-hero,
 html[data-ui-style="inkline"] .font-card,
 html[data-ui-style="inkline"] .dialog-card,
 html[data-ui-style="inkline"] .pdf-card,
-html[data-ui-style="inkline"] #ctx,
+html[data-ui-style="inkline"] .quick-card,
+html[data-ui-style="inkline"] .data-empty,
+html[data-ui-style="inkline"] .clean-result,
+html[data-ui-style="inkline"] .changelog-entry,
+html[data-ui-style="inkline"] .info-section,
+html[data-ui-style="inkline"] .ctx-menu,
 html[data-ui-style="inkline"] .toast {
   border: 2px solid var(--ink);
   border-radius: 2px;
@@ -5407,17 +5416,20 @@ html[data-ui-style="inkline"] .toast {
 
 html[data-ui-style="inkline"] .set-card,
 html[data-ui-style="inkline"] .data-hero,
-html[data-ui-style="inkline"] .font-card {
+html[data-ui-style="inkline"] .font-card,
+html[data-ui-style="inkline"] .data-empty,
+html[data-ui-style="inkline"] .changelog-entry,
+html[data-ui-style="inkline"] .info-section {
   background: var(--bg);
 }
 
-/* Keep internal row dividers subtle rather than double-inking every list item */
+/* Internal row dividers use crisp ink lines instead of faint grey */
 html[data-ui-style="inkline"] .set-card .set-row + .set-row,
 html[data-ui-style="inkline"] .set-card .set-block + .set-block,
 html[data-ui-style="inkline"] .data-list .data-row + .data-row,
 html[data-ui-style="inkline"] .data-list .history-row + .history-row,
 html[data-ui-style="inkline"] .kmap-list .kmap-row + .kmap-row {
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--ink);
 }
 
 /* Interactive buttons & chips */
@@ -5562,14 +5574,44 @@ html[data-ui-style="inkline"] .tab.is-on {
 
 html[data-ui-style="inkline"] .data-hero-icon,
 html[data-ui-style="inkline"] .font-card-check,
-html[data-ui-style="inkline"] .font-card-sample {
+html[data-ui-style="inkline"] .font-card-sample,
+html[data-ui-style="inkline"] .data-badge,
+html[data-ui-style="inkline"] .history-stat,
+html[data-ui-style="inkline"] .changelog-tag,
+html[data-ui-style="inkline"] .picker-badge,
+html[data-ui-style="inkline"] .picker-check,
+html[data-ui-style="inkline"] .kmap-key,
+html[data-ui-style="inkline"] .license-pre,
+html[data-ui-style="inkline"] .code-lang-input,
+html[data-ui-style="inkline"] .code-copy-btn,
+html[data-ui-style="inkline"] .style-preview {
   border-radius: 2px;
   border: 1.5px solid var(--ink);
 }
 
+html[data-ui-style="inkline"] .data-badge,
+html[data-ui-style="inkline"] .history-stat {
+  background: var(--bg-soft);
+  color: var(--fg);
+}
+
+html[data-ui-style="inkline"] .picker-opt.is-on .picker-check {
+  border-color: var(--ink);
+  background: var(--accent);
+}
+
+html[data-ui-style="inkline"] .status-group,
+html[data-ui-style="inkline"] .status-zoom {
+  border: 2px solid var(--ink);
+  border-radius: 2px;
+  background: var(--bg);
+  box-shadow: 2px 2px 0 0 var(--ink-shadow);
+}
+
 html[data-ui-style="inkline"] .set-inp,
 html[data-ui-style="inkline"] .search-box,
-html[data-ui-style="inkline"] .pdf-input {
+html[data-ui-style="inkline"] .pdf-input,
+html[data-ui-style="inkline"] .pdf-path-input {
   border-radius: 2px;
   border: 2px solid var(--ink);
   background: var(--bg);
