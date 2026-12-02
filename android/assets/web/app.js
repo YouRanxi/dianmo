@@ -20,7 +20,7 @@
       var body = (init && init.body) || "";
       try {
         var text = nativeBridge.api(method, url.slice(at), String(body));
-        return Promise.resolve(new Response(text, {
+        return Promise.resolve(new Response(text == null ? "{}" : String(text), {
           status: 200,
           headers: { "Content-Type": "application/json" }
         }));
@@ -64,6 +64,7 @@
   var selectionTimer = 0;
   var composing = false;
   var editSeq = 0;
+  var docEpoch = 0;
   var inFlight = false;
   var waiting = false;
 
@@ -135,7 +136,7 @@
         // a tap on the bar must not count as leaving the editor
         setTimeout(function () {
           var active = document.activeElement;
-          if (!active || active === document.body || active === editor) hide();
+          if ((!active || !bar.contains(active)) && active !== editor) hide();
         }, 150);
       });
     }
@@ -208,6 +209,7 @@
     if (state.table) { commitTable(); return true; }
     if (slashMenu && slashMenu.className.indexOf("is-hidden") < 0) { hideSlashMenu(); return true; }
     if (lineMenuEl && lineMenuEl.className.indexOf("is-hidden") < 0) { hideLineMenu(); return true; }
+    if (dialogEl && dialogEl.className.indexOf("is-hidden") < 0) { hideDialog(); return true; }
     if (pdfModalEl && pdfModalEl.className.indexOf("is-hidden") < 0) { closePdfModal(); return true; }
     if (quickEl && quickEl.className.indexOf("is-hidden") < 0) { closeQuick(); return true; }
     if (settingsOpen) { closeSettings(false); return true; }
@@ -226,12 +228,6 @@
 
   if (window.innerWidth <= 768) {
     sidebar.className = "is-hidden";
-  }
-  if (sideBackdrop) {
-    sideBackdrop.addEventListener("click", function () {
-      sidebar.className = "is-hidden";
-      syncBackdrop();
-    });
   }
   window.addEventListener("resize", syncBackdrop);
 
@@ -271,9 +267,19 @@
     }).then(function (r) {
       done();
       setConn(true);
-      return r.json().then(function (payload) {
+      return r.text().then(function (raw) {
+        var payload = null;
+        if (raw) {
+          try { payload = JSON.parse(raw); } catch (ignore) {}
+        }
+        if (!r.ok) {
+          return {
+            error: (payload && payload.error) || ("HTTP " + r.status),
+            status: r.status
+          };
+        }
         if (payload && payload.tabs) renderTabs(payload.tabs);
-        return payload;
+        return payload || {};
       });
     }).catch(function (e) {
       done();
@@ -712,10 +718,14 @@
     clearTimeout(autosaveTimer);
     if (!state.autosave) return;
     if (!state.meta || !state.meta.dirty || !state.meta.path) return;
+    var saveEpoch = docEpoch;
+    var savePath = state.meta.path;
     autosaveTimer = setTimeout(function () {
-      if (!state.autosave || !state.meta || !state.meta.dirty || !state.meta.path) return;
+      if (docEpoch !== saveEpoch) return;
+      if (!state.autosave || !state.meta || !state.meta.dirty || state.meta.path !== savePath) return;
       if (state.table || inFlight || composing) return;
-      api("/api/save", { path: state.meta.path }).then(function (r) {
+      api("/api/save", { path: savePath }).then(function (r) {
+        if (docEpoch !== saveEpoch) return;
         if (r && !r.error && r.state) {
           state.meta = r.state;
           dirtyEl.className = "dirty" + (r.state.dirty && !embedMode ? " is-on" : "");
@@ -1316,9 +1326,13 @@
     }
     return api("/api/edit", body).then(function (r) {
       inFlight = false;
-      if (my !== editSeq) return r;
+      if (my !== editSeq) {
+        if (waiting) flushTyping();
+        return r;
+      }
       if (r.error) {
         setConn(false);
+        if (waiting) flushTyping();
         return r;
       }
       if (r.view && r.view.windowed) {
@@ -1331,7 +1345,12 @@
       paintMeta(r.view, r.state);
       setCaret(domIndexOf(caret.line), caret.col, caret.noScroll);
       if (caret.noScroll) scroller.scrollTop = savedTop;
+      if (waiting) flushTyping();
       return r;
+    }).catch(function (e) {
+      inFlight = false;
+      if (waiting) flushTyping();
+      throw e;
     });
   }
 
@@ -1861,6 +1880,7 @@
     }).catch(function (e) {
       inFlight = false;
       console.warn(e);
+      if (waiting) flushTyping();
     });
   }
 
@@ -1961,12 +1981,14 @@
   }
 
   write.addEventListener("beforeinput", function (ev) {
+    if (state.readonly && !insideTable(ev.target)) { ev.preventDefault(); return; }
     if (ev.isComposing || !ev.data || ev.data.indexOf("\uFF40") < 0) return;
     ev.preventDefault();
     document.execCommand("insertText", false, ev.data.split("\uFF40").join("\u0060"));
   });
 
   write.addEventListener("input", function (ev) {
+    if (state.readonly) return;
     // Cell edits are committed by table navigation, not by the text pipeline.
     if (insideTable(ev.target)) return;
     // IME composition (CJK input) must finish before the model is re-read.
@@ -2147,7 +2169,8 @@
       var row = lineRowAtPoint(pointerY);
       if (row && (row.textContent || "").trim() === "") {
         if (!isCaretAtEmptyRowStart(sel, row)) {
-          setCaret(Array.prototype.indexOf.call(write.children, row), 0, true);
+          var rowIdx = lineIndex(row);
+          if (rowIdx >= 0) setCaret(rowIdx, 0, true);
         }
         return;
       }
@@ -2158,7 +2181,8 @@
     var holder = node && node.nodeType === 3 ? node.parentElement : node;
     var curRow = holder && holder.closest ? holder.closest(".md-line") : null;
     if (curRow && write.contains(curRow) && (curRow.textContent || "").trim() === "" && !isCaretAtEmptyRowStart(sel, curRow)) {
-      setCaret(Array.prototype.indexOf.call(write.children, curRow), 0, true);
+      var curIdx = lineIndex(curRow);
+      if (curIdx >= 0) setCaret(curIdx, 0, true);
     }
   }
 
@@ -2440,11 +2464,12 @@
       return;
     }
     var pos = caretPos();
+    var targetSrc = srcLine(pos.line);
     var my = ++editSeq;
     setConnBusy(state.source ? "回到编辑模式…" : "切换到源码模式…");
     // Toggle on the server: another tab may have changed the mode already, so a
     // locally computed target would silently become a no-op.
-    api("/api/mode/toggle", { active: srcLine(pos.line) }).then(function (r) {
+    api("/api/mode/toggle", { active: targetSrc }).then(function (r) {
       if (r.error) {
         console.warn("mode toggle failed:", r.error);
         return;
@@ -2453,7 +2478,7 @@
       paint(r.view);
       paintMeta(r.view, r.state);
       setSourceUi(r.source);
-      setCaret(domIndexOf(srcLine(pos.line)), pos.col);
+      setCaret(domIndexOf(targetSrc), pos.col);
     });
   }
 
@@ -2464,14 +2489,16 @@
   }
 
   function undo() {
+    if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
     var tableHint = state.table ? { start: state.table.start, focus: state.table.focus } : null;
-    if (state.table) state.table = null;
     var pos = caretPos();
     var prev = { line: srcLine(pos.line), col: pos.col };
     var savedTop = scroller.scrollTop;
-    editSeq += 1;
+    var my = ++editSeq;
     api("/api/undo", { active: tableHint ? tableHint.start : prev.line }).then(function (r) {
-      if (!r || r.text === null || r.text === undefined) return;
+      if (my !== editSeq) return;
+      if (!r || r.error || r.text === null || r.text === undefined) return;
+      if (state.table) state.table = null;
       setDocLinesFromText(r.text);
       paint(r.view); paintMeta(r.view, r.state);
       scroller.scrollTop = savedTop;
@@ -2490,14 +2517,16 @@
   }
 
   function redo() {
+    if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
     var tableHint = state.table ? { start: state.table.start, focus: state.table.focus } : null;
-    if (state.table) state.table = null;
     var pos = caretPos();
     var prev = { line: srcLine(pos.line), col: pos.col };
     var savedTop = scroller.scrollTop;
-    editSeq += 1;
+    var my = ++editSeq;
     api("/api/redo", { active: tableHint ? tableHint.start : prev.line }).then(function (r) {
-      if (!r || r.text === null || r.text === undefined) return;
+      if (my !== editSeq) return;
+      if (!r || r.error || r.text === null || r.text === undefined) return;
+      if (state.table) state.table = null;
       setDocLinesFromText(r.text);
       paint(r.view); paintMeta(r.view, r.state);
       scroller.scrollTop = savedTop;
@@ -2555,8 +2584,10 @@
     }
     var p = window.prompt("打开文件（完整路径）", state.meta && state.meta.path ? state.meta.path : "");
     if (!p) return;
+    var myEpoch = ++docEpoch;
     editSeq += 1;
     api("/api/open", { path: p }).then(function (r) {
+      if (myEpoch !== docEpoch) return;
       if (r.error) { alert("打开失败：" + r.error); return; }
       if (typeof r.text === "string") setDocLinesFromText(r.text);
       paint(r.view); paintMeta(r.view, r.state);
@@ -3477,14 +3508,17 @@
         btn.setAttribute("type", "button");
         btn.addEventListener("click", function () {
           if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
+          var restoreEpoch = docEpoch;
           editSeq += 1;
           api("/api/snapshots/restore", { id: s.id, docPath: docPath }).then(function (res) {
+            if (restoreEpoch !== docEpoch) return;
             if (!res || res.error) {
               if (typeof showToast === "function") showToast((res && res.error) || "恢复失败");
               loadSnapshots();
               return;
             }
             if (res.view) {
+              docEpoch += 1;
               if (typeof res.text === "string") setDocLinesFromText(res.text);
               paint(res.view);
               paintMeta(res.view, res.state);
@@ -3850,6 +3884,7 @@
     var tip = item.closest(".code-tooltip");
     var input = tip && tip.querySelector(".code-lang-input");
     if (!input) return;
+    if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
     var start = parseInt(input.getAttribute("data-fence-start"), 10);
     input.value = item.getAttribute("data-lang");
     var menu = tip.querySelector(".code-lang-menu");
@@ -3868,6 +3903,7 @@
   document.addEventListener("change", function (ev) {
     var input = ev.target;
     if (!input || !input.classList || !input.classList.contains("code-lang-input")) return;
+    if (state.readonly) return;
     var start = parseInt(input.getAttribute("data-fence-start"), 10);
     if (!isNaN(start)) setFenceLang(start, input.value);
   });
@@ -4515,9 +4551,12 @@
       commitTable({ then: function () { openPath(path); }, keepCaret: true });
       return;
     }
+    var myEpoch = ++docEpoch;
     var doOpen = function () {
+      if (myEpoch !== docEpoch) return;
       editSeq += 1;
       return api("/api/open", { path: path }).then(function (r) {
+        if (myEpoch !== docEpoch) return;
         if (r.error) { alert("打开失败：" + r.error); return; }
         if (typeof r.text === "string") setDocLinesFromText(r.text);
         paint(r.view);
@@ -5165,15 +5204,10 @@
     filesRoot.addEventListener("scroll", onScrollAbort, { passive: true, capture: true });
     if (filesPanel) filesPanel.addEventListener("scroll", onScrollAbort, { passive: true, capture: true });
 
-    filesRoot.addEventListener("contextmenu", function (ev) {
+    filesRoot.addEventListener("contextmenu", function () {
       clearTimeout(timer);
       timer = 0;
       if (drag) stop();
-      var row = ev.target.closest && ev.target.closest(".tree-row");
-      if (row) {
-        ev.preventDefault();
-        showTreeMenu(ev.clientX, ev.clientY, row);
-      }
     });
 
     document.addEventListener("touchmove", function (ev) {
@@ -5491,6 +5525,8 @@
 
   function refreshView(r) {
     if (!r || !r.view) return;
+    docEpoch += 1;
+    editSeq += 1;
     if (typeof r.text === "string") setDocLinesFromText(r.text);
     paint(r.view);
     paintMeta(r.view, r.state);
@@ -5723,7 +5759,16 @@
 
   var dialogEl = document.getElementById("dialog");
 
+  function resetDialogProgress() {
+    var bar = document.getElementById("dialog-progress");
+    if (!bar) return;
+    bar.classList.add("is-hidden");
+    var fill = bar.firstElementChild;
+    if (fill) fill.style.width = "0%";
+  }
+
   function hideDialog() {
+    resetDialogProgress();
     if (dialogEl) dialogEl.className = "dialog is-hidden";
   }
 
@@ -5731,6 +5776,7 @@
 
   function showDialog(opts) {
     if (!dialogEl) return;
+    resetDialogProgress();
     var titleEl = document.getElementById("dialog-title");
     var bodyEl = document.getElementById("dialog-body");
     var actEl = document.getElementById("dialog-actions");
@@ -6615,25 +6661,119 @@
 
   // ----- app preferences kept by the server (not per document) -----
 
-  var trashKeepSel = document.getElementById("trash-keep");
+  var trashKeepBtn = document.getElementById("trash-keep");
+  var trashKeepValEl = document.getElementById("trash-keep-val");
   var appPrefs = { trashKeepDays: 30 };
+
+  var TRASH_KEEP_OPTIONS = [
+    {
+      days: 3,
+      label: "3 天",
+      badge: "",
+      desc: "高频清理，节省本地存储空间",
+      icon: '<path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>'
+    },
+    {
+      days: 7,
+      label: "7 天",
+      badge: "",
+      desc: "保留一周，兼顾误删找回与整洁",
+      icon: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/>'
+    },
+    {
+      days: 30,
+      label: "30 天",
+      badge: "推荐",
+      desc: "默认留足一个月缓冲期，省心稳妥",
+      icon: '<path d="M12 2l7 4v6c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6l7-4z"/><path d="M9 12l2 2 4-4"/>'
+    },
+    {
+      days: 0,
+      label: "永不清理",
+      badge: "",
+      desc: "仅在手动点击清空回收站时彻底删除",
+      icon: '<path d="M18.178 8c5.096 0 5.096 8 0 8-5.095 0-7.133-8-12.739-8-4.585 0-4.585 8 0 8 5.606 0 7.644-8 12.74-8z"/>'
+    }
+  ];
+
+  function trashKeepLabel(days) {
+    return days === 0 ? "永不清理" : (days + " 天");
+  }
 
   function applyPrefs(p) {
     if (!p) return;
     if (typeof p.trashKeepDays === "number") appPrefs.trashKeepDays = p.trashKeepDays;
-    if (trashKeepSel) trashKeepSel.value = String(appPrefs.trashKeepDays);
+    if (trashKeepValEl) trashKeepValEl.textContent = trashKeepLabel(appPrefs.trashKeepDays);
+    if (trashKeepBtn) trashKeepBtn.setAttribute("data-value", String(appPrefs.trashKeepDays));
   }
 
-  if (trashKeepSel) {
-    trashKeepSel.addEventListener("change", function () {
-      var days = parseInt(trashKeepSel.value, 10);
-      if (isNaN(days)) return;
-      api("/api/prefs", { trashKeepDays: days }).then(function (r) {
-        if (r && r.prefs) applyPrefs(r.prefs);
-        if (r && r.error) { showToast("保存失败：" + r.error); return; }
-        showToast(days === 0 ? "回收站不再自动清理" : "回收站保留 " + days + " 天");
-      });
+  function openTrashKeepDialog() {
+    var currentDays = appPrefs.trashKeepDays;
+    showDialog({
+      title: "回收站保留期限",
+      actions: [{ label: "取消" }]
     });
+    var bodyEl = document.getElementById("dialog-body");
+    if (!bodyEl) return;
+    bodyEl.replaceChildren();
+    bodyEl.appendChild(el("div", "picker-sub", "超过所选保留期的回收站项目会在下次启动时自动清理"));
+    var list = el("div", "picker-list");
+    list.setAttribute("role", "radiogroup");
+    list.setAttribute("aria-label", "回收站保留期限");
+
+    TRASH_KEEP_OPTIONS.forEach(function (opt) {
+      var active = opt.days === currentDays;
+      var btn = el("button", "picker-opt" + (active ? " is-on" : ""));
+      btn.setAttribute("type", "button");
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", active ? "true" : "false");
+
+      var ico = document.createElement("span");
+      ico.className = "picker-ico";
+      ico.setAttribute("aria-hidden", "true");
+      ico.innerHTML = '<svg viewBox="0 0 24 24">' + opt.icon + "</svg>";
+
+      var main = el("span", "picker-main");
+      var head = el("span", "picker-head");
+      head.appendChild(el("span", "picker-name", opt.label));
+      if (opt.badge) head.appendChild(el("span", "picker-badge", opt.badge));
+      main.appendChild(head);
+      main.appendChild(el("span", "picker-desc", opt.desc));
+
+      var check = document.createElement("span");
+      check.className = "picker-check";
+      check.setAttribute("aria-hidden", "true");
+      if (active) {
+        check.innerHTML = '<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
+      }
+
+      btn.appendChild(ico);
+      btn.appendChild(main);
+      btn.appendChild(check);
+
+      btn.addEventListener("click", function () {
+        var prevDays = appPrefs.trashKeepDays;
+        hideDialog();
+        if (opt.days === prevDays) return;
+        applyPrefs({ trashKeepDays: opt.days });
+        api("/api/prefs", { trashKeepDays: opt.days }).then(function (r) {
+          if (!r || r.error) {
+            applyPrefs({ trashKeepDays: prevDays });
+            showToast("保存失败：" + ((r && r.error) || "网络或服务错误"));
+            return;
+          }
+          if (r.prefs) applyPrefs(r.prefs);
+          showToast(opt.days === 0 ? "回收站不再自动清理" : "回收站保留 " + opt.days + " 天");
+        });
+      });
+
+      list.appendChild(btn);
+    });
+    bodyEl.appendChild(list);
+  }
+
+  if (trashKeepBtn) {
+    trashKeepBtn.addEventListener("click", openTrashKeepDialog);
   }
 
   if (!embedMode) {
@@ -6973,6 +7113,18 @@
     var y = Math.min(ev.clientY, window.innerHeight - 310);
     ctxMenu.style.left = Math.max(8, x) + "px";
     ctxMenu.style.top = Math.max(8, y) + "px";
+  });
+
+  document.addEventListener("click", function (ev) {
+    if (ctxMenu && !ctxMenu.contains(ev.target)) hideCtxMenu();
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") {
+      hideCtxMenu();
+      hideLineMenu();
+      hideTreeMenu();
+      if (dialogEl && dialogEl.className.indexOf("is-hidden") < 0) hideDialog();
+    }
   });
 
   // ----- slash command menu (/), style presets & text zoom -----

@@ -22,17 +22,51 @@ fn cmark_options() -> Options {
     o.insert(Options::ENABLE_STRIKETHROUGH);
     o.insert(Options::ENABLE_TASKLISTS);
     o.insert(Options::ENABLE_SMART_PUNCTUATION);
-    o.insert(Options::ENABLE_HEADING_ATTRIBUTES);
     o
 }
 
-fn is_dangerous_url(url: &str) -> bool {
+fn is_safe_data_image(clean_lower: &str) -> bool {
+    const SAFE_DATA_PREFIXES: [&str; 7] = [
+        "data:image/png;",
+        "data:image/jpeg;",
+        "data:image/jpg;",
+        "data:image/gif;",
+        "data:image/webp;",
+        "data:image/bmp;",
+        "data:image/x-icon;",
+    ];
+    SAFE_DATA_PREFIXES.iter().any(|p| clean_lower.starts_with(p))
+}
+
+fn has_ascii_scheme(clean_lower: &str) -> bool {
+    let prefix = clean_lower.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((scheme, _)) = prefix.split_once(':') else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z'))
+        && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'+' | b'-' | b'.'))
+}
+
+fn is_safe_url(url: &str, allow_mailto: bool, allow_data_image: bool) -> bool {
     let clean: String = url
         .chars()
         .filter(|c| !c.is_control() && !c.is_whitespace())
         .collect::<String>()
         .to_ascii_lowercase();
-    clean.starts_with("javascript:") || clean.starts_with("vbscript:") || clean.starts_with("data:text/html")
+    if clean.is_empty() || clean.starts_with("//") {
+        return false;
+    }
+    if clean.starts_with("http://") || clean.starts_with("https://") {
+        return true;
+    }
+    if allow_mailto && (clean.starts_with("mailto:") || clean.starts_with("tel:")) {
+        return true;
+    }
+    if allow_data_image && is_safe_data_image(&clean) {
+        return true;
+    }
+    !has_ascii_scheme(&clean)
 }
 
 pub fn fragment(markdown: &str) -> String {
@@ -44,10 +78,10 @@ pub fn fragment_with(markdown: &str, allow_raw_html: bool) -> String {
         Event::Html(raw) | Event::InlineHtml(raw) if !allow_raw_html => {
             Event::Text(CowStr::from(raw.into_string()))
         }
-        Event::Start(Tag::Link { link_type, dest_url, title, id }) if is_dangerous_url(&dest_url) => {
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, true, false) => {
             Event::Start(Tag::Link { link_type, dest_url: CowStr::from("#"), title, id })
         }
-        Event::Start(Tag::Image { link_type, dest_url, title, id }) if is_dangerous_url(&dest_url) => {
+        Event::Start(Tag::Image { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, false, true) => {
             Event::Start(Tag::Image { link_type, dest_url: CowStr::from(""), title, id })
         }
         other => other,
@@ -178,6 +212,9 @@ fn escape_css_string(s: &str) -> String {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
+            '<' => out.push_str("\\3c "),
+            '>' => out.push_str("\\3e "),
+            '/' => out.push_str("\\2f "),
             '\r' | '\n' => out.push(' '),
             _ => out.push(ch),
         }
@@ -199,14 +236,13 @@ fn encode_query_component(s: &str) -> String {
 
 fn rewrite_pdf_image_url(url: &str) -> String {
     let trimmed = url.trim();
-    if trimmed.is_empty() || is_dangerous_url(trimmed) {
+    if trimmed.is_empty() || !is_safe_url(trimmed, false, true) {
         return String::new();
     }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("data:")
-        || lower.starts_with("//")
         || lower.starts_with("/api/asset")
     {
         return trimmed.to_string();
@@ -269,7 +305,7 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
                 }
                 events.push(ev);
             }
-            Event::Start(Tag::Link { link_type, dest_url, title, id }) if is_dangerous_url(&dest_url) => {
+            Event::Start(Tag::Link { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, true, false) => {
                 events.push(Event::Start(Tag::Link { link_type, dest_url: CowStr::from("#"), title, id }));
             }
             Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
@@ -653,7 +689,7 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
     format!(
         "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<link rel=\"stylesheet\" href=\"{}/katex.min.css\">\n<style>\n{}\n</style>\n</head>\n<body{}>\n{}<main class=\"pdf-sheet\">\n{}{}{}\n</main>\n{}\n<script src=\"{}/katex.min.js\"></script>\n<script src=\"{}/hljs.min.js\"></script>\n{}\n</body>\n</html>\n",
         escape_html(&doc_title),
-        vendor,
+        escape_html(vendor),
         css,
         body_cls,
         preview_head,
@@ -661,8 +697,8 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
         toc_html,
         body,
         preview_foot,
-        vendor,
-        vendor,
+        escape_html(vendor),
+        escape_html(vendor),
         enhance_script
     )
 }
@@ -720,5 +756,23 @@ mod tests {
         assert!(!html.contains("javascript:alert(1)"));
         assert!(!html.contains("<script>alert(1)</script>"));
         assert!(html.contains("2026-12-02"));
+    }
+
+    #[test]
+    fn rejects_unsafe_urls_heading_attrs_and_css_breakout() {
+        let html = fragment("# Hi {#custom onclick=alert(1)}\n\n[v](vbscript:msgbox(1))\n\n![s](data:image/svg+xml,<svg/>)\n\n![p](data:image/png;base64,AAAA)");
+        assert!(html.contains("<h1>Hi {#custom onclick=alert(1)}</h1>"));
+        assert!(!html.contains("<h1 id="));
+        assert!(!html.contains("vbscript:"));
+        assert!(!html.contains("data:image/svg+xml"));
+        assert!(html.contains("data:image/png;base64,AAAA"));
+
+        let opts = PdfHtmlOptions {
+            title: Some("</style><script>alert(1)</script>".to_string()),
+            ..PdfHtmlOptions::default()
+        };
+        let pdf = to_pdf_html("# Ok", &opts);
+        assert!(pdf.contains("\\3c \\2f style\\3e \\3c script\\3e "));
+        assert!(!pdf.contains("content: \"</style>"));
     }
 }

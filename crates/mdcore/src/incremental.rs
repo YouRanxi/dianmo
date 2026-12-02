@@ -276,8 +276,10 @@ pub fn patch_in_place(
     let to_line = i;
     match splice_at {
         Some(j) => {
+            let Some(resume_old_line) = usize::try_from(i as isize - delta).ok() else {
+                return None;
+            };
             let dropped = j - bi;
-            let resume_old_line = (i as isize - delta) as usize;
             blocks.splice(bi..j, parsed);
             // The tail used to start at `resume_old_line`, which is `i` in the new
             // text, so every shifted line number stays non-negative.

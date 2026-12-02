@@ -258,7 +258,7 @@ impl Session {
     }
 
     pub fn close_tab(&mut self, index: usize) -> bool {
-        if self.parked.len() <= 1 {
+        if self.parked.len() <= 1 || index >= self.parked.len() {
             return false;
         }
         if index == self.active {
@@ -297,7 +297,7 @@ impl Session {
         if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
     }
 
-    fn rewrite_engine_path(engine: &mut Engine, old_norm: &str, old_raw: &str, new_raw: &str) {
+    fn rewrite_engine_path(engine: &mut Engine, old_norm: &str, _old_raw: &str, new_raw: &str) {
         let Some(cur) = engine.path().map(|p| p.to_path_buf()) else { return };
         let cur_norm = Self::norm_cmp_path(&cur);
         if cur_norm == old_norm {
@@ -305,12 +305,21 @@ impl Session {
             return;
         }
         let prefix = format!("{}/", old_norm);
-        if cur_norm.starts_with(&prefix) {
-            let cur_str = cur.to_string_lossy().replace('\\', "/");
-            let old_prefix_len = old_raw.replace('\\', "/").trim_end_matches('/').len();
-            if cur_str.len() > old_prefix_len {
-                let tail = cur_str[old_prefix_len..].trim_start_matches('/');
-                engine.set_path_preserving_state(Some(PathBuf::from(new_raw).join(tail)));
+        if let Some(tail_norm) = cur_norm.strip_prefix(&prefix) {
+            let cur_parts: Vec<String> = cur
+                .to_string_lossy()
+                .replace('\\', "/")
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            let tail_count = tail_norm.split('/').filter(|s| !s.is_empty()).count();
+            if tail_count > 0 && cur_parts.len() >= tail_count {
+                let mut rebuilt = PathBuf::from(new_raw);
+                for seg in &cur_parts[cur_parts.len() - tail_count..] {
+                    rebuilt.push(seg);
+                }
+                engine.set_path_preserving_state(Some(rebuilt));
             }
         }
     }
@@ -1376,6 +1385,7 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             let dir = v.get("dir").and_then(Value::as_str).unwrap_or("");
             match crate::files::move_to(path, dir) {
                 Ok(next) => {
+                    crate::pins::repath(path, &next);
                     let mut s = lock_session(&session);
                     s.repath_open_tabs(path, &next);
                     (200, "application/json", json!({ "path": next, "state": s.state_json(), "tabs": s.tabs_json() }).to_string())
@@ -1948,6 +1958,7 @@ fn render_pdf_via_browser(
 
     let bytes = std::fs::read(&abs_out).map_err(|e| format!("读取生成文件失败: {}", e))?;
     if !bytes.starts_with(b"%PDF-") {
+        let _ = std::fs::remove_file(&abs_out);
         return Err("生成的输出不是有效的 PDF 文件".to_string());
     }
     Ok(bytes.len() as u64)
@@ -2371,4 +2382,22 @@ mod asset_tests {
         let v: Value = serde_json::from_str(&payload).unwrap();
         let html = v["html"].as_str().unwrap_or("");
         assert!(html.contains("<h1") && html.contains("Hello HTML"), "{}", html);
+    }
+
+    #[test]
+    fn close_tab_out_of_bounds_does_not_panic() {
+        let mut s = Session::new(Engine::new("one"));
+        s.new_tab(Engine::new("two"));
+        assert!(!s.close_tab(99));
+        assert!(s.close_tab(1));
+        assert!(!s.close_tab(0));
+    }
+
+    #[test]
+    fn repath_handles_unicode_folders_without_panicking() {
+        let mut s = Session::new(Engine::new("hi"));
+        s.engine.set_path_preserving_state(Some(PathBuf::from("C:/笔记İ/folder/doc.md")));
+        s.repath_open_tabs("C:/笔记İ/folder", "C:/笔记/newfolder");
+        let p = s.engine.path().unwrap().to_string_lossy().replace('\\', "/");
+        assert!(p.ends_with("newfolder/doc.md"), "{}", p);
     }

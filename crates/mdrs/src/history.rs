@@ -61,7 +61,10 @@ fn canonical_doc(doc: &str) -> String {
         return decode_percent(trimmed);
     }
     std::fs::canonicalize(trimmed)
-        .map(|p| p.display().to_string())
+        .map(|p| {
+            let s = p.display().to_string();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        })
         .unwrap_or_else(|_| trimmed.to_string())
 }
 
@@ -117,7 +120,7 @@ pub fn load(doc: &str) -> Vec<(u64, u64, String)> {
             out.push((time, id, text));
         }
     }
-    out.sort_by_key(|(time, _, _)| *time);
+    out.sort_by_key(|(time, id, _)| (*time, *id));
     out
 }
 
@@ -127,7 +130,7 @@ pub fn prune(doc: &str, keep: usize) {
     if canonical.is_empty() {
         return;
     }
-    let mut files: Vec<(u64, PathBuf)> = Vec::new();
+    let mut files: Vec<(u64, u64, PathBuf)> = Vec::new();
     if let Ok(rd) = fs::read_dir(root().join(key(&canonical))) {
         for entry in rd.flatten() {
             let path = entry.path();
@@ -135,13 +138,15 @@ pub fn prune(doc: &str, keep: usize) {
                 continue;
             }
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let time = stem.split('-').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-            files.push((time, path));
+            let mut parts = stem.splitn(2, '-');
+            let time = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            let id = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(time);
+            files.push((time, id, path));
         }
     }
-    files.sort_by_key(|(t, _)| *t);
+    files.sort_by_key(|(t, id, _)| (*t, *id));
     let excess = files.len().saturating_sub(keep);
-    for (_, path) in files.into_iter().take(excess) {
+    for (_, _, path) in files.into_iter().take(excess) {
         let _ = fs::remove_file(path);
     }
 }

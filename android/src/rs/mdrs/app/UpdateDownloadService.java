@@ -65,35 +65,44 @@ public class UpdateDownloadService extends Service {
         void onCancelled();
     }
 
+    private static final String REPO = "YouRanxi/dianmo";
+    private static final String RELEASE_DOWNLOAD_PATH_PREFIX = "/" + REPO + "/releases/download/";
+
     private static final Object STATE_LOCK = new Object();
     private static volatile Listener listener;
-    private static volatile boolean running = false;
-    private static volatile String currentVersion = "";
-    private static volatile long currentDone = 0L;
-    private static volatile long currentTotal = -1L;
-    private static volatile long currentSpeedBps = 0L;
-    private static volatile String currentRoute = "";
+    private static boolean running = false;
+    private static String currentVersion = "";
+    private static long currentDone = 0L;
+    private static long currentTotal = -1L;
+    private static long currentSpeedBps = 0L;
+    private static String currentRoute = "";
 
-    private final AtomicBoolean cancelFlag = new AtomicBoolean(false);
+    private volatile AtomicBoolean activeCancel = new AtomicBoolean(false);
     private volatile Thread downloadThread;
+    private final java.util.Set<HttpURLConnection> activeConnections =
+            Collections.synchronizedSet(new java.util.HashSet<HttpURLConnection>());
 
     public static void setListener(Listener l) {
         listener = l;
     }
 
     public static boolean isRunning() {
-        return running;
+        synchronized (STATE_LOCK) {
+            return running;
+        }
     }
 
     public static String stateJson() {
         try {
             org.json.JSONObject o = new org.json.JSONObject();
-            o.put("running", running);
-            o.put("version", currentVersion == null ? "" : currentVersion);
-            o.put("done", currentDone);
-            o.put("total", currentTotal);
-            o.put("speedBps", currentSpeedBps);
-            o.put("route", currentRoute == null ? "" : currentRoute);
+            synchronized (STATE_LOCK) {
+                o.put("running", running);
+                o.put("version", currentVersion == null ? "" : currentVersion);
+                o.put("done", currentDone);
+                o.put("total", currentTotal);
+                o.put("speedBps", currentSpeedBps);
+                o.put("route", currentRoute == null ? "" : currentRoute);
+            }
             return o.toString();
         } catch (Throwable t) {
             return "{\"running\":false}";
@@ -110,6 +119,25 @@ public class UpdateDownloadService extends Service {
     }
 
     static boolean isAllowedUpdateUrl(String url) {
+        if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) return false;
+        try {
+            URL parsed = new URL(url);
+            String host = parsed.getHost() == null ? "" : parsed.getHost().toLowerCase(Locale.ROOT);
+            String path = parsed.getPath() == null ? "" : parsed.getPath();
+            if ("github.com".equals(host)) {
+                return path.startsWith(RELEASE_DOWNLOAD_PATH_PREFIX);
+            }
+            for (String m : UPDATE_MIRRORS) {
+                String expectedPrefix = m + "https://github.com" + RELEASE_DOWNLOAD_PATH_PREFIX;
+                if (url.startsWith(expectedPrefix)) return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static boolean isAllowedRedirectUrl(String url) {
         if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) return false;
         String host = hostOf(url);
         if (host.isEmpty()) return false;
@@ -136,7 +164,7 @@ public class UpdateDownloadService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
-            if (!running) stopSelf();
+            if (!isRunning()) stopSelf();
             return START_NOT_STICKY;
         }
         String action = intent.getAction();
@@ -154,8 +182,20 @@ public class UpdateDownloadService extends Service {
         return START_NOT_STICKY;
     }
 
+    private void abortActiveConnections() {
+        List<HttpURLConnection> snapshot;
+        synchronized (activeConnections) {
+            snapshot = new ArrayList<HttpURLConnection>(activeConnections);
+            activeConnections.clear();
+        }
+        for (HttpURLConnection conn : snapshot) {
+            try { conn.disconnect(); } catch (Throwable ignored) {}
+        }
+    }
+
     private void requestCancel() {
-        cancelFlag.set(true);
+        activeCancel.set(true);
+        abortActiveConnections();
         Thread t = downloadThread;
         if (t != null) t.interrupt();
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -168,11 +208,13 @@ public class UpdateDownloadService extends Service {
     }
 
     private static void resetState() {
-        running = false;
-        currentDone = 0L;
-        currentTotal = -1L;
-        currentSpeedBps = 0L;
-        currentRoute = "";
+        synchronized (STATE_LOCK) {
+            running = false;
+            currentDone = 0L;
+            currentTotal = -1L;
+            currentSpeedBps = 0L;
+            currentRoute = "";
+        }
     }
 
     private void ensureChannels() {
@@ -320,34 +362,47 @@ public class UpdateDownloadService extends Service {
     }
 
     private void notifyProgress(long done, long total, long speedBps, String route) {
-        currentDone = done;
-        currentTotal = total;
-        currentSpeedBps = speedBps;
-        currentRoute = route;
-        updateProgressNotification(currentVersion, done, total, speedBps, route);
+        String ver;
+        synchronized (STATE_LOCK) {
+            currentDone = done;
+            currentTotal = total;
+            currentSpeedBps = speedBps;
+            currentRoute = route;
+            ver = currentVersion;
+        }
+        updateProgressNotification(ver, done, total, speedBps, route);
         Listener l = listener;
         if (l != null) l.onProgress(done, total, speedBps, route);
     }
 
     private void startDownloadTask(final String[] urls, final String name, final String version, final String sha256) {
+        final AtomicBoolean taskCancelled = new AtomicBoolean(false);
+        String verInit;
         synchronized (STATE_LOCK) {
             if (running) return;
             running = true;
-            cancelFlag.set(false);
+            activeCancel = taskCancelled;
             currentVersion = version == null ? "" : version;
             currentDone = 0L;
             currentTotal = -1L;
             currentSpeedBps = 0L;
             currentRoute = "测速选路中";
+            verInit = currentVersion;
         }
 
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(NOTIF_DONE_ID);
-        startForegroundCompat(buildProgressNotification(currentVersion, 0L, -1L, 0L, currentRoute));
+        try {
+            startForegroundCompat(buildProgressNotification(verInit, 0L, -1L, 0L, "测速选路中"));
+        } catch (Throwable t) {
+            android.util.Log.w("dianmo", "startForeground failed: " + t);
+            finishWithError("无法启动前台下载服务", taskCancelled);
+            return;
+        }
 
         Thread worker = new Thread(new Runnable() {
             @Override public void run() {
-                runDownload(urls, name, currentVersion, sha256);
+                runDownload(urls, name, verInit, sha256, taskCancelled);
             }
         }, "mdrs-update-dl");
         downloadThread = worker;
@@ -398,7 +453,7 @@ public class UpdateDownloadService extends Service {
             conn.setRequestProperty("Range", "bytes=0-0");
             int code = conn.getResponseCode();
             String finalUrl = conn.getURL() != null ? conn.getURL().toString() : rawUrl;
-            if (!finalUrl.toLowerCase(Locale.ROOT).startsWith("https://")) return null;
+            if (!isAllowedRedirectUrl(finalUrl)) return null;
             if (code == 206) {
                 long total = parseTotalFromContentRange(conn.getHeaderField("Content-Range"));
                 long latency = System.currentTimeMillis() - t0;
@@ -477,7 +532,7 @@ public class UpdateDownloadService extends Service {
         return ordered;
     }
 
-    private void runDownload(String[] urls, String name, String version, String sha256) {
+    private void runDownload(String[] urls, String name, String version, String sha256, AtomicBoolean taskCancelled) {
         String hash = sha256 == null ? "" : sha256.trim();
         List<String> validUrls = new ArrayList<String>();
         boolean anyAllowed = false;
@@ -500,13 +555,13 @@ public class UpdateDownloadService extends Service {
         }
 
         if (!anyAllowed || validUrls.isEmpty()) {
-            finishWithError(lastError);
+            finishWithError(lastError, taskCancelled);
             return;
         }
 
         File dir = new File(getCacheDir(), "updates");
         if (!dir.exists() && !dir.mkdirs()) {
-            finishWithError("缓存目录不可用");
+            finishWithError("缓存目录不可用", taskCancelled);
             return;
         }
         String safe = (name == null || name.isEmpty())
@@ -514,17 +569,17 @@ public class UpdateDownloadService extends Service {
                 : name.replaceAll("[^A-Za-z0-9._-]", "_");
         if (!safe.endsWith(".apk")) safe = safe + ".apk";
         File out = new File(dir, safe);
-        File part = new File(dir, safe + ".part");
+        File part = new File(dir, safe + "." + System.nanoTime() + ".part");
 
         notifyProgress(0L, -1L, 0L, "测速选路中");
         List<Candidate> candidates = probeCandidates(validUrls);
-        if (cancelFlag.get()) {
+        if (taskCancelled.get()) {
             part.delete();
             return;
         }
 
         for (int i = 0; i < candidates.size(); i++) {
-            if (cancelFlag.get()) {
+            if (taskCancelled.get()) {
                 part.delete();
                 return;
             }
@@ -532,8 +587,8 @@ public class UpdateDownloadService extends Service {
             boolean hasMore = i + 1 < candidates.size();
             part.delete();
             try {
-                downloadCandidate(c, part, hasMore);
-                if (cancelFlag.get()) {
+                downloadCandidate(c, part, hasMore, taskCancelled);
+                if (taskCancelled.get()) {
                     part.delete();
                     return;
                 }
@@ -547,27 +602,27 @@ public class UpdateDownloadService extends Service {
                     copyFile(part, out);
                     part.delete();
                 }
-                finishWithSuccess(out, version);
+                finishWithSuccess(out, version, taskCancelled);
                 return;
             } catch (Throwable t) {
                 part.delete();
-                if (cancelFlag.get()) return;
+                if (taskCancelled.get()) return;
                 lastError = t.getMessage() == null ? "下载失败" : t.getMessage();
             }
         }
 
-        finishWithError("所有下载地址都失败：" + lastError);
+        finishWithError("所有下载地址都失败：" + lastError, taskCancelled);
     }
 
-    private void downloadCandidate(Candidate c, File partFile, boolean hasMoreFallbacks) throws Exception {
+    private void downloadCandidate(Candidate c, File partFile, boolean hasMoreFallbacks, AtomicBoolean taskCancelled) throws Exception {
         if (c.supportsRange && c.total >= 512L * 1024L) {
-            downloadSegmented(c, partFile, hasMoreFallbacks);
+            downloadSegmented(c, partFile, hasMoreFallbacks, taskCancelled);
         } else {
-            downloadSingle(c, partFile, hasMoreFallbacks);
+            downloadSingle(c, partFile, hasMoreFallbacks, taskCancelled);
         }
     }
 
-    private void downloadSegmented(final Candidate c, final File partFile, boolean hasMoreFallbacks) throws Exception {
+    private void downloadSegmented(final Candidate c, final File partFile, boolean hasMoreFallbacks, final AtomicBoolean taskCancelled) throws Exception {
         final int threads = c.total >= 2L * 1024L * 1024L ? 4 : 3;
         try (RandomAccessFile raf = new RandomAccessFile(partFile, "rw")) {
             raf.setLength(c.total);
@@ -589,11 +644,12 @@ public class UpdateDownloadService extends Service {
                     int retries = 0;
                     byte[] buf = new byte[64 * 1024];
                     try (RandomAccessFile raf = new RandomAccessFile(partFile, "rw")) {
-                        while (cur <= end && !cancelFlag.get() && !abort.get()) {
+                        while (cur <= end && !taskCancelled.get() && !abort.get()) {
                             HttpURLConnection conn = null;
                             InputStream in = null;
                             try {
                                 conn = (HttpURLConnection) new URL(c.finalUrl).openConnection();
+                                activeConnections.add(conn);
                                 conn.setInstanceFollowRedirects(true);
                                 conn.setConnectTimeout(7000);
                                 conn.setReadTimeout(15000);
@@ -601,6 +657,10 @@ public class UpdateDownloadService extends Service {
                                 conn.setRequestProperty("Accept-Encoding", "identity");
                                 conn.setRequestProperty("Range", "bytes=" + cur + "-" + end);
                                 int code = conn.getResponseCode();
+                                String eff = conn.getURL() != null ? conn.getURL().toString() : c.finalUrl;
+                                if (!isAllowedRedirectUrl(eff)) {
+                                    throw new IOException("重定向目标不受信任");
+                                }
                                 if (code != 206 && !(code == 200 && cur == 0L)) {
                                     throw new IOException("HTTP " + code);
                                 }
@@ -608,17 +668,17 @@ public class UpdateDownloadService extends Service {
                                 in = conn.getInputStream();
                                 int n;
                                 while (cur <= end && (n = in.read(buf)) > 0) {
-                                    if (cancelFlag.get() || abort.get()) break;
+                                    if (taskCancelled.get() || abort.get()) break;
                                     int toWrite = (int) Math.min(n, end - cur + 1L);
                                     raf.write(buf, 0, toWrite);
                                     cur += toWrite;
                                     downloaded.addAndGet(toWrite);
                                 }
-                                if (cur <= end && !cancelFlag.get() && !abort.get()) {
+                                if (cur <= end && !taskCancelled.get() && !abort.get()) {
                                     throw new IOException("分段提前结束");
                                 }
                             } catch (Throwable t) {
-                                if (cancelFlag.get() || abort.get()) break;
+                                if (taskCancelled.get() || abort.get()) break;
                                 retries++;
                                 if (retries > 2) {
                                     workerError.compareAndSet(null, t);
@@ -627,7 +687,10 @@ public class UpdateDownloadService extends Service {
                                 }
                             } finally {
                                 if (in != null) try { in.close(); } catch (Throwable ignored) {}
-                                if (conn != null) try { conn.disconnect(); } catch (Throwable ignored) {}
+                                if (conn != null) {
+                                    activeConnections.remove(conn);
+                                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                                }
                             }
                         }
                     } catch (Throwable t) {
@@ -650,8 +713,9 @@ public class UpdateDownloadService extends Service {
         notifyProgress(0L, c.total, 0L, routeText);
 
         while (!doneLatch.await(350L, TimeUnit.MILLISECONDS)) {
-            if (cancelFlag.get()) {
+            if (taskCancelled.get()) {
                 abort.set(true);
+                abortActiveConnections();
                 for (Thread w : workers) w.interrupt();
                 throw new IOException("已取消");
             }
@@ -667,12 +731,13 @@ public class UpdateDownloadService extends Service {
             long elapsed = now - startMs;
             if (hasMoreFallbacks && elapsed >= 10000L && bytesNow < elapsed * 30L) {
                 abort.set(true);
+                abortActiveConnections();
                 for (Thread w : workers) w.interrupt();
                 throw new IOException("当前线路速度过慢");
             }
         }
 
-        if (cancelFlag.get()) throw new IOException("已取消");
+        if (taskCancelled.get()) throw new IOException("已取消");
         Throwable err = workerError.get();
         if (err != null) {
             throw err instanceof Exception ? (Exception) err : new IOException(err.getMessage());
@@ -683,18 +748,21 @@ public class UpdateDownloadService extends Service {
         notifyProgress(c.total, c.total, smoothedBps, routeText);
     }
 
-    private void downloadSingle(Candidate c, File partFile, boolean hasMoreFallbacks) throws Exception {
+    private void downloadSingle(Candidate c, File partFile, boolean hasMoreFallbacks, AtomicBoolean taskCancelled) throws Exception {
         HttpURLConnection conn = null;
         InputStream in = null;
         FileOutputStream fos = null;
         try {
             conn = (HttpURLConnection) new URL(c.finalUrl).openConnection();
+            activeConnections.add(conn);
             conn.setInstanceFollowRedirects(true);
             conn.setConnectTimeout(7000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("User-Agent", "dianmo-updater");
             conn.setRequestProperty("Accept-Encoding", "identity");
             int code = conn.getResponseCode();
+            String eff = conn.getURL() != null ? conn.getURL().toString() : c.finalUrl;
+            if (!isAllowedRedirectUrl(eff)) throw new IOException("重定向目标不受信任");
             if (code != 200) throw new IOException("HTTP " + code);
             long total = conn.getContentLengthLong();
             if (total <= 0L && c.total > 0L) total = c.total;
@@ -711,7 +779,7 @@ public class UpdateDownloadService extends Service {
 
             int n;
             while ((n = in.read(buf)) > 0) {
-                if (cancelFlag.get()) throw new IOException("已取消");
+                if (taskCancelled.get()) throw new IOException("已取消");
                 fos.write(buf, 0, n);
                 done += n;
                 long now = System.currentTimeMillis();
@@ -736,7 +804,10 @@ public class UpdateDownloadService extends Service {
         } finally {
             if (fos != null) try { fos.close(); } catch (Throwable ignored) {}
             if (in != null) try { in.close(); } catch (Throwable ignored) {}
-            if (conn != null) try { conn.disconnect(); } catch (Throwable ignored) {}
+            if (conn != null) {
+                activeConnections.remove(conn);
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            }
         }
     }
 
@@ -764,7 +835,8 @@ public class UpdateDownloadService extends Service {
         }
     }
 
-    private void finishWithSuccess(File apk, String version) {
+    private void finishWithSuccess(File apk, String version, AtomicBoolean taskCancelled) {
+        if (taskCancelled != activeCancel) return;
         stopForegroundCompat(true);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(NOTIF_PROGRESS_ID);
@@ -775,7 +847,8 @@ public class UpdateDownloadService extends Service {
         stopSelf();
     }
 
-    private void finishWithError(String msg) {
+    private void finishWithError(String msg, AtomicBoolean taskCancelled) {
+        if (taskCancelled != activeCancel) return;
         stopForegroundCompat(true);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(NOTIF_PROGRESS_ID);

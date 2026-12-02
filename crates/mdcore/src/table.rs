@@ -134,7 +134,7 @@ pub fn width(s: &str) -> usize {
 }
 
 fn escape(cell: &str) -> String {
-    cell.replace('|', "\\|")
+    cell.replace('\r', " ").replace('\n', " ").replace('|', "\\|")
 }
 
 impl Table {
@@ -168,10 +168,12 @@ impl Table {
         if col >= self.cols() {
             return;
         }
+        let clean = value.replace('\r', " ").replace('\n', " ");
+        let trimmed = clean.trim().to_string();
         if row == 0 {
-            self.header[col] = value.trim().to_string();
+            self.header[col] = trimmed;
         } else if let Some(r) = self.rows.get_mut(row - 1) {
-            r[col] = value.trim().to_string();
+            r[col] = trimmed;
         }
     }
 

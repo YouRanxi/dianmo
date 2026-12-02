@@ -548,18 +548,13 @@
         </div>
         <div class="set-group">
           <div class="set-card">
-            <div class="set-row">
+            <button id="trash-keep" class="set-row set-nav" type="button" aria-haspopup="dialog" aria-label="回收站保留天数">
               <div>
                 <div class="set-lab">回收站保留</div>
                 <div class="set-sub">超过保留期的项目会在下次启动时自动清理</div>
               </div>
-              <select id="trash-keep" class="set-select" title="回收站保留天数" aria-label="回收站保留天数">
-                <option value="3">3 天</option>
-                <option value="7">7 天</option>
-                <option value="30">30 天</option>
-                <option value="0">永不清理</option>
-              </select>
-            </div>
+              <div class="set-val"><span id="trash-keep-val" class="font-val-chip">30 天</span><span class="set-chev">›</span></div>
+            </button>
           </div>
         </div>
         <div id="trash-list" class="data-list"></div>
@@ -658,14 +653,23 @@
               <div class="set-val"><span class="set-chev">›</span></div>
             </button>
           </div>
-          <p id="about-shortcuts" class="set-note">快捷键配置保存在 <code>%APPDATA%\mdrs\keymap.json</code>；桌面端用 Ctrl+B / I / U 之类组合键排版。</p>
+          <p id="about-shortcuts" class="set-note">快捷键配置保存在历史兼容目录 <code>%APPDATA%\mdrs\keymap.json</code>，其余应用数据位于 <code>%APPDATA%\dianmo</code>；桌面端用 Ctrl+B / I / U 之类组合键排版。</p>
         </div>
       </div>
 
       <div id="set-page-changelog" class="set-scroll set-page is-hidden">
         <div class="info-doc">
           <div class="changelog-entry">
-            <div class="changelog-head"><span class="changelog-ver">v1.8.29</span><span class="changelog-tag">当前版本</span></div>
+            <div class="changelog-head"><span class="changelog-ver">v1.8.39</span><span class="changelog-tag">当前版本</span></div>
+            <ul class="changelog-list">
+              <li>界面风格与主题升级：新增经典、墨刻、刊物、柔雾、蓝图五套风格及独立配色/强调色组合</li>
+              <li>公式与图片渲染修复：支持行内 <code>$$...$$</code> 与反斜杠转义，补全 Android 端相对路径与 Obsidian <code>![[...]]</code> 本地图片显示</li>
+              <li>大库搜索与交互优化：Android 全库搜索改为异步缓存执行，修复移动端双指误缩放、顶栏按钮焦点残留与文件树拖拽气泡残影</li>
+              <li>安全性与稳定性审计：强化 PDF 导出预览沙箱与链接白名单，升级 Android 更新包签名校验与文档并发写入保护</li>
+            </ul>
+          </div>
+          <div class="changelog-entry">
+            <div class="changelog-head"><span class="changelog-ver">v1.8.29</span></div>
             <ul class="changelog-list">
               <li>导出响应优化：Android PDF 预渲染与写盘后台执行，点击导出不再卡顿</li>
               <li>导出体验升级：支持四向独立页边距调整与缩放比例滑块，重设计移动端导出面板</li>
@@ -713,19 +717,23 @@
         <div class="info-doc">
           <div class="info-section">
             <h4>即时渲染与编辑</h4>
-            <p>光标所在行展示原始 Markdown 语法以便精确修改，其余行自动渲染为标题、列表、表格、提示框（Callout）、数学公式（<code>$$...$$</code>）与代码高亮块。桌面端可通过状态栏或 <code>Ctrl+/</code> 随时切换源码模式。</p>
+            <p>光标所在行展示原始 Markdown 语法以便精确修改，其余行自动渲染为标题、列表、表格、提示框（Callout）、数学公式（支持块级与行内 <code>$...$</code> / <code>$$...$$</code> 及反斜杠转义）、代码块与本地图片（含相对路径及 Obsidian <code>![[...]]</code> 语法）。桌面端可通过状态栏或 <code>Ctrl+/</code> 随时切换源码模式。</p>
+          </div>
+          <div class="info-section">
+            <h4>外观风格与阅读模式</h4>
+            <p>支持浅色、深色与跟随系统三种模式，可自由搭配经典、墨刻、刊物、柔雾、蓝图五套界面风格、四套主题配色与五种强调色，并支持独立设置界面/正文字体、阅读字号、行宽与只读保护。</p>
           </div>
           <div class="info-section">
             <h4>目录树、大纲与全库搜索</h4>
-            <p>左侧边栏整合了可折叠大纲、全文查找与替换（支持当前文档与全库扫描、区分大小写、全词与正则）、以及支持拖拽整理与置顶的文件目录。</p>
+            <p>左侧边栏整合了可折叠大纲、当前文档与全库全文查找替换（支持区分大小写、全词与正则；Android 端通过后台索引与缓存加速大库检索），以及支持拖拽排序、新建、重命名与置顶的文件目录。</p>
           </div>
           <div class="info-section">
             <h4>自动保存与版本历史</h4>
-            <p>开启自动保存后，编辑停顿会自动写入本地文件或 SAF 文档；每次保存均会在应用私有目录保留最多 25 个历史快照，恢复历史版本前会自动备份当前草稿，不同文档间严格隔离。</p>
+            <p>开启自动保存后，编辑停顿会自动写入本地文件或 SAF 授权文档；每次保存均会在应用本地历史目录为当前文档保留最多 25 个历史快照（不同文档与工作区路径严格隔离），恢复前会自动备份当前内容，并支持回收站暂存删除文件。</p>
           </div>
           <div class="info-section">
             <h4>导出 HTML 与 PDF</h4>
-            <p>支持将文档导出为单文件自包含 HTML（无外部依赖）或直接导出带目录、页眉页脚与四向可调边距的矢量 PDF。</p>
+            <p>支持将文档导出为单文件自包含 HTML（无外部脚本依赖）或直接导出带目录、页眉页脚、四向独立边距与缩放比例调节的矢量 PDF；PDF 排版预览运行在隔离沙箱中。</p>
           </div>
         </div>
         <div class="set-group">
@@ -741,16 +749,21 @@
       <div id="set-page-privacy" class="set-scroll set-page is-hidden">
         <div class="info-doc">
           <div class="info-section">
-            <h4>本地优先原则</h4>
-            <p>点墨是一款纯本地运行的笔记编辑器。你的所有笔记内容、图片附件、版本历史快照、草稿及外观偏好设置均只存储在你的设备本地（桌面端位于 <code>%APPDATA%\dianmo</code>，Android 端位于应用私有目录及你通过系统文件选择器 SAF 授权的文件夹）。</p>
+            <h4>本地优先存储</h4>
+            <p>点墨是一款纯本地运行的 Markdown 编辑器。你的笔记文件、图片附件、版本历史快照与回收站数据均只保存在你的设备本地：桌面端位于你打开的本地目录及用户数据目录 <code>%APPDATA%\dianmo</code>（兼容读取历史快捷键配置目录 <code>%APPDATA%\mdrs</code>）；Android 端位于你通过系统文件选择器（SAF）授权的文件夹及应用私有目录。</p>
           </div>
           <div class="info-section">
             <h4>无账号与无遥测收集</h4>
-            <p>本软件不包含任何广告 SDK、用户行为统计、崩溃遥测上传或云端同步服务，也不会读取你在文件选择器授权范围之外的其他设备文件。</p>
+            <p>本软件不包含任何账号系统、广告 SDK、使用统计、崩溃上报或云端同步服务，也不会在未经授权的情况下访问授权目录之外的其他本地文件。</p>
           </div>
           <div class="info-section">
-            <h4>网络请求说明</h4>
-            <p>仅当你主动点击「检查更新」或开启「自动检查更新提醒」时，应用才会向 GitHub Releases API 发起只读请求以比对最新版本号与安装包校验值，不发送任何文档内容或设备识别码。</p>
+            <h4>可控的网络访问说明</h4>
+            <p>本软件仅在以下明确场景发起只读网络请求，均不上传笔记内容或设备识别码：</p>
+            <ul class="changelog-list">
+              <li><strong>版本检查与更新下载</strong>：仅当你主动点击「检查更新」或开启自动检查时，向 GitHub Releases API 查询最新版本；下载安装包时在直连失败后会按需尝试公开镜像加速节点（<code>gh-proxy.com</code> / <code>ghfast.top</code> / <code>ghproxy.net</code>），Android 端安装前还会校验包名、版本与签名证书一致。</li>
+              <li><strong>可选在线字体</strong>：仅当你在字体设置中选择在线「霞鹜文楷」时，才会向公共静态 CDN（<code>npm.elemecdn.com</code> / <code>cdn.jsdelivr.net</code> / <code>fastly.jsdelivr.net</code>）请求字体样式表；使用系统默认字体时不产生该请求。</li>
+              <li><strong>笔记内远程图片</strong>：当你的文档主动引用了 <code>https://</code> 外链图片时，渲染器会按浏览需要加载对应外链资源。</li>
+            </ul>
           </div>
         </div>
       </div>
@@ -901,7 +914,7 @@ SOFTWARE.</pre>
         </div>
         <div class="pdf-preview-stage">
           <div id="pdf-sheet-frame" class="pdf-sheet-frame">
-            <iframe id="pdf-preview-frame" title="PDF 预览" sandbox="allow-scripts allow-same-origin"></iframe>
+            <iframe id="pdf-preview-frame" title="PDF 预览" sandbox="allow-scripts"></iframe>
           </div>
         </div>
       </div>

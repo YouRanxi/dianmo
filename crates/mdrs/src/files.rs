@@ -300,7 +300,12 @@ pub fn clean_unused_assets(doc_dir: &Path) -> Result<Vec<String>, String> {
             continue;
         }
         std::fs::create_dir_all(&trash).map_err(|e| format!("无法创建回收目录: {}", e))?;
-        let dest = trash.join(format!("{}-{}", stamp, name));
+        let mut dest = trash.join(format!("{}-{}", stamp, name));
+        let mut seq = 1usize;
+        while dest.exists() {
+            dest = trash.join(format!("{}-{}-{}", stamp, seq, name));
+            seq += 1;
+        }
         let moved = std::fs::rename(&p, &dest).is_ok()
             || (std::fs::copy(&p, &dest).is_ok() && std::fs::remove_file(&p).is_ok());
         if moved {
@@ -378,8 +383,8 @@ fn valid_name(name: &str) -> Result<(), String> {
     if n.is_empty() {
         return Err("名称不能为空".into());
     }
-    if n == "." || n == ".." || n.contains('/') || n.contains('\\') {
-        return Err("名称里不能带路径分隔符".into());
+    if n == "." || n == ".." || n.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0']) {
+        return Err("名称里不能带非法字符或路径分隔符".into());
     }
     Ok(())
 }
@@ -614,8 +619,14 @@ pub fn restore(path: &str, dir: &str) -> Result<String, String> {
     if !src.exists() {
         return Err(format!("回收站里没有: {}", path));
     }
+    let trash_canon = std::fs::canonicalize(trash_root()).map_err(|_| "回收站不存在".to_string())?;
+    let src_canon = std::fs::canonicalize(&src).map_err(|e| format!("无法访问回收站条目: {}", e))?;
+    if src_canon == trash_canon || !src_canon.starts_with(&trash_canon) {
+        return Err("只能恢复回收站中的项目".into());
+    }
     let full = src.file_name().and_then(|s| s.to_str()).unwrap_or("item");
     let name = full.split_once('-').map(|(_, n)| n).unwrap_or(full);
+    valid_name(name)?;
     let dest = PathBuf::from(dir).join(name);
     if dest.exists() {
         return Err(format!("目标已存在: {}", dest.display()));
@@ -1016,5 +1027,21 @@ mod asset_tests {
             "and it is still recoverable"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_rejects_paths_outside_trash() {
+        let _guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("mdrs-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("trash")).unwrap();
+        std::env::set_var("DIANMO_HOME", &home);
+
+        let outside = home.join("outside.md");
+        std::fs::write(&outside, "secret").unwrap();
+        assert!(restore(&outside.display().to_string(), &home.display().to_string()).is_err());
+
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::remove_var("DIANMO_HOME");
     }
 }

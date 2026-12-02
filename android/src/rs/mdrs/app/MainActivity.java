@@ -127,10 +127,12 @@ public class MainActivity extends Activity {
     private TextView statsLabel;
     private TextView modeBtn;
     private TextView themeBtn;
-    private WebView webView;
+    private volatile WebView webView;
+    private volatile WebView activeExportWebView;
     private FrameLayout webHost;
-    private Uri currentDocUri;
-    private String currentDocName = "";
+    private final Object docWriteLock = new Object();
+    private volatile Uri currentDocUri;
+    private volatile String currentDocName = "";
     public static final String ACTION_INSTALL_UPDATE = "rs.mdrs.app.action.INSTALL_UPDATE";
     public static final String EXTRA_APK_NAME = "apkName";
     private static final int REQ_OPEN = 41;
@@ -147,11 +149,19 @@ public class MainActivity extends Activity {
     private boolean webReady = false;
     private Uri pendingOpenUri;
     private String pendingOpenText;
-    private Uri treeUri;
+    private volatile Uri treeUri;
     private final java.util.concurrent.ConcurrentHashMap<String, Uri> assetUriCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.ExecutorService searchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
     private final java.util.concurrent.atomic.AtomicInteger latestSearchReqId = new java.util.concurrent.atomic.AtomicInteger(0);
-    private final java.util.concurrent.ConcurrentHashMap<String, CachedNote> searchTextCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final android.util.LruCache<String, CachedNote> searchTextCache =
+            new android.util.LruCache<String, CachedNote>(16 * 1024 * 1024) {
+                @Override
+                protected int sizeOf(String key, CachedNote value) {
+                    if (value == null || value.text == null) return 1;
+                    long bytes = (long) value.text.length() * 2L;
+                    return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, bytes));
+                }
+            };
     private volatile String cachedDirTreeRoot = "";
     private volatile long cachedFileListAt = 0L;
     private volatile java.util.List<CachedFileMeta> cachedFileList = java.util.Collections.emptyList();
@@ -185,7 +195,8 @@ public class MainActivity extends Activity {
         if (changedUri != null) {
             searchTextCache.remove(changedUri);
         } else {
-            searchTextCache.clear();
+            searchTextCache.evictAll();
+            assetUriCache.clear();
         }
     }
 
@@ -251,8 +262,7 @@ public class MainActivity extends Activity {
         } else {
             handleIntent(getIntent());
         }
-        if (prefs().getBoolean("autoUpdateCheck", true)) {
-            UpdateDownloadService.setListener(new UpdateDownloadService.Listener() {
+        UpdateDownloadService.setListener(new UpdateDownloadService.Listener() {
             @Override
             public void onProgress(long done, long total, long speedBps, String route) {
                 updateProgress(done, total, speedBps, route);
@@ -278,7 +288,8 @@ public class MainActivity extends Activity {
                 updateCancelled();
             }
         });
-        long last = prefs().getLong("lastUpdateCheck", 0L);
+        if (prefs().getBoolean("autoUpdateCheck", true)) {
+            long last = prefs().getLong("lastUpdateCheck", 0L);
             if (System.currentTimeMillis() - last > 24L * 60 * 60 * 1000) {
                 prefs().edit().putLong("lastUpdateCheck", System.currentTimeMillis()).apply();
                 checkUpdateInBackground(false);
@@ -339,6 +350,7 @@ public class MainActivity extends Activity {
 
     private String readUriText(Uri uri) throws java.io.IOException {
         try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new java.io.IOException("无法打开输入流");
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
@@ -348,8 +360,11 @@ public class MainActivity extends Activity {
     }
 
     private void writeUriText(Uri uri, String text) throws java.io.IOException {
-        try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-            out.write(text.getBytes(StandardCharsets.UTF_8));
+        synchronized (docWriteLock) {
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new java.io.IOException("无法打开输出流");
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            }
         }
         invalidateSearchCache(uri.toString());
     }
@@ -546,7 +561,8 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 Toast.makeText(this, "导出 PDF 失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
                 if (webView != null) {
-                    webView.evaluateJavascript("window.__mdrsPdfDone && window.__mdrsPdfDone(false, '" + jsonEscape(t.getMessage()) + "')", null);
+                    webView.evaluateJavascript("window.__mdrsPdfDone && window.__mdrsPdfDone(false, "
+                            + org.json.JSONObject.quote(t.getMessage() == null ? "导出 PDF 失败" : t.getMessage()) + ")", null);
                 }
             } finally {
                 pdfFile.delete();
@@ -571,6 +587,7 @@ public class MainActivity extends Activity {
             persistPermission(uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             treeUri = uri;
+            invalidateSearchCache(null);
             prefs().edit().putString("treeUri", uri.toString()).apply();
             if (webView != null) {
                 webView.evaluateJavascript("window.__mdrsTreeReady && window.__mdrsTreeReady()", null);
@@ -635,7 +652,7 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        if (uri != null) {
+        if (uri != null && "content".equalsIgnoreCase(uri.getScheme())) {
             pendingOpenUri = uri;
             flushPendingIntent();
         }
@@ -787,11 +804,20 @@ public class MainActivity extends Activity {
             conn.setRequestProperty("User-Agent", "dianmo-android");
             int code = conn.getResponseCode();
             if (code != 200) throw new java.io.IOException("HTTP " + code);
+            String finalUrl = conn.getURL() != null ? conn.getURL().toString() : rawUrl;
+            if (!finalUrl.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) {
+                throw new java.io.IOException("不安全的重定向地址");
+            }
             java.io.InputStream in = conn.getInputStream();
             ByteArrayOutputStream buf = new ByteArrayOutputStream();
             byte[] chunk = new byte[8192];
+            int total = 0;
             int n;
-            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            while ((n = in.read(chunk)) > 0) {
+                total += n;
+                if (total > 2 * 1024 * 1024) throw new java.io.IOException("响应体积过大");
+                buf.write(chunk, 0, n);
+            }
             in.close();
             return new String(buf.toByteArray(), StandardCharsets.UTF_8);
         } finally {
@@ -833,10 +859,12 @@ public class MainActivity extends Activity {
             String apk = "";
             String sha = "";
             org.json.JSONArray assets = v.optJSONArray("assets");
+            String trustedAssetPrefix = "https://github.com/" + REPO + "/releases/download/";
+            String trustedPagePrefix = "https://github.com/" + REPO + "/";
             for (int i = 0; assets != null && i < assets.length(); i++) {
                 org.json.JSONObject a = assets.getJSONObject(i);
                 String u = a.optString("browser_download_url", "");
-                if (u.endsWith(".apk")) {
+                if (u.endsWith(".apk") && u.startsWith(trustedAssetPrefix)) {
                     apk = u;
                     // GitHub reports "sha256:<hex>" per asset; without it a
                     // mirrored download cannot be verified
@@ -844,12 +872,16 @@ public class MainActivity extends Activity {
                     break;
                 }
             }
+            String htmlUrl = v.optString("html_url", "");
+            if (!htmlUrl.startsWith(trustedPagePrefix)) {
+                htmlUrl = "https://github.com/" + REPO + "/releases";
+            }
             android.util.Log.i("dianmo", "update: latest=" + latest + " current=" + current);
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("current", current);
             out.put("latest", latest);
             out.put("hasUpdate", isNewer(latest, current));
-            out.put("url", v.optString("html_url", ""));
+            out.put("url", htmlUrl);
             out.put("apk", apk);
             out.put("apkSha256", sha);
             org.json.JSONArray mirrors = new org.json.JSONArray();
@@ -949,10 +981,7 @@ public class MainActivity extends Activity {
     }
 
     private void openUrl(String url) {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (Throwable ignored) {
-        }
+        launchExternal(url);
     }
 
     // ----- folder access (SAF tree) -----
@@ -1244,8 +1273,7 @@ public class MainActivity extends Activity {
                 } catch (Throwable ignored) {
                     continue;
                 }
-                if (text.length() <= 2_000_000) {
-                    if (searchTextCache.size() > 400) searchTextCache.clear();
+                if (text.length() <= 256_000) {
                     searchTextCache.put(meta.path, new CachedNote(meta.modified, meta.size, text));
                 }
             }
@@ -1358,9 +1386,10 @@ public class MainActivity extends Activity {
     /// unrelated document it happens to name.
     private boolean isKnownDocument(Uri uri) {
         if (uri == null) return false;
-        if (currentDocUri != null && currentDocUri.toString().equals(uri.toString())) return true;
-        if (treeUri == null) return false;
-        String tree = treeUri.toString();
+        Uri openDoc = currentDocUri;
+        if (openDoc != null && openDoc.toString().equals(uri.toString())) return true;
+        String tree = treeRoot();
+        if (tree.isEmpty()) return false;
         String s = uri.toString();
         return s.equals(tree) || s.startsWith(tree + "/");
     }
@@ -1513,24 +1542,29 @@ public class MainActivity extends Activity {
                     return reply.toString();
                 }
                 if ("/api/save".equals(path)) {
-                    if (currentDocUri == null) {
+                    final Uri targetUri = currentDocUri;
+                    if (targetUri == null) {
                         runOnUiThread(new Runnable() {
                             @Override public void run() { pickSaveAs(); }
                         });
                         return "{\"pending\":true}";
                     }
-                    org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
-                    writeUriText(currentDocUri, boot.optString("text", ""));
-                    // the engine's /api/save clears the crash-recovery draft and the
-                    // dirty flag; this bridge branch bypasses it, so do both here
-                    nativeApi("POST", "/api/draft/discard", "{}");
-                    org.json.JSONObject marked = new org.json.JSONObject(nativeApi(
-                            "POST", "/api/mark-saved", "{\"path\":\"" + jsonEscape(currentDocUri.toString()) + "\"}"));
+                    org.json.JSONObject boot;
+                    org.json.JSONObject marked;
+                    synchronized (docWriteLock) {
+                        boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
+                        writeUriText(targetUri, boot.optString("text", ""));
+                        // the engine's /api/save clears the crash-recovery draft and the
+                        // dirty flag; this bridge branch bypasses it, so do both here
+                        nativeApi("POST", "/api/draft/discard", "{}");
+                        marked = new org.json.JSONObject(nativeApi(
+                                "POST", "/api/mark-saved", "{\"path\":\"" + jsonEscape(targetUri.toString()) + "\"}"));
+                    }
                     if (marked.optJSONObject("state") != null) {
                         boot.put("state", marked.getJSONObject("state"));
                     }
                     org.json.JSONObject state = boot.optJSONObject("state");
-                    if (state != null) state.put("path", currentDocUri.toString());
+                    if (state != null) state.put("path", targetUri.toString());
                     boot.put("saved", currentDocName);
                     return boot.toString();
                 }
@@ -1866,11 +1900,11 @@ public class MainActivity extends Activity {
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     // safety net: anything the page did not hand over itself
                     String url = request.getUrl() == null ? "" : request.getUrl().toString();
+                    if (url.startsWith("https://mdrs.local/")) return false;
                     if (url.startsWith("http://") || url.startsWith("https://")) {
                         launchExternal(url);
-                        return true;
                     }
-                    return false;
+                    return true;
                 }
 
                 @Override
@@ -1915,6 +1949,10 @@ public class MainActivity extends Activity {
     private void destroyWebView(WebView view) {
         if (view == null) return;
         try {
+            android.view.ViewParent parent = view.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(view);
+            }
             view.removeJavascriptInterface("mdrs");
             view.setWebViewClient(null);
             view.loadUrl("about:blank");
@@ -1927,6 +1965,9 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         searchExecutor.shutdownNow();
         UpdateDownloadService.setListener(null);
+        WebView export = activeExportWebView;
+        activeExportWebView = null;
+        cleanupExportView(export);
         WebView view = webView;
         webView = null;
         webReady = false;
@@ -1971,22 +2012,27 @@ public class MainActivity extends Activity {
     //  engine it is safe. Used when the app leaves the foreground.
     private void flushNow() throws java.io.IOException {
         if (!libLoaded) return;
-        String text;
-        try {
-            org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
-            org.json.JSONObject state = boot.optJSONObject("state");
-            if (state != null && !state.optBoolean("dirty", false)) return;
-            text = boot.optString("text", "");
-        } catch (Throwable t) {
-            return;
+        synchronized (docWriteLock) {
+            String text;
+            try {
+                org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
+                org.json.JSONObject state = boot.optJSONObject("state");
+                if (state != null && !state.optBoolean("dirty", false)) return;
+                text = boot.optString("text", "");
+            } catch (Throwable t) {
+                return;
+            }
+            Uri target = currentDocUri;
+            if (target != null) {
+                writeUriText(target, text);
+            } else {
+                if (!writeFileText(new File(getNotesDir(), currentFileName), text)) {
+                    return;
+                }
+            }
+            nativeApi("POST", "/api/mark-saved", "{}");
+            nativeApi("POST", "/api/draft/discard", "{}");
         }
-        if (currentDocUri != null) {
-            writeUriText(currentDocUri, text);
-        } else {
-            writeFileText(new File(getNotesDir(), currentFileName), text);
-        }
-        nativeApi("POST", "/api/mark-saved", "{}");
-        nativeApi("POST", "/api/draft/discard", "{}");
     }
 
     private File getNotesDir() {
@@ -3378,8 +3424,14 @@ public class MainActivity extends Activity {
             }
         }
         try {
-            File pdf = new File(getCacheDir(), "export-out.pdf");
-            if (pdf.exists()) pdf.delete();
+            File[] cached = getCacheDir().listFiles();
+            if (cached != null) {
+                for (File f : cached) {
+                    if (f.isFile() && f.getName().startsWith("export-out") && f.getName().endsWith(".pdf")) {
+                        f.delete();
+                    }
+                }
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -3388,10 +3440,10 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (webView != null && alive()) {
-                    String safeRoute = route == null ? "" : route.replace("\\", "\\\\").replace("\"", "\\\"");
                     webView.evaluateJavascript(
                             "window.__mdrsUpdateProgress && window.__mdrsUpdateProgress("
-                                    + done + "," + total + "," + speedBps + ",\"" + safeRoute + "\")",
+                                    + done + "," + total + "," + speedBps + ","
+                                    + org.json.JSONObject.quote(route == null ? "" : route) + ")",
                             null);
                 }
             }
@@ -3414,19 +3466,77 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (webView != null && alive()) {
-                    String safe = msg.replace("\\", "\\\\").replace("\"", "\\\"");
                     webView.evaluateJavascript(
-                            "window.__mdrsUpdateFailed && window.__mdrsUpdateFailed(\"" + safe + "\")",
+                            "window.__mdrsUpdateFailed && window.__mdrsUpdateFailed("
+                                    + org.json.JSONObject.quote(msg == null ? "下载失败" : msg) + ")",
                             null);
                 }
             }
         });
     }
 
+    @SuppressWarnings("deprecation")
+    private static java.util.Set<String> signingCertSha256s(android.content.pm.PackageInfo info) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        if (info == null) return out;
+        android.content.pm.Signature[] sigs = null;
+        if (android.os.Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
+            sigs = info.signingInfo.hasMultipleSigners()
+                    ? info.signingInfo.getApkContentsSigners()
+                    : info.signingInfo.getSigningCertificateHistory();
+        } else {
+            sigs = info.signatures;
+        }
+        if (sigs == null) return out;
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            for (android.content.pm.Signature s : sigs) {
+                if (s == null) continue;
+                byte[] digest = md.digest(s.toByteArray());
+                StringBuilder hex = new StringBuilder(64);
+                for (byte b : digest) {
+                    hex.append(String.format(java.util.Locale.US, "%02x", b));
+                }
+                out.add(hex.toString());
+                md.reset();
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean verifyDownloadedApk(File apk) {
+        if (apk == null || !apk.isFile()) return false;
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            int flags = android.os.Build.VERSION.SDK_INT >= 28
+                    ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                    : android.content.pm.PackageManager.GET_SIGNATURES;
+            android.content.pm.PackageInfo archive = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+            if (archive == null || !getPackageName().equals(archive.packageName)) return false;
+            android.content.pm.PackageInfo installed = pm.getPackageInfo(getPackageName(), flags);
+            java.util.Set<String> expected = signingCertSha256s(installed);
+            java.util.Set<String> actual = signingCertSha256s(archive);
+            if (expected.isEmpty() || actual.isEmpty()) return false;
+            for (String digest : actual) {
+                if (expected.contains(digest)) return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private void openInstaller(final File apk) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (!alive()) return;
+                if (!verifyDownloadedApk(apk)) {
+                    if (apk != null) apk.delete();
+                    updateFailed("安装包签名校验失败，已中止安装");
+                    return;
+                }
                 if (!canInstallPackages()) { requestInstallPermission(apk); return; }
                 try {
                     Uri uri = Uri.parse("content://" + UpdateProvider.AUTHORITY + "/" + apk.getName());
@@ -3726,7 +3836,13 @@ public class MainActivity extends Activity {
                     return;
                 }
                 try {
+                    if (activeExportWebView != null) {
+                        WebView prev = activeExportWebView;
+                        activeExportWebView = null;
+                        cleanupExportView(prev);
+                    }
                     final WebView exportView = new WebView(MainActivity.this);
+                    activeExportWebView = exportView;
                     exportView.setVisibility(View.INVISIBLE);
                     exportView.setBackgroundColor(Color.WHITE);
                     WebSettings es = exportView.getSettings();
@@ -3744,6 +3860,15 @@ public class MainActivity extends Activity {
                         @Override
                         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                             return interceptLocalAsset(request);
+                        }
+
+                        @Override
+                        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                            if (request != null && request.isForMainFrame() && !handled) {
+                                handled = true;
+                                cleanupExportView(exportView);
+                                notifyPdfDone(false, "PDF 渲染加载失败");
+                            }
                         }
 
                         @Override
@@ -3790,6 +3915,9 @@ public class MainActivity extends Activity {
 
     private void cleanupExportView(WebView exportView) {
         if (exportView == null) return;
+        if (activeExportWebView == exportView) {
+            activeExportWebView = null;
+        }
         try {
             if (webHost != null) webHost.removeView(exportView);
         } catch (Throwable ignored) {
@@ -3841,10 +3969,11 @@ public class MainActivity extends Activity {
             cleanupExportView(exportView);
             new Thread(new Runnable() {
                 @Override public void run() {
-                    final File outFile = new File(getCacheDir(), "export-out.pdf");
+                    final File outFile = new File(getCacheDir(), "export-out-" + System.currentTimeMillis() + ".pdf");
                     try (FileOutputStream fos = new FileOutputStream(outFile)) {
                         pdf.writeTo(fos);
                     } catch (final Throwable t) {
+                        outFile.delete();
                         notifyPdfDone(false, "写入 PDF 失败：" + t.getMessage());
                         return;
                     } finally {
@@ -3856,12 +3985,21 @@ public class MainActivity extends Activity {
                                 outFile.delete();
                                 return;
                             }
+                            if (pendingExportPdfFile != null && !pendingExportPdfFile.equals(outFile)) {
+                                pendingExportPdfFile.delete();
+                            }
                             pendingExportPdfFile = outFile;
-                            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                            intent.addCategory(Intent.CATEGORY_OPENABLE);
-                            intent.setType("application/pdf");
-                            intent.putExtra(Intent.EXTRA_TITLE, fileName);
-                            startActivityForResult(intent, REQ_EXPORT_PDF);
+                            try {
+                                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                intent.setType("application/pdf");
+                                intent.putExtra(Intent.EXTRA_TITLE, fileName);
+                                startActivityForResult(intent, REQ_EXPORT_PDF);
+                            } catch (Throwable t) {
+                                pendingExportPdfFile = null;
+                                outFile.delete();
+                                notifyPdfDone(false, "无法打开保存界面：" + t.getMessage());
+                            }
                         }
                     });
                 }

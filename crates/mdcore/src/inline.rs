@@ -40,11 +40,26 @@ fn run_len(b: &[u8], at: usize, ch: u8) -> usize {
     n
 }
 
+fn utf8_lead_len(byte: u8) -> usize {
+    if byte < 0x80 {
+        1
+    } else if byte < 0xE0 {
+        2
+    } else if byte < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
 fn find_run(b: &[u8], from: usize, ch: u8, want: usize) -> Option<usize> {
     let mut i = from;
     while i < b.len() {
         if b[i] == b'\\' && ch != TICK {
-            i += 2;
+            if i + 1 >= b.len() {
+                break;
+            }
+            i = (i + 1 + utf8_lead_len(b[i + 1])).min(b.len());
             continue;
         }
         if b[i] == ch {
@@ -126,7 +141,7 @@ fn scan_bracket(s: &str, b: &[u8], i: usize, image: bool, spans: &mut Vec<Span>)
     while j < b.len() {
         match b[j] {
             b'\\' => {
-                j += 2;
+                j = if j + 1 < b.len() { advance(s, j + 1) } else { b.len() };
                 continue;
             }
             b'[' => depth += 1,
@@ -439,5 +454,13 @@ mod tests {
 
         let k2 = kinds("![[pic.png|360]]");
         assert!(k2.iter().any(|(t, kind)| t == "pic.png|360" && *kind == SpanKind::WikiImage), "{:?}", k2);
+    }
+
+    #[test]
+    fn trailing_or_unicode_backslash_does_not_panic() {
+        let _ = scan_line("[中文\\");
+        let _ = scan_line("[\\中文](url)");
+        let _ = scan_line("*\\中文*");
+        let _ = scan_line("$$\\中文$$");
     }
 }

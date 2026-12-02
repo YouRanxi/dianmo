@@ -6,6 +6,17 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.40 — 安全与稳定性审计修复
+
+- **导出/HTML**：`is_safe_url` 白名单（拒 `javascript:`、`vbscript:`、`data:text/html`、`data:image/svg+xml`、`//` 协议相对）；`escape_css_string` 转义 `<`/`>`/`/` 防 `</style>` 逃逸；移除 `ENABLE_HEADING_ATTRIBUTES`
+- **解析器崩溃**：`find_run` / `scan_bracket` 反斜杠跳转在行尾或多字节 UTF-8 前会越界 panic，改用 `utf8_lead_len`/`advance`；表格 `escape`/`set_cell` 清洗换行；`patch_in_place` 防负值回绕
+- **文件与历史**：`restore` 校验源路径必须落在回收站内、`valid_name` 禁冒号；同秒回收名冲突处理；`canonical_doc` 去 Windows `\\?\` 前缀
+- **服务端**：修复 `close_tab` 越界与 `rewrite_engine_path` UTF-8 切片 panic；`/api/fs/move` 补 `pins::repath`；PDF 校验失败清理无效输出；Release 下载地址前缀校验
+- **前端**：`api()` 不再把 4xx/5xx 当断连；新增 `docEpoch` 竞态隔离（openPath/openFile/refreshView/自动保存/恢复）；修复 `toggleSource` 光标偏移、undo/redo 竞态、虚拟滚动 spacer 偏移；只读态拦截 `beforeinput`/`input`/语言选择器
+- **Android**：`usesCleartextTraffic=false`；更新监听移出自动检查条件（手动更新不再失效）；`docWriteLock` 串行写盘且校验写入结果；仅接受 `content://` Intent，收紧 URL 协议白名单；`searchTextCache` 改 16MB LRU；安装前校验 APK 包名与签名证书；`evaluateJavascript` 参数统一 `JSONObject.quote`；`UpdateDownloadService` 收紧下载域、按任务取消、状态加锁
+- **回收站保留**改为自定义选择弹窗（四项带图标与说明），五套界面风格明暗双态适配；`.dialog` 加背景模糊与弹出动画（尊重 `prefers-reduced-motion`）
+- **文档/隐私**：更新内容、使用文档、隐私策略（数据目录、可选只读网络请求清单）；`#pdf-preview-frame` sandbox 收紧为 `allow-scripts`
+- 测试 110 → **116 项**（新增 URL 白名单/反斜杠 UTF-8/表格换行/回收站路径/关闭标签越界/repath Unicode/Release 地址校验等）
 ## 1.8.39 — 全库搜索不再卡、文件面板与按钮回弹
 
 - **全库搜索性能**（Android）：`searchAllAsync` 移到后台单线程 + 请求序号取消（输入新词即中止旧任务）；SAF 目录列表缓存 12 秒、正文按 `modified+size` 缓存（上限 400 条 / 单文件 2MB，写/新建/重命名/删除/移动时失效）；普通关键词改用零正则子串预扫，未命中文件不再分行
