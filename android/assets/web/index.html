@@ -269,48 +269,48 @@
         <div class="set-group">
           <div class="set-glabel">界面风格</div>
           <div class="set-card">
-            <div class="set-row set-row-stack">
-              <div class="personality-grid" id="ui-style-modes" role="radiogroup" aria-label="界面风格">
-                <button type="button" class="pers-card" data-ui-style="manga">
-                  <div class="pers-canvas pc-manga" aria-hidden="true">
-                    <span class="pc-sfx">ドン</span>
-                    <span class="pc-check">✓</span>
-                    <div class="pc-panel">
-                      <span class="pc-sq"></span>
-                      <div class="pc-lines"><i></i><s></s></div>
-                    </div>
-                  </div>
-                  <div class="pers-meta">
-                    <span class="pers-title">MANGA</span>
-                    <span class="pers-sub">漫画分镜 · 墨线硬影</span>
-                  </div>
-                </button>
-                <button type="button" class="pers-card is-on" data-ui-style="classic">
-                  <div class="pers-canvas pc-classic" aria-hidden="true">
-                    <span class="pc-check">✓</span>
-                    <div class="pc-pill">
-                      <span class="pc-sq"></span>
-                      <div class="pc-lines"><i></i><s></s></div>
-                    </div>
-                  </div>
-                  <div class="pers-meta">
-                    <span class="pers-title">CLASSIC</span>
-                    <span class="pers-sub">经典圆角 · 柔和留白</span>
-                  </div>
-                </button>
-              </div>
+            <div class="uistyle-list" id="ui-style-modes" role="radiogroup" aria-label="界面风格">
+              <button type="button" class="uistyle-item is-on" data-ui-style="classic" aria-checked="true">
+                <span class="uistyle-ico ico-classic" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 9h8M8 13h6"/></svg>
+                </span>
+                <span class="uistyle-info">
+                  <span class="uistyle-title-row">
+                    <span class="uistyle-title">经典留白</span>
+                    <span class="uistyle-tag">默认</span>
+                  </span>
+                  <span class="uistyle-sub">柔和圆角与轻盈留白，专注日常写作</span>
+                </span>
+                <span class="uistyle-radio" aria-hidden="true">✓</span>
+              </button>
+              <button type="button" class="uistyle-item" data-ui-style="manga" aria-checked="false">
+                <span class="uistyle-ico ico-manga" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="1"/><path d="M3.5 11.5h17M12.5 11.5v9"/></svg>
+                </span>
+                <span class="uistyle-info">
+                  <span class="uistyle-title-row">
+                    <span class="uistyle-title">墨线分镜</span>
+                    <span class="uistyle-tag">MANGA</span>
+                  </span>
+                  <span class="uistyle-sub">硬朗墨线、纸面方格与偏移硬影</span>
+                </span>
+                <span class="uistyle-radio" aria-hidden="true">✓</span>
+              </button>
             </div>
-            <div class="set-row set-row-stack">
-              <div class="accent-head-row">
+            <div class="set-row accent-row">
+              <div>
                 <div class="set-lab">强调色</div>
-                <button type="button" id="btn-accent-auto" class="accent-reset-btn is-on">跟随主题</button>
+                <div class="set-sub">按钮、开关与高亮主题色</div>
               </div>
-              <div class="accent-grid" id="accent-modes" role="radiogroup" aria-label="强调色">
-                <button type="button" class="accent-swatch acc-crimson" data-accent="crimson" title="朱红"><span class="acc-tick">✓</span></button>
-                <button type="button" class="accent-swatch acc-cobalt" data-accent="cobalt" title="钴蓝"><span class="acc-tick">✓</span></button>
-                <button type="button" class="accent-swatch acc-amber" data-accent="amber" title="琥珀黄"><span class="acc-tick">✓</span></button>
-                <button type="button" class="accent-swatch acc-teal" data-accent="teal" title="青蓝"><span class="acc-tick">✓</span></button>
-                <button type="button" class="accent-swatch acc-ink" data-accent="ink" title="纯墨"><span class="acc-tick">✓</span></button>
+              <div class="accent-strip">
+                <button type="button" id="btn-accent-auto" class="accent-auto-pill is-on">自动</button>
+                <div class="accent-dots" id="accent-modes" role="radiogroup" aria-label="强调色">
+                  <button type="button" class="accent-dot acc-crimson" data-accent="crimson" title="朱红" aria-label="朱红"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-cobalt" data-accent="cobalt" title="钴蓝" aria-label="钴蓝"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-amber" data-accent="amber" title="琥珀黄" aria-label="琥珀黄"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-teal" data-accent="teal" title="青蓝" aria-label="青蓝"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-ink" data-accent="ink" title="纯墨" aria-label="纯墨"><span class="acc-tick">✓</span></button>
+                </div>
               </div>
             </div>
           </div>
