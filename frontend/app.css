@@ -5113,10 +5113,27 @@ html[data-ui-style="manga"] .set-row .seg button.is-on {
 html[data-ui-style="manga"] .set-sw i {
   border-radius: 3px;
   border: 1.5px solid var(--manga-ink);
+  background: var(--line-soft);
+  box-shadow: 2px 2px 0 0 var(--manga-shadow);
+}
+
+html[data-ui-style="manga"] .set-sw input:checked + i {
+  background: var(--accent);
 }
 
 html[data-ui-style="manga"] .set-sw i::after {
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
   border-radius: 2px;
+  border: 1.5px solid #181612;
+  background: #fbf8ef;
+  box-shadow: none;
+}
+
+html[data-ui-style="manga"] .set-sw input:checked + i::after {
+  transform: translateX(19px);
 }
 
 html[data-ui-style="manga"] .tabs {
