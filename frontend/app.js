@@ -6466,8 +6466,11 @@
   var currentZoom = 17;
 
   function applyEffectiveFontSize() {
-    var base = (embedMode || window.innerWidth <= 768) ? 16 : currentZoom;
-    var px = Math.round(base * readScale * 100) / 100;
+    var zoomRatio = currentZoom / 17;
+    var effectiveScale = Math.round(readScale * zoomRatio * 1000) / 1000;
+    document.documentElement.style.setProperty("--read-scale", String(effectiveScale));
+    var base = (embedMode || window.innerWidth <= 768) ? 16 : 17;
+    var px = Math.round(base * effectiveScale * 100) / 100;
     write.style.fontSize = px + "px";
   }
 
@@ -6478,7 +6481,6 @@
       v = legacy[String(v)];
     }
     readScale = v;
-    document.documentElement.style.setProperty("--read-scale", String(v));
     applyEffectiveFontSize();
     var btns = document.querySelectorAll("#font-scale [data-scale]");
     for (var i = 0; i < btns.length; i++) {
@@ -7485,7 +7487,7 @@
   }
 
   function setZoom(px) {
-    currentZoom = Math.max(12, Math.min(28, px));
+    currentZoom = Math.max(11.9, Math.min(27.2, Math.round(px * 100) / 100));
     applyEffectiveFontSize();
     var zBtn = document.getElementById("btn-zoom-reset");
     if (zBtn) zBtn.textContent = Math.round((currentZoom / 17) * 100) + "%";
@@ -7496,9 +7498,9 @@
   var roBtn = document.getElementById("btn-readonly");
   if (roBtn) roBtn.addEventListener("click", toggleReadonly);
   var zOutBtn = document.getElementById("btn-zoom-out");
-  if (zOutBtn) zOutBtn.addEventListener("click", function () { setZoom(currentZoom - 1); });
+  if (zOutBtn) zOutBtn.addEventListener("click", function () { setZoom(currentZoom - 1.7); });
   var zInBtn = document.getElementById("btn-zoom-in");
-  if (zInBtn) zInBtn.addEventListener("click", function () { setZoom(currentZoom + 1); });
+  if (zInBtn) zInBtn.addEventListener("click", function () { setZoom(currentZoom + 1.7); });
   var zResetBtn = document.getElementById("btn-zoom-reset");
   if (zResetBtn) zResetBtn.addEventListener("click", function () { setZoom(17); });
 
@@ -7509,10 +7511,10 @@
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
       if (ev.key === "=" || ev.key === "+") {
         ev.preventDefault();
-        setZoom(currentZoom + 1);
+        setZoom(currentZoom + 1.7);
       } else if (ev.key === "-") {
         ev.preventDefault();
-        setZoom(currentZoom - 1);
+        setZoom(currentZoom - 1.7);
       }
     }
   });
@@ -7638,7 +7640,7 @@
       applyUiStyle(localStorage.getItem("mdrs.uiStyle") || "classic");
       applyAccent(localStorage.getItem("mdrs.accent") || "default");
       applyThemeMode(localStorage.getItem("mdrs.theme") || "system");
-      var savedZoom = parseInt(localStorage.getItem("mdrs.zoom"), 10);
+      var savedZoom = parseFloat(localStorage.getItem("mdrs.zoom"));
       if (!isNaN(savedZoom)) setZoom(savedZoom);
     } catch (e) {}
     setModeClass("focus-mode", state.focus);

@@ -221,16 +221,24 @@ html[data-ui-style="editorial"] body[data-theme="dark"] {
 }
 
 html[data-ui-style="soft"] {
-  --soft-hi: rgba(255, 255, 255, .86);
-  --soft-lo: rgba(34, 28, 20, .11);
-  --soft-inset-hi: rgba(255, 255, 255, .75);
-  --soft-inset-lo: rgba(34, 28, 20, .09);
+  --soft-canvas: color-mix(in srgb, var(--bg-soft) 93%, var(--fg) 5%);
+  --soft-card: color-mix(in srgb, var(--bg) 72%, var(--bg-soft) 28%);
+  --soft-rim: rgba(255, 255, 255, .78);
+  --soft-hi: rgba(255, 255, 255, .92);
+  --soft-lo: rgba(22, 30, 46, .14);
+  --soft-inset-hi: rgba(255, 255, 255, .82);
+  --soft-inset-lo: rgba(22, 30, 46, .13);
+  --soft-div: rgba(22, 30, 46, .08);
 }
 html[data-ui-style="soft"] body[data-theme="dark"] {
-  --soft-hi: rgba(255, 255, 255, .06);
-  --soft-lo: rgba(0, 0, 0, .52);
-  --soft-inset-hi: rgba(255, 255, 255, .04);
-  --soft-inset-lo: rgba(0, 0, 0, .48);
+  --soft-canvas: var(--bg-soft);
+  --soft-card: color-mix(in srgb, var(--bg-soft) 84%, #ffffff 4%);
+  --soft-rim: rgba(255, 255, 255, .07);
+  --soft-hi: rgba(255, 255, 255, .07);
+  --soft-lo: rgba(0, 0, 0, .55);
+  --soft-inset-hi: rgba(255, 255, 255, .05);
+  --soft-inset-lo: rgba(0, 0, 0, .52);
+  --soft-div: rgba(255, 255, 255, .07);
 }
 
 html[data-ui-style="blueprint"] {
@@ -3581,6 +3589,7 @@ body.embed #conn.is-on::after { content: '●'; font-size: 11px; }
   color: #d9383e;
 }
 .set-row + .set-row { border-top: 1px solid var(--line); }
+.set-row > div:first-child { min-width: 0; flex: 1 1 auto; }
 
 .set-lab { font-size: 15.5px; }
 .set-sub {
@@ -3593,9 +3602,15 @@ body.embed #conn.is-on::after { content: '●'; font-size: 11px; }
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+  max-width: 58%;
+  gap: 2px;
   white-space: nowrap;
   font-size: 14px;
   color: var(--muted);
+}
+.set-val > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .set-link { color: var(--accent); text-decoration: none; }
 
@@ -5776,9 +5791,10 @@ html[data-ui-style="editorial"] .about-hero,
 html[data-ui-style="editorial"] .font-card,
 html[data-ui-style="editorial"] .dialog-card,
 html[data-ui-style="editorial"] .pdf-card,
-html[data-ui-style="editorial"] #ctx,
+html[data-ui-style="editorial"] .ctx-menu,
 html[data-ui-style="editorial"] .toast {
   background: var(--bg);
+  color: var(--fg);
   border: 1px solid var(--ed-rule);
   border-radius: 3px;
   box-shadow: none;
@@ -5896,7 +5912,15 @@ html[data-ui-style="soft"] #scroller,
 html[data-ui-style="soft"] .set-scroll,
 html[data-ui-style="soft"] .set-sheet,
 html[data-ui-style="soft"] .settings-card {
-  background: var(--bg-soft);
+  background: var(--soft-canvas);
+}
+
+html[data-ui-style="soft"] .set-scroll {
+  padding: 16px 16px 36px;
+}
+
+html[data-ui-style="soft"] .set-group {
+  margin-bottom: 18px;
 }
 
 html[data-ui-style="soft"] #bar,
@@ -5904,7 +5928,7 @@ html[data-ui-style="soft"] .settings-head,
 html[data-ui-style="soft"] #sidebar,
 html[data-ui-style="soft"] #mobile-bar,
 html[data-ui-style="soft"] #status {
-  background: var(--bg-soft);
+  background: var(--soft-canvas);
   border-color: transparent;
 }
 
@@ -5914,12 +5938,34 @@ html[data-ui-style="soft"] .about-hero,
 html[data-ui-style="soft"] .font-card,
 html[data-ui-style="soft"] .dialog-card,
 html[data-ui-style="soft"] .pdf-card,
-html[data-ui-style="soft"] #ctx,
-html[data-ui-style="soft"] .toast {
-  background: var(--bg-soft);
-  border: 0;
+html[data-ui-style="soft"] .quick-card,
+html[data-ui-style="soft"] .data-empty,
+html[data-ui-style="soft"] .clean-result,
+html[data-ui-style="soft"] .changelog-entry,
+html[data-ui-style="soft"] .info-section,
+html[data-ui-style="soft"] .ctx-menu {
+  background: var(--soft-card);
+  color: var(--fg);
+  border: 1px solid var(--soft-rim);
   border-radius: 18px;
-  box-shadow: -5px -5px 12px var(--soft-hi), 5px 5px 12px var(--soft-lo);
+  box-shadow: -5px -5px 12px var(--soft-hi), 5px 5px 14px var(--soft-lo);
+}
+
+html[data-ui-style="soft"] .toast {
+  background: var(--soft-card);
+  color: var(--fg);
+  font-weight: 500;
+  border: 1px solid var(--soft-rim);
+  border-radius: 14px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .16);
+}
+
+html[data-ui-style="soft"] .set-card .set-row + .set-row,
+html[data-ui-style="soft"] .set-card .set-block + .set-block,
+html[data-ui-style="soft"] .data-list .data-row + .data-row,
+html[data-ui-style="soft"] .data-list .history-row + .history-row,
+html[data-ui-style="soft"] .kmap-list .kmap-row + .kmap-row {
+  border-top: 1px solid var(--soft-div);
 }
 
 html[data-ui-style="soft"] .bar-action-btn,
@@ -5931,13 +5977,23 @@ html[data-ui-style="soft"] .data-action-btn,
 html[data-ui-style="soft"] .dialog-btn,
 html[data-ui-style="soft"] .accent-auto-pill,
 html[data-ui-style="soft"] .font-val-chip,
+html[data-ui-style="soft"] .data-badge,
+html[data-ui-style="soft"] .history-stat,
 html[data-ui-style="soft"] .style-grid button,
 html[data-ui-style="soft"] .ui-show-card,
 html[data-ui-style="soft"] .picker-opt {
-  background: var(--bg-soft);
-  border: 0;
+  background: var(--soft-card);
+  border: 1px solid var(--soft-rim);
   border-radius: 14px;
-  box-shadow: -3px -3px 7px var(--soft-hi), 3px 3px 7px var(--soft-lo);
+  box-shadow: -3px -3px 7px var(--soft-hi), 3px 3px 8px var(--soft-lo);
+}
+
+html[data-ui-style="soft"] .status-group,
+html[data-ui-style="soft"] .status-zoom {
+  background: var(--soft-card);
+  border: 1px solid var(--soft-rim);
+  border-radius: 12px;
+  box-shadow: -2px -2px 5px var(--soft-hi), 2px 2px 6px var(--soft-lo);
 }
 
 html[data-ui-style="soft"] .bar-action-btn:active,
@@ -5955,13 +6011,15 @@ html[data-ui-style="soft"] .style-grid button.is-on {
 }
 
 html[data-ui-style="soft"] .picker-opt.is-on {
-  background: var(--bg-soft);
+  background: var(--soft-card);
+  border-color: transparent;
   box-shadow: 0 0 0 1.5px var(--accent), inset 2px 2px 5px var(--soft-inset-lo), inset -2px -2px 5px var(--soft-inset-hi);
 }
 
 html[data-ui-style="soft"] .picker-ico {
   border: 0;
   border-radius: 10px;
+  background: var(--soft-canvas);
   box-shadow: inset 2px 2px 4px var(--soft-inset-lo), inset -2px -2px 4px var(--soft-inset-hi);
 }
 
@@ -5970,28 +6028,38 @@ html[data-ui-style="soft"] .set-row .seg,
 html[data-ui-style="soft"] .set-inp,
 html[data-ui-style="soft"] .search-box,
 html[data-ui-style="soft"] .pdf-input {
-  background: var(--bg-soft);
+  background: var(--soft-canvas);
   border: 0;
   border-radius: 14px;
   box-shadow: inset 3px 3px 6px var(--soft-inset-lo), inset -3px -3px 6px var(--soft-inset-hi);
 }
 
 html[data-ui-style="soft"] .set-row .seg button.is-on {
-  background: var(--bg-soft);
+  background: var(--soft-card);
   box-shadow: -2px -2px 5px var(--soft-hi), 2px 2px 5px var(--soft-lo);
 }
 
 html[data-ui-style="soft"] .set-sw i {
-  background: var(--bg-soft);
+  background: var(--soft-canvas);
+  border: 1px solid var(--soft-div);
   box-shadow: inset 2px 2px 5px var(--soft-inset-lo), inset -2px -2px 5px var(--soft-inset-hi);
 }
 
+html[data-ui-style="soft"] .set-sw input:checked + i {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: inset 2px 2px 5px rgba(0, 0, 0, .2), inset -1px -1px 3px rgba(255, 255, 255, .22);
+}
+
 html[data-ui-style="soft"] .set-sw i::after {
-  box-shadow: -1.5px -1.5px 3px var(--soft-hi), 1.5px 1.5px 4px var(--soft-lo);
+  top: 2px;
+  left: 2px;
+  background: #fff;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, .22);
 }
 
 html[data-ui-style="soft"] #write .md-quote {
-  background: var(--bg-soft);
+  background: var(--soft-canvas);
   border-left: 3.5px solid var(--accent);
   border-radius: 14px;
   padding-top: .34em;
@@ -6005,7 +6073,7 @@ html[data-ui-style="soft"] #write .md-line:not(.md-fence) + .md-fence,
 html[data-ui-style="soft"] #write .md-fence:first-child,
 html[data-ui-style="soft"] #write .md-fence:not(:has(+ .md-fence)) {
   border: 0;
-  background: var(--bg-soft);
+  background: var(--soft-canvas);
   box-shadow: inset 2px 2px 5px var(--soft-inset-lo), inset -2px -2px 5px var(--soft-inset-hi);
 }
 
@@ -6052,9 +6120,10 @@ html[data-ui-style="blueprint"] .about-hero,
 html[data-ui-style="blueprint"] .font-card,
 html[data-ui-style="blueprint"] .dialog-card,
 html[data-ui-style="blueprint"] .pdf-card,
-html[data-ui-style="blueprint"] #ctx,
+html[data-ui-style="blueprint"] .ctx-menu,
 html[data-ui-style="blueprint"] .toast {
   background: var(--bg);
+  color: var(--fg);
   border: 1px solid var(--bp-line);
   border-radius: 4px;
   box-shadow: none;

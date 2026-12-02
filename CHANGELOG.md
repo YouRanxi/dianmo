@@ -6,6 +6,11 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.42 — 修复手机端缩放无效、柔塑可读性
+
+- **缩放无效**：`applyEffectiveFontSize()` 原来在移动端/窄屏下直接忽略 `currentZoom`（写死 16），且 `--read-scale` 只受设置里的字号控制 → 手机上点右下角 `- 100% +` 只改按钮文字。现在统一按 `readScale * (currentZoom / 17)` 合并计算，10% 步进（70%~160%）等比作用于正文、标题与表格；`mdrs.zoom` 恢复改 `parseFloat` 避免小步进被截断
+- **柔塑（soft）**：画布底色与卡片表面分离（`--soft-canvas` / `--soft-card` + 高光描边 `--soft-rim`），加宽 `.set-scroll` 内边距与卡片间距，边缘阴影不再贴边截断；修复设置行左侧说明被右侧长值挤成断行（左 `min-width:0;flex:1`，右 `max-width:58%` 省略）；列表分割线改柔和半透明 `--soft-div`；开关开启态强调色填充 + 居中白色滑块，关闭态加深内凹对比
+- **Toast 可读性**：`soft` / `editorial` / `blueprint` 三套风格下 `.toast` 补 `color: var(--fg)` 与浮层阴影，修掉白字白底几乎看不见的问题
 ## 1.8.41 — 修长按拖拽被打断、只读模式更明确
 
 - **拖拽失效根因**：长按 460ms 激活后，系统约 500ms 触发 `contextmenu` 与 `pointercancel`，而原代码在 `contextmenu` 里直接 `stop()`，且激活瞬间没给列表加 `touch-action: none` → 刚激活就被打断。现在 `begin()` 立即加 `is-tree-dragging` 并锁定 `touch-action`，激活期间的 `contextmenu`/抖动只阻止默认菜单、不再中断拖拽，移除 `pointercancel` 的误中断
