@@ -6,6 +6,12 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.45 — 手机端删除进回收站、列表立即刷新
+
+- **删除进回收站**：SAF 没有回收站，原来 `deleteDocument` 是硬删除、不可恢复。现在删除文件先把内容拷进 `<filesDir>/dianmo/trash/<时间戳>-<文件名>`（与桌面端 `trash_root()` 同目录同命名，所以回收站面板直接能列出），并在 `<filesDir>/dianmo/trashmeta/` 记录原始 SAF 父目录；确认删除失败时把副本撤回，不会留下孤儿
+- **恢复走原生**：桥接拦截 `/api/trash/restore`，从 sidecar 取原父目录 → `createDocument` 写回；原目录授权失效会明确提示。`/api/trash/empty` 同时清掉 sidecar。内部笔记（非 `content://`）仍交给引擎，用引擎自己的回收站
+- **列表不刷新**：同一个文件夹的 SAF URI 有多种写法（tree 作用域 / 直接 document / 转义差异），前端按字符串做缓存键，刷新时写入的键与树读取的键不一致 → 删掉的行留着。现在 `loadDir` 同时按请求键与服务端返回的**规范化路径**（`listDirJson` 新增返回 `docId` 构造的 canonical URI）缓存，`refreshFolder` 按 `docId` 清掉该目录的所有写法
+- 删除确认文案改为「会移到应用回收站，可手动找回」，不再说永久删除
 ## 1.8.44 — 内部笔记不再弹「选择保存位置」
 
 - 根因：桥接的 `/api/save` 只判断 `currentDocUri == null` 就打开 SAF 保存对话框。内部笔记（`files/notes/…`）从来不走 SAF，`currentDocUri` 永远为空，于是每次保存都被要求选位置

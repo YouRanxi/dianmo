@@ -4157,7 +4157,18 @@
 
   function loadDir(path) {
     return api("/api/fs/list", { path: path }).then(function (r) {
-      if (r && !r.error) state.treeCache[path] = { dirs: r.dirs || [], files: r.files || [] };
+      if (r && !r.error) {
+        var listing = { dirs: r.dirs || [], files: r.files || [] };
+        state.treeCache[path] = listing;
+        // The same folder has several URI spellings (tree-scoped vs direct,
+        // different escaping). Cache under the server's canonical identity too,
+        // otherwise a refresh lands under one key and the tree reads another —
+        // that is what made a deleted row linger.
+        if (r.path && r.path !== path) {
+          state.treeCache[r.path] = listing;
+          state.expanded[r.path] = state.expanded[r.path] || state.expanded[path];
+        }
+      }
       return r;
     });
   }
@@ -4679,9 +4690,7 @@
 
   function deleteFileEntry(targetPath) {
     var name = baseName(targetPath);
-    var msg = embedMode
-      ? "确定要永久删除「" + name + "」吗？此操作无法撤销。"
-      : "删除「" + name + "」？会移到应用回收站，可手动找回。";
+    var msg = "删除「" + name + "」？会移到应用回收站，可手动找回。";
     if (!window.confirm(msg)) return;
     api("/api/fs/delete", { path: targetPath }).then(function (r) {
       if (!r || r.error) {
@@ -5383,7 +5392,11 @@
       renderTree();
       return Promise.resolve();
     }
-    delete state.treeCache[dir];
+    // drop every spelling of this folder, not just the one we were handed
+    var id = docIdOf(dir);
+    Object.keys(state.treeCache).forEach(function (k) {
+      if (k === dir || (id && docIdOf(k) === id)) delete state.treeCache[k];
+    });
     return loadDir(dir).then(function (r) {
       if (!r || r.error) { renderTree(); return; }
       state.expanded[dir] = true;
@@ -5482,9 +5495,7 @@
         var warn = embedMode
           ? (holdsCurrent ? "\n其中的笔记也会被永久删除，无法撤销。" : "\n此操作无法撤销。")
           : (holdsCurrent ? "\n其中的笔记也会一起移入回收站。" : "");
-        var msg = embedMode
-          ? "确定要永久删除文件夹「" + dirLeaf + "」吗？" + warn
-          : "删除「" + dirLeaf + "」？会移到应用回收站，可手动找回。" + warn;
+        var msg = "删除「" + dirLeaf + "」？会移到应用回收站，可手动找回。" + warn;
         if (!window.confirm(msg)) return;
         api("/api/fs/delete", { path: pathAttr }).then(function (r) {
           if (r && r.error) { alert("删除失败：" + r.error); return; }
@@ -5507,9 +5518,7 @@
         });
       }]);
       items.push([embedMode ? "删除" : "删除到回收站", function () {
-        var msg = embedMode
-          ? "确定要永久删除「" + leaf + "」吗？此操作无法撤销。"
-          : "删除「" + leaf + "」？会移到应用回收站，可手动找回。";
+        var msg = "删除「" + leaf + "」？会移到应用回收站，可手动找回。";
         if (!window.confirm(msg)) return;
         api("/api/fs/delete", { path: fileAttr }).then(function (r) {
           if (r && r.error) { alert(r.error); return; }

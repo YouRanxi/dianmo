@@ -1095,7 +1095,16 @@ public class MainActivity extends Activity {
         sortByName(files);
         org.json.JSONObject out = new org.json.JSONObject();
         try {
-            out.put("path", path == null ? "" : path);
+            // the canonical identity of this folder, not just what the caller
+            // passed in: the same directory has several URI spellings and the
+            // page keys its cache by string
+            String canon = path == null ? "" : path;
+            try {
+                canon = DocumentsContract.buildDocumentUriUsingTree(treeDoc, docId).toString();
+            } catch (Throwable ignored) {
+            }
+            out.put("path", canon);
+            out.put("reqPath", path == null ? "" : path);
             out.put("dirs", new org.json.JSONArray(dirs));
             out.put("files", new org.json.JSONArray(files));
         } catch (Exception ignored) {
@@ -1504,13 +1513,153 @@ public class MainActivity extends Activity {
         }
     }
 
+    /// Deleted SAF documents are copied here first: SAF has no recycle bin, and a
+    /// plain deleteDocument() is unrecoverable. The path matches the desktop
+    /// engine trash folder (DIANMO_HOME/trash), so /api/trash lists both.
+    private File androidTrashDir() {
+        File dir = new File(getFilesDir(), "dianmo/trash");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    /// Where the original SAF identity of each trashed file is kept, so restore
+    /// can put it back (a sibling folder, so /api/trash does not list it).
+    private File androidTrashMetaDir() {
+        File dir = new File(getFilesDir(), "dianmo/trashmeta");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private String safeFileName(String name) {
+        String safe = (name == null || name.isEmpty()) ? "note.md" : name;
+        return safe.replaceAll("[\\\\/:*?\"<>|]", "_");
+    }
+
+    /// Copy a SAF document into the app trash and record where it came from.
+    private File trashCopyOf(Uri target, Uri parent) throws Exception {
+        File trash = androidTrashDir();
+        long stamp = System.currentTimeMillis() / 1000L;
+        String name = safeFileName(displayNameOf(target));
+        File copy = new File(trash, stamp + "-" + name);
+        int n = 1;
+        while (copy.exists()) {
+            copy = new File(trash, stamp + "-" + n + "-" + name);
+            n += 1;
+        }
+        try (java.io.InputStream in = getContentResolver().openInputStream(target);
+             java.io.FileOutputStream out = new java.io.FileOutputStream(copy)) {
+            if (in == null) throw new java.io.IOException("无法读取原文件");
+            byte[] buf = new byte[8192];
+            int read;
+            while ((read = in.read(buf)) > 0) out.write(buf, 0, read);
+        }
+        try {
+            org.json.JSONObject meta = new org.json.JSONObject();
+            meta.put("name", displayNameOf(target));
+            meta.put("parent", parent == null ? "" : parent.toString());
+            meta.put("stamp", stamp);
+            java.io.FileWriter writer = new java.io.FileWriter(new File(androidTrashMetaDir(), copy.getName() + ".json"));
+            try {
+                writer.write(meta.toString());
+            } finally {
+                writer.close();
+            }
+        } catch (Throwable ignored) {
+        }
+        return copy;
+    }
+
+    /// Put a trashed file back next to where it used to live. Returns null on
+    /// success, or a message explaining why it could not be restored.
+    private String restoreTrashedFile(File trashed) {
+        File metaFile = new File(androidTrashMetaDir(), trashed.getName() + ".json");
+        if (!metaFile.exists()) return "这条记录没有原始位置（可能来自桌面端）";
+        try {
+            org.json.JSONObject meta = new org.json.JSONObject(readAllText(metaFile));
+            String parentRaw = meta.optString("parent", "");
+            if (parentRaw.isEmpty()) return "这条记录没有原始位置";
+            Uri parent = Uri.parse(parentRaw);
+            if (!isKnownDocument(parent)) return "原目录的授权已失效，请重新选择文件夹";
+            String name = meta.optString("name", trashed.getName());
+            if (name.isEmpty()) name = "note.md";
+            Uri created = DocumentsContract.createDocument(getContentResolver(), parent,
+                    "text/markdown", name);
+            if (created == null) return "无法在原目录创建文件";
+            byte[] data = readAllBytes(trashed);
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(created)) {
+                if (out == null) return "无法写入恢复的文件";
+                out.write(data);
+            }
+            trashed.delete();
+            metaFile.delete();
+            return null;
+        } catch (Throwable t) {
+            return "恢复失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+        }
+    }
+
+    private String readAllText(File file) throws java.io.IOException {
+        return new String(readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    private byte[] readAllBytes(File file) throws java.io.IOException {
+        try (java.io.InputStream in = new java.io.FileInputStream(file)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        }
+    }
+
+    /// The folder URI that contains this document, or null at the tree root.
+    private Uri parentOfDocument(Uri doc) {
+        try {
+            String tree = treeRoot();
+            if (tree.isEmpty()) return null;
+            Uri treeDoc = Uri.parse(tree);
+            String id = DocumentsContract.getDocumentId(doc);
+            int cut = id.lastIndexOf(47);
+            String parentId = cut > 0 ? id.substring(0, cut) : DocumentsContract.getTreeDocumentId(treeDoc);
+            return DocumentsContract.buildDocumentUriUsingTree(treeDoc, parentId);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private String restoreTrashItemJson(String trashPath) {
+        if (trashPath == null || trashPath.isEmpty()) return "{\"error\":\"路径无效\"}";
+        File trashed = new File(trashPath);
+        if (!trashed.exists()) return "{\"error\":\"回收站里没有这个文件\"}";
+        String problem = restoreTrashedFile(trashed);
+        if (problem != null) return "{\"error\":\"" + jsonEscape(problem) + "\"}";
+        return "{\"ok\":true}";
+    }
+
     private String deleteTreeItemJson(String targetPath) {
         if (targetPath == null || targetPath.isEmpty()) return "{\"error\":\"路径无效\"}";
         try {
             Uri target = Uri.parse(targetPath);
             if (!isKnownDocument(target)) return "{\"error\":\"路径不在已授权的文件夹内\"}";
-            boolean ok = DocumentsContract.deleteDocument(getContentResolver(), target);
-            if (!ok) return "{\"error\":\"删除失败\"}";
+            // SAF has no recycle bin: keep a copy first so a mis-tap is
+            // recoverable, exactly like the desktop delete
+            File trashed;
+            try {
+                trashed = trashCopyOf(target, parentOfDocument(target));
+            } catch (Throwable copyError) {
+                return "{\"error\":\"无法移入回收站：" + jsonEscape(String.valueOf(copyError.getMessage())) + "\"}";
+            }
+            boolean ok;
+            try {
+                ok = DocumentsContract.deleteDocument(getContentResolver(), target);
+            } catch (Throwable delError) {
+                ok = false;
+            }
+            if (!ok) {
+                trashed.delete();
+                new File(androidTrashMetaDir(), trashed.getName() + ".json").delete();
+                return "{\"error\":\"删除失败\"}";
+            }
             if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
                 currentDocUri = null;
                 currentDocName = "";
@@ -1622,7 +1771,29 @@ public class MainActivity extends Activity {
                 }
                 if ("/api/fs/delete".equals(path)) {
                     invalidateSearchCache(null);
+                    // a note in our own directory is a plain file: let the
+                    // engine delete it (it has its own trash)
+                    if (docPath == null || !docPath.startsWith("content://")) {
+                        return nativeApi(method, path, body == null ? "" : body);
+                    }
                     return deleteTreeItemJson(docPath);
+                }
+                if ("/api/trash/restore".equals(path)) {
+                    String trashed = bodyJson != null ? bodyJson.optString("path", "") : "";
+                    if (trashed.startsWith(getFilesDir().getAbsolutePath())) {
+                        return restoreTrashItemJson(trashed);
+                    }
+                    return nativeApi(method, path, body == null ? "" : body);
+                }
+                if ("/api/trash/empty".equals(path)) {
+                    String emptied = nativeApi(method, path, body == null ? "" : body);
+                    // the sidecars describe files that no longer exist
+                    try {
+                        File[] metas = androidTrashMetaDir().listFiles();
+                        if (metas != null) for (File f : metas) f.delete();
+                    } catch (Throwable ignored) {
+                    }
+                    return emptied;
                 }
                 if ("/api/fs/move".equals(path)) {
                     String dir = bodyJson != null ? bodyJson.optString("dir", "") : "";
