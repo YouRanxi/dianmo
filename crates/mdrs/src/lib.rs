@@ -198,7 +198,7 @@ pub fn open_in_session(path: &str) -> String {
     };
     match Engine::open(std::path::Path::new(path)) {
         Ok(engine) => {
-            guard.engine = engine;
+            guard.load_document(engine);
             let state = serde_json::to_value(guard.engine.state()).unwrap_or(serde_json::Value::Null);
             json!({ "ok": true, "state": state }).to_string()
         }
@@ -234,10 +234,11 @@ pub fn open_text_in_session(text: &str, path: Option<&str>) -> String {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    guard.engine = Engine::new(text);
+    let mut engine = Engine::new(text);
     if let Some(p) = path.filter(|p| !p.is_empty()) {
-        guard.engine.attach_path(p);
+        engine.attach_path(p);
     }
+    guard.load_document(engine);
     let state = serde_json::to_value(guard.engine.state()).unwrap_or(serde_json::Value::Null);
     json!({ "ok": true, "state": state }).to_string()
 }

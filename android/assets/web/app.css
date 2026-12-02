@@ -2887,6 +2887,39 @@ body.embed #conn.is-on::after { content: '●'; font-size: 11px; }
 }
 .set-block .kmap-row { min-height: 42px; }
 .set-block .kmap-label { line-height: 1.45; font-size: 13.5px; }
+.history-doc-name {
+  font: 600 13.5px var(--ui);
+  color: var(--fg);
+  margin-bottom: 4px;
+  word-break: break-all;
+}
+.history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 4px;
+}
+.history-row + .history-row { border-top: 1px solid var(--line); }
+.history-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.history-meta {
+  font: 500 13px var(--ui);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.history-preview {
+  font: 12px var(--ui);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .set-row + .set-row { border-top: 1px solid var(--line); }
 
 .set-lab { font-size: 15.5px; }

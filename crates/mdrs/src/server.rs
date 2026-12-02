@@ -139,6 +139,22 @@ impl Session {
         s
     }
 
+    pub fn doc_identity(&self) -> String {
+        self.engine
+            .path()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn load_document(&mut self, engine: Engine) {
+        self.engine = engine;
+        self.hydrate_history();
+        self.record_snapshot();
+        if let Some(path) = self.engine.path().map(|p| p.display().to_string()) {
+            self.remember_recent(&path);
+        }
+    }
+
     // ----- tabs -----
 
     fn doc_title(engine: &Engine) -> String {
@@ -299,6 +315,7 @@ impl Session {
 
     /// Keep open tabs (foreground + parked) aligned when a file or folder is renamed/moved.
     fn repath_open_tabs(&mut self, old_path: &str, new_path: &str) {
+        crate::history::migrate(old_path, new_path);
         let old_norm = Self::norm_cmp_path(std::path::Path::new(old_path));
         Self::rewrite_engine_path(&mut self.engine, &old_norm, old_path, new_path);
         for slot in &mut self.parked {
@@ -381,6 +398,8 @@ impl Session {
 
     /// Load the persisted history for the currently open document.
     fn hydrate_history(&mut self) {
+        self.snapshots.clear();
+        self.next_snap_id = 1;
         let path = match self.engine.path() {
             Some(p) => p.display().to_string(),
             None => return,
@@ -1061,10 +1080,35 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         // The embedded shell writes SAF documents itself and reports success
         // here; without it the engine never learns the text reached the disk.
         ("POST", "/api/mark-saved") => {
+            let new_path = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("path").and_then(Value::as_str).map(|p| p.trim().to_string()))
+                .filter(|p| !p.is_empty());
             let mut s = lock_session(&session);
+            if let Some(p) = new_path {
+                if p != s.doc_identity() {
+                    s.engine.set_path_preserving_state(Some(PathBuf::from(&p)));
+                    s.hydrate_history();
+                }
+            }
             s.engine.mark_saved();
+            s.record_snapshot();
             (200, "application/json", json!({ "state": s.state_json() }).to_string())
         }
+        ("POST", "/api/repath") => with_json(body, |v| {
+            let old_path = v.get("oldPath").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let new_path = v.get("newPath").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let mut s = lock_session(&session);
+            if !new_path.is_empty() {
+                if !old_path.is_empty() {
+                    crate::history::migrate(old_path, new_path);
+                }
+                s.engine.set_path_preserving_state(Some(PathBuf::from(new_path)));
+            } else {
+                s.engine.set_path_preserving_state(None);
+            }
+            (200, "application/json", json!({ "state": s.state_json() }).to_string())
+        }),
         ("POST", "/api/draft") => with_json(body, |v| {
             let text = v.get("text").and_then(Value::as_str).unwrap_or("");
             let s = lock_session(&session);
@@ -1131,16 +1175,57 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 .snapshots
                 .iter()
                 .rev()
-                .map(|e| json!({ "id": e.id, "time": e.time, "lines": e.lines, "chars": e.chars }))
+                .map(|e| {
+                    let first = e
+                        .text
+                        .lines()
+                        .map(|l| l.trim())
+                        .find(|l| !l.is_empty())
+                        .unwrap_or("");
+                    let cleaned = first.trim_start_matches(['#', '>', '-', '*', ' ']).trim();
+                    let mut preview: String = cleaned.chars().take(48).collect();
+                    if cleaned.chars().count() > 48 {
+                        preview.push('…');
+                    }
+                    json!({
+                        "id": e.id,
+                        "time": e.time,
+                        "lines": e.lines,
+                        "chars": e.chars,
+                        "preview": preview,
+                    })
+                })
                 .collect();
-            (200, "application/json", json!({ "snapshots": list }).to_string())
+            (
+                200,
+                "application/json",
+                json!({
+                    "docPath": s.doc_identity(),
+                    "docTitle": Session::doc_title(&s.engine),
+                    "snapshots": list,
+                })
+                .to_string(),
+            )
         }
         ("POST", "/api/snapshots/restore") => with_json(body, |v| {
             let id = v.get("id").and_then(Value::as_u64).unwrap_or(0);
+            let req_doc = v.get("docPath").and_then(Value::as_str);
             let mut s = lock_session(&session);
+            if let Some(expected) = req_doc {
+                if expected != s.doc_identity() {
+                    return (
+                        400,
+                        "application/json",
+                        json!({ "error": "当前文档已切换，请重新打开版本历史" }).to_string(),
+                    );
+                }
+            }
             let found = s.snapshots.iter().find(|e| e.id == id).map(|e| e.text.clone());
             match found {
                 Some(text) => {
+                    if s.engine.text() != text {
+                        s.record_snapshot();
+                    }
                     s.engine.apply(&text);
                     (200, "application/json", s.snapshot(Some(0)).to_string())
                 }
@@ -1530,10 +1615,18 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
         ("POST", "/api/export") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("export.html").to_string();
             let raw = v.get("allowRawHtml").and_then(Value::as_bool).unwrap_or(false);
+            let inline = v.get("inline").and_then(Value::as_bool).unwrap_or(false);
             let s = lock_session(&session);
             let html = s.engine.html_with(raw);
-            match std::fs::write(&path, html) {
-                Ok(_) => (200, "application/json", json!({ "exported": path }).to_string()),
+            if inline || s.port == 0 {
+                return (200, "application/json", json!({ "html": html }).to_string());
+            }
+            let mut out = PathBuf::from(&path);
+            if out.is_relative() {
+                out = doc_base_dir(&s).join(out);
+            }
+            match std::fs::write(&out, html) {
+                Ok(_) => (200, "application/json", json!({ "exported": out.display().to_string() }).to_string()),
                 Err(e) => (400, "application/json", json!({ "error": e.to_string() }).to_string()),
             }
         }),
@@ -2143,4 +2236,90 @@ mod asset_tests {
         assert_eq!(opts.margin_left_mm, 15);
         assert_eq!(opts.margin_right_mm, 22);
         assert!(opts.preview);
+    }
+
+    #[test]
+    fn load_document_and_restore_isolate_history_across_documents() {
+        let _guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let home = std::env::temp_dir().join(format!("mdrs-hist-iso-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::set_var("DIANMO_HOME", &home);
+
+        let uri_a = "content://com.android.externalstorage.documents/tree/primary%3Anotes/document/primary%3Anotes%2Fa.md";
+        let uri_b = "content://com.android.externalstorage.documents/tree/primary%3Anotes/document/primary%3Anotes%2Fb.md";
+
+        let mut eng_a = Engine::new("doc A v1");
+        eng_a.attach_path(uri_a);
+        let session = Arc::new(Mutex::new(Session::new(eng_a)));
+
+        {
+            let mut s = session.lock().unwrap();
+            s.engine.apply("doc A v2");
+        }
+        let (code, _, _) = route("POST", "/api/mark-saved", &json!({ "path": uri_a }).to_string(), &session);
+        assert_eq!(code, 200);
+        let (code, _, body_a) = route("POST", "/api/snapshots", "{}", &session);
+        assert_eq!(code, 200);
+        let snaps_a: Value = serde_json::from_str(&body_a).unwrap();
+        assert_eq!(snaps_a["snapshots"].as_array().unwrap().len(), 2);
+
+        let mut eng_b = Engine::new("doc B v1");
+        eng_b.attach_path(uri_b);
+        {
+            let mut s = session.lock().unwrap();
+            s.load_document(eng_b);
+        }
+
+        let (code, _, body_b) = route("POST", "/api/snapshots", "{}", &session);
+        assert_eq!(code, 200);
+        let snaps_b: Value = serde_json::from_str(&body_b).unwrap();
+        assert_eq!(snaps_b["docPath"].as_str(), Some(uri_b));
+        let arr_b = snaps_b["snapshots"].as_array().unwrap();
+        assert_eq!(arr_b.len(), 1);
+        let b_v1_id = arr_b[0]["id"].as_u64().unwrap();
+
+        // Restoring with stale doc A identity must be rejected
+        let (code, _, _) = route(
+            "POST",
+            "/api/snapshots/restore",
+            &json!({ "id": b_v1_id, "docPath": uri_a }).to_string(),
+            &session,
+        );
+        assert_eq!(code, 400);
+        assert_eq!(session.lock().unwrap().engine.text(), "doc B v1");
+
+        // Edit doc B, then restore v1 -> pre-restore text is auto-saved as a snapshot
+        {
+            let mut s = session.lock().unwrap();
+            s.engine.apply("doc B v2");
+        }
+        let (code, _, _) = route(
+            "POST",
+            "/api/snapshots/restore",
+            &json!({ "id": b_v1_id, "docPath": uri_b }).to_string(),
+            &session,
+        );
+        assert_eq!(code, 200);
+        let s = session.lock().unwrap();
+        assert_eq!(s.engine.text(), "doc B v1");
+        assert!(s.snapshots.iter().any(|snap| snap.text == "doc B v2"));
+
+        drop(s);
+        let _ = std::fs::remove_dir_all(&home);
+        std::env::remove_var("DIANMO_HOME");
+    }
+
+    #[test]
+    fn export_inline_returns_html_without_writing_disk() {
+        let session = Arc::new(Mutex::new(Session::new(Engine::new("# Hello HTML"))));
+        let (code, _, payload) = route(
+            "POST",
+            "/api/export",
+            &json!({ "inline": true, "allowRawHtml": false }).to_string(),
+            &session,
+        );
+        assert_eq!(code, 200, "{}", payload);
+        let v: Value = serde_json::from_str(&payload).unwrap();
+        let html = v["html"].as_str().unwrap_or("");
+        assert!(html.contains("<h1") && html.contains("Hello HTML"), "{}", html);
     }

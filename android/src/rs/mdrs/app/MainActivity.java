@@ -158,6 +158,12 @@ public class MainActivity extends Activity {
             showUnsupportedAbi();
             return;
         }
+        try {
+            File dataHome = new File(getFilesDir(), "dianmo");
+            dataHome.mkdirs();
+            android.system.Os.setenv("DIANMO_HOME", dataHome.getAbsolutePath(), true);
+        } catch (Throwable ignored) {
+        }
 
         int nightFlags = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         darkMode = (nightFlags == Configuration.UI_MODE_NIGHT_YES);
@@ -379,20 +385,26 @@ public class MainActivity extends Activity {
     }
 
     private void loadPicked(Uri uri) {
+        loadPicked(uri, true);
+    }
+
+    private void loadPicked(Uri uri, boolean notifyJs) {
         try {
             String text = readUriText(uri);
             currentDocUri = uri;
             currentDocName = displayNameOf(uri);
             nativeOpenTextAt(text, uri.toString());
             prefs().edit().putString("lastDocUri", uri.toString()).apply();
-            // Called from the JavaBridge thread; WebView methods are UI-thread only.
-            runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    if (webView != null && alive()) {
-                        webView.evaluateJavascript("window.__mdrsPicked && window.__mdrsPicked()", null);
+            if (notifyJs) {
+                // Called from the JavaBridge thread; WebView methods are UI-thread only.
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (webView != null && alive()) {
+                            webView.evaluateJavascript("window.__mdrsPicked && window.__mdrsPicked()", null);
+                        }
                     }
-                }
-            });
+                });
+            }
         } catch (Throwable t) {
             toast("打开失败：" + t.getMessage());
         }
@@ -506,7 +518,7 @@ public class MainActivity extends Activity {
             }
             try {
                 writeUriText(uri, text);
-                nativeApi("POST", "/api/mark-saved", "{}");
+                nativeApi("POST", "/api/mark-saved", "{\"path\":\"" + jsonEscape(uri.toString()) + "\"}");
                 nativeApi("POST", "/api/draft/discard", "{}");
                 Toast.makeText(this, "已保存到 " + currentDocName, Toast.LENGTH_SHORT).show();
             } catch (Throwable t) {
@@ -1114,6 +1126,7 @@ public class MainActivity extends Activity {
                 currentDocUri = moved;
                 currentDocName = displayNameOf(moved);
                 prefs().edit().putString("lastDocUri", moved.toString()).apply();
+                nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(srcPath) + "\",\"newPath\":\"" + jsonEscape(moved.toString()) + "\"}");
             }
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("path", moved.toString());
@@ -1137,6 +1150,7 @@ public class MainActivity extends Activity {
                 currentDocUri = renamed;
                 currentDocName = clean;
                 prefs().edit().putString("lastDocUri", renamed.toString()).apply();
+                nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(targetPath) + "\",\"newPath\":\"" + jsonEscape(renamed.toString()) + "\"}");
             }
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("path", renamed.toString());
@@ -1157,6 +1171,7 @@ public class MainActivity extends Activity {
                 currentDocUri = null;
                 currentDocName = "";
                 prefs().edit().remove("lastDocUri").apply();
+                nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(targetPath) + "\",\"newPath\":\"\"}");
             }
             return "{\"ok\":true}";
         } catch (Throwable t) {
@@ -1178,7 +1193,7 @@ public class MainActivity extends Activity {
                     }
                 }
                 if ("/api/open".equals(path) && docPath.startsWith("content://")) {
-                    loadPicked(Uri.parse(docPath));
+                    loadPicked(Uri.parse(docPath), false);
                     return nativeApi("GET", "/api/boot", "");
                 }
                 if ("/api/boot".equals(path) || "/api/view".equals(path)) {
@@ -1210,7 +1225,8 @@ public class MainActivity extends Activity {
                     // the engine's /api/save clears the crash-recovery draft and the
                     // dirty flag; this bridge branch bypasses it, so do both here
                     nativeApi("POST", "/api/draft/discard", "{}");
-                    org.json.JSONObject marked = new org.json.JSONObject(nativeApi("POST", "/api/mark-saved", "{}"));
+                    org.json.JSONObject marked = new org.json.JSONObject(nativeApi(
+                            "POST", "/api/mark-saved", "{\"path\":\"" + jsonEscape(currentDocUri.toString()) + "\"}"));
                     if (marked.optJSONObject("state") != null) {
                         boot.put("state", marked.getJSONObject("state"));
                     }
@@ -1296,7 +1312,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void exportPdf(final String optsJson) {
-            renderDirectPdf(optsJson == null || optsJson.isEmpty() ? "{}" : optsJson);
+            final String payload = (optsJson == null || optsJson.isEmpty()) ? "{}" : optsJson;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    renderDirectPdf(payload);
+                }
+            }, "mdrs-pdf-prep").start();
         }
 
         @JavascriptInterface
@@ -3309,8 +3330,8 @@ public class MainActivity extends Activity {
     private void drawWebViewToPdf(
             WebView exportView, int viewW, int viewPageH, int cssPageH, int totalCssH, float density,
             int pageW, int pageH, int marginLeftPt, int headerPad, int contentW, int contentH,
-            boolean headerFooter, String titleText, String fileName) {
-        PdfDocument pdf = new PdfDocument();
+            boolean headerFooter, String titleText, final String fileName) {
+        final PdfDocument pdf = new PdfDocument();
         try {
             int totalViewH = Math.max(viewPageH, Math.round(totalCssH * density));
             int wSpec = View.MeasureSpec.makeMeasureSpec(viewW, View.MeasureSpec.EXACTLY);
@@ -3347,19 +3368,34 @@ public class MainActivity extends Activity {
                 pdf.finishPage(page);
             }
 
-            File outFile = new File(getCacheDir(), "export-out.pdf");
-            try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                pdf.writeTo(fos);
-            }
-            pdf.close();
             cleanupExportView(exportView);
-
-            pendingExportPdfFile = outFile;
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("application/pdf");
-            intent.putExtra(Intent.EXTRA_TITLE, fileName);
-            startActivityForResult(intent, REQ_EXPORT_PDF);
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    final File outFile = new File(getCacheDir(), "export-out.pdf");
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        pdf.writeTo(fos);
+                    } catch (final Throwable t) {
+                        notifyPdfDone(false, "写入 PDF 失败：" + t.getMessage());
+                        return;
+                    } finally {
+                        try { pdf.close(); } catch (Throwable ignored) {}
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (!alive()) {
+                                outFile.delete();
+                                return;
+                            }
+                            pendingExportPdfFile = outFile;
+                            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                            intent.addCategory(Intent.CATEGORY_OPENABLE);
+                            intent.setType("application/pdf");
+                            intent.putExtra(Intent.EXTRA_TITLE, fileName);
+                            startActivityForResult(intent, REQ_EXPORT_PDF);
+                        }
+                    });
+                }
+            }, "mdrs-pdf-write").start();
         } catch (Throwable t) {
             try { pdf.close(); } catch (Throwable ignored) {}
             cleanupExportView(exportView);

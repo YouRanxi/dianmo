@@ -187,12 +187,14 @@
 
   // Android calls this after a SAF pick loaded the document into the engine.
   window.__mdrsPicked = function () {
+    clearTimeout(autosaveTimer);
     fetch("/api/boot").then(function (r) { return r.json(); }).then(function (r) {
       if (typeof r.text === "string") setDocLinesFromText(r.text);
       paint(r.view);
       paintMeta(r.view, r.state);
       setCaret(0, 0);
       revealCurrentFile();
+      if (settingsOpen && setPageNow === "history") loadSnapshots();
     });
   };
 
@@ -2530,13 +2532,13 @@
   }
 
   function exportHtml() {
-    var base = state.meta && state.meta.path ? state.meta.path.replace(/\.[^.\\/]+$/, "") : "export";
+    var base = state.meta && state.meta.path ? state.meta.path.replace(/\.[^.\\/]+$/, "") : defaultExportStem();
     var p = window.prompt("导出 HTML 到", base + ".html");
     if (!p) return;
-    var rawCb = document.getElementById("opt-raw-html");
-    api("/api/export", { path: p, allowRawHtml: !!(rawCb && rawCb.checked) }).then(function (r) {
-      if (r.error) { alert("导出失败：" + r.error); return; }
+    api("/api/export", { path: p, allowRawHtml: false }).then(function (r) {
+      if (!r || r.error) { alert("导出失败：" + ((r && r.error) || "未知错误")); return; }
       pathEl.textContent = "已导出 " + r.exported;
+      if (typeof showToast === "function") showToast("HTML 已导出");
     });
   }
 
@@ -3278,32 +3280,64 @@
   }
 
 
+  function formatSnapTime(sec) {
+    if (!sec) return "";
+    var d = new Date(sec * 1000);
+    var now = new Date();
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    var hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    if (d.getFullYear() === now.getFullYear()
+      && d.getMonth() === now.getMonth()
+      && d.getDate() === now.getDate()) {
+      return "今天 " + hm + ":" + pad(d.getSeconds());
+    }
+    if (d.getFullYear() === now.getFullYear()) {
+      return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm;
+    }
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm;
+  }
+
   function loadSnapshots() {
     var box = document.getElementById("history-list");
+    var docEl = document.getElementById("history-doc-name");
     if (!box) return;
     box.replaceChildren(el("div", "kmap-hint", "加载中…"));
     api("/api/snapshots", {}).then(function (r) {
       box.replaceChildren();
+      var docPath = (r && typeof r.docPath === "string") ? r.docPath : "";
+      var docTitle = (r && r.docTitle) || "";
+      if (docEl) docEl.textContent = "当前文档：" + (docTitle || defaultExportStem());
       var list = (r && r.snapshots) || [];
       if (!list.length) {
         box.appendChild(el("div", "kmap-hint", "暂无历史版本"));
         return;
       }
       list.forEach(function (s) {
-        var row = el("div", "kmap-row");
-        var dt = s.time ? new Date(s.time * 1000).toLocaleTimeString() : "";
-        row.appendChild(el("span", "kmap-label", "版本 #" + s.id + " · " + dt + " (" + s.lines + " 行 / " + s.chars + " 字)"));
+        var row = el("div", "history-row");
+        var info = el("div", "history-info");
+        var dt = formatSnapTime(s.time);
+        info.appendChild(el("div", "history-meta", (dt ? dt + " · " : "") + s.lines + " 行 / " + s.chars + " 字"));
+        if (s.preview) info.appendChild(el("div", "history-preview", s.preview));
+        row.appendChild(info);
         var btn = el("button", "mini", "恢复此版本");
         btn.setAttribute("type", "button");
         btn.addEventListener("click", function () {
           if (state.readonly) { if (typeof showToast === "function") showToast("当前为只读模式"); return; }
           editSeq += 1;
-          api("/api/snapshots/restore", { id: s.id }).then(function (res) {
-            if (res && !res.error && res.view) {
+          api("/api/snapshots/restore", { id: s.id, docPath: docPath }).then(function (res) {
+            if (!res || res.error) {
+              if (typeof showToast === "function") showToast((res && res.error) || "恢复失败");
+              loadSnapshots();
+              return;
+            }
+            if (res.view) {
               if (typeof res.text === "string") setDocLinesFromText(res.text);
               paint(res.view);
               paintMeta(res.view, res.state);
+              setCaret(0, 0);
+              scheduleAutoSave();
               closeSettings();
+              if (typeof showToast === "function") showToast("已恢复到所选版本（恢复前内容已自动备份）");
             }
           });
         });
@@ -4318,6 +4352,7 @@
   }
 
   function openPath(path) {
+    clearTimeout(autosaveTimer);
     if (state.table) {
       commitTable({ then: function () { openPath(path); }, keepCaret: true });
       return;
@@ -5570,16 +5605,22 @@
   var exportSheetBtn = document.getElementById("btn-export-sheet");
   if (exportSheetBtn) {
     exportSheetBtn.addEventListener("click", function () {
+      if (exportSheetBtn.disabled) return;
       if (embedMode && nativeBridge && nativeBridge.exportText) {
-        var name = (state.meta && state.meta.path ? state.meta.path.split(/[\\/]/).pop() : "export")
-          .replace(/\.[^.]+$/, "") + ".html";
-        var rawEl = document.getElementById("opt-raw-html");
-        api("/api/export", { path: name, allowRawHtml: !!(rawEl && rawEl.checked) }).then(function (r) {
+        exportSheetBtn.disabled = true;
+        var name = defaultExportStem() + ".html";
+        api("/api/export", { inline: true, allowRawHtml: false }).then(function (r) {
+          exportSheetBtn.disabled = false;
           if (!r || r.error) { showToast((r && r.error) || "导出失败"); return; }
           nativeBridge.exportText(r.html || "", name);
-        }).catch(function () { showToast("导出失败"); });
+          closeSettings();
+        }).catch(function () {
+          exportSheetBtn.disabled = false;
+          showToast("导出失败");
+        });
         return;
       }
+      closeSettings();
       exportHtml();
     });
   }
@@ -5690,9 +5731,13 @@
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   }
 
-  function defaultPdfStem() {
+  function defaultExportStem() {
     var raw = (state.meta && state.meta.path) ? baseName(state.meta.path) : ((state.view && state.view.title) || "export");
     return String(raw).replace(/\.(md|markdown|mdown|txt)$/i, "").trim() || "export";
+  }
+
+  function defaultPdfStem() {
+    return defaultExportStem();
   }
 
   function defaultPdfName() {
@@ -5836,7 +5881,10 @@
       fileName: target || defaultPdfName()
     });
     if (embedMode && nativeBridge && nativeBridge.exportPdf) {
-      nativeBridge.exportPdf(JSON.stringify(payload));
+      var serialized = JSON.stringify(payload);
+      requestAnimationFrame(function () {
+        nativeBridge.exportPdf(serialized);
+      });
       return;
     }
     api("/api/export/pdf", payload).then(function (r) {
@@ -6083,14 +6131,6 @@
         if (r && r.error) { showToast("保存失败：" + r.error); return; }
         showToast(days === 0 ? "回收站不再自动清理" : "回收站保留 " + days + " 天");
       });
-    });
-  }
-
-  var rawHtmlBox = document.getElementById("opt-raw-html");
-  if (rawHtmlBox) {
-    try { rawHtmlBox.checked = localStorage.getItem("mdrs.rawHtml") === "1"; } catch (e) {}
-    rawHtmlBox.addEventListener("change", function () {
-      try { localStorage.setItem("mdrs.rawHtml", rawHtmlBox.checked ? "1" : "0"); } catch (e) {}
     });
   }
 

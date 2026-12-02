@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.8.29 — 导出不卡、版本历史按文档隔离
+
+- **导出响应**：Android 的 `exportPdf` 把 PDF 预渲染与写盘移到后台线程，前端先用 `requestAnimationFrame` 画出「正在生成…」再触发桥接，点击不再卡住
+- **导出 HTML 修复**：嵌入式会话改用 `POST /api/export` 的 `inline` 返回 `{html}`，不再尝试往无权限目录写文件；新增 `defaultExportStem()` 统一解码 SAF `content://` 文件名；设置页去掉与 PDF 弹窗重复的「保留原始 HTML」
+- **版本历史按文档隔离**：`Session::load_document` 打开文档时清空快照与 `next_snap_id`；`history::canonical_doc` 用 `<prefix>/document/<docId>` 作为 SAF 稳定身份（树视图与直接打开共享同一份历史，不同文件严格隔离）；重命名/移动时 `migrate()` 迁移历史目录
+- **恢复不再覆盖**：`/api/snapshots/restore` 校验 `docPath` 与当前文档一致，且覆盖前先自动存一份新快照；`/api/snapshots` 返回 `docPath/docTitle/preview`；前端版本历史页顶部显示当前文档标题，每条显示时间、行数/字数与首行预览
+- **Android 历史可持久化**：`DIANMO_HOME` 在 `onCreate` 早期指向应用私有目录，桌面与手机的快照不再互相冲突；SAF 保存后 `mark-saved` 带 URI 并自动记快照；重命名/移动/删除当前文档时同步 `POST /api/repath`
+- 测试 103 → **107 项**，0 失败（新增 SAF 隔离、历史迁移、跨文档恢复隔离、inline 导出四项）
 ## 1.8.28 — PDF 导出更新
 
 - 导出管线更新：`export::PdfHtmlOptions` / `pdf_html` 与 `/api/export/pdf`、`/api/export/pdf-preview` 同步调整，前端导出界面与 Android 打印入口一并跟进
