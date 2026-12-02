@@ -6662,8 +6662,9 @@
   var resetAppearanceBtn = document.getElementById("btn-reset-appearance");
   if (resetAppearanceBtn) {
     resetAppearanceBtn.addEventListener("click", function () {
-      if (typeof applyUiStyle === "function") applyUiStyle("classic");
-      if (typeof applyAccent === "function") applyAccent("default");
+      if (typeof applyStylePreset === "function") applyStylePreset("paper");
+      if (typeof applyUiStyle === "function") applyUiStyle("inkline");
+      if (typeof applyAccent === "function") applyAccent("crimson");
       applyFontPrefs("ui", "system");
       applyFontPrefs("text", "theme");
       applyFontPrefs("mono", "jetbrains");
@@ -7310,10 +7311,10 @@
   var STYLE_LABELS = { paper: "纸张", neutral: "中性", ocean: "海洋", contrast: "高对比" };
   var THEME_MODE_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
   var UI_STYLES = ["classic", "inkline", "editorial", "soft", "blueprint"];
-  var uiStyle = "classic";
+  var uiStyle = "inkline";
   var UI_STYLE_LABELS = { classic: "", inkline: "墨刻", editorial: "刊印", soft: "柔塑", blueprint: "蓝图" };
   var ACCENT_PRESETS = ["default", "crimson", "cobalt", "amber", "teal", "ink"];
-  var accentMode = "default";
+  var accentMode = "crimson";
   var ACCENT_LABELS = { default: "", crimson: "朱红", cobalt: "钴蓝", amber: "琥珀黄", teal: "青蓝", ink: "纯墨" };
 
   var uiStyleModes = document.getElementById("ui-style-modes");
@@ -7324,12 +7325,12 @@
     var key = String(name || "").trim().toLowerCase();
     if (key === "manga") key = "inkline";
     if (key === "glass") key = "classic";
-    return UI_STYLES.indexOf(key) >= 0 ? key : "classic";
+    return UI_STYLES.indexOf(key) >= 0 ? key : "inkline";
   }
 
   function normalizeAccent(name) {
     var key = String(name || "").trim().toLowerCase();
-    return ACCENT_PRESETS.indexOf(key) >= 0 ? key : "default";
+    return ACCENT_PRESETS.indexOf(key) >= 0 ? key : "crimson";
   }
 
   function syncUiStyleModes(mode) {
@@ -7394,8 +7395,7 @@
     syncAccentModes(a);
     syncAppearanceSummary();
     try {
-      if (a === "default") localStorage.removeItem("mdrs.accent");
-      else localStorage.setItem("mdrs.accent", a);
+      localStorage.setItem("mdrs.accent", a);
     } catch (e) {}
     if (typeof syncNativeChrome === "function") {
       syncNativeChrome(document.body.getAttribute("data-theme") === "dark");
@@ -7636,9 +7636,9 @@
       state.focus = localStorage.getItem("mdrs.focus") === "1";
       state.readonly = localStorage.getItem("mdrs.readonly") === "1";
       setAutoSaveUi(localStorage.getItem("mdrs.autosave") !== "0");
-      applyStylePreset(localStorage.getItem("mdrs.style"));
-      applyUiStyle(localStorage.getItem("mdrs.uiStyle") || "classic");
-      applyAccent(localStorage.getItem("mdrs.accent") || "default");
+      applyStylePreset(localStorage.getItem("mdrs.style") || "paper");
+      applyUiStyle(localStorage.getItem("mdrs.uiStyle") || "inkline");
+      applyAccent(localStorage.getItem("mdrs.accent") || "crimson");
       applyThemeMode(localStorage.getItem("mdrs.theme") || "system");
       var savedZoom = parseFloat(localStorage.getItem("mdrs.zoom"));
       if (!isNaN(savedZoom)) setZoom(savedZoom);

@@ -6,6 +6,11 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.43 — 默认外观改为「墨刻 · 纸张 · 朱红」
+
+- 根节点直接写 `data-ui-style="inkline" data-theme-style="paper" data-accent="crimson"`，冷启动零闪烁
+- `uiStyle` / `accentMode` 默认值、`normalizeUiStyle` / `normalizeAccent` 回退值、启动读取与「恢复默认外观与字体」统一为 inkline + paper + crimson
+- 修正「自动」强调色的持久化：改为显式写入 `"default"`（原来删键），用户主动选自动后重启仍记得，不会回退到朱红
 ## 1.8.42 — 修复手机端缩放无效、柔塑可读性
 
 - **缩放无效**：`applyEffectiveFontSize()` 原来在移动端/窄屏下直接忽略 `currentZoom`（写死 16），且 `--read-scale` 只受设置里的字号控制 → 手机上点右下角 `- 100% +` 只改按钮文字。现在统一按 `readScale * (currentZoom / 17)` 合并计算，10% 步进（70%~160%）等比作用于正文、标题与表格；`mdrs.zoom` 恢复改 `parseFloat` 避免小步进被截断
