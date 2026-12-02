@@ -6976,8 +6976,9 @@
 
   var STYLE_LABELS = { paper: "纸张", neutral: "中性", ocean: "海洋", contrast: "高对比" };
   var THEME_MODE_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
-  var UI_STYLES = ["classic", "inkline"];
+  var UI_STYLES = ["classic", "inkline", "glass"];
   var uiStyle = "classic";
+  var UI_STYLE_LABELS = { classic: "", inkline: "墨刻", glass: "霜璃" };
   var ACCENT_PRESETS = ["default", "crimson", "cobalt", "amber", "teal", "ink"];
   var accentMode = "default";
   var ACCENT_LABELS = { default: "", crimson: "朱红", cobalt: "钴蓝", amber: "琥珀黄", teal: "青蓝", ink: "纯墨" };
@@ -7026,7 +7027,7 @@
     var curStyle = document.documentElement.getAttribute("data-theme-style") || "paper";
     var curTheme = (typeof themeMode === "string" && THEME_MODE_LABELS[themeMode]) ? THEME_MODE_LABELS[themeMode] : "跟随系统";
     var parts = [curTheme];
-    if (uiStyle === "inkline") parts.push("墨刻");
+    if (UI_STYLE_LABELS[uiStyle]) parts.push(UI_STYLE_LABELS[uiStyle]);
     parts.push(STYLE_LABELS[curStyle] || "纸张");
     if (accentMode !== "default" && ACCENT_LABELS[accentMode]) parts.push(ACCENT_LABELS[accentMode]);
     elSummary.textContent = parts.join(" · ");
@@ -7035,8 +7036,8 @@
   function applyUiStyle(mode) {
     var s = normalizeUiStyle(mode);
     uiStyle = s;
-    if (s === "inkline") {
-      document.documentElement.setAttribute("data-ui-style", "inkline");
+    if (s !== "classic") {
+      document.documentElement.setAttribute("data-ui-style", s);
     } else {
       document.documentElement.removeAttribute("data-ui-style");
     }

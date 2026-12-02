@@ -167,14 +167,14 @@ html[data-ui-style="inkline"] {
   --ink: #1b1712;
   --ink-shadow: #1b1712;
   --line-soft: #dfd7c6;
-  --ink-grid: rgba(24, 22, 18, .042);
+  --ink-grid: rgba(24, 22, 18, .085);
 }
 
 html[data-ui-style="inkline"] body[data-theme="dark"] {
   --ink: #ebe4d5;
   --ink-shadow: #000000;
   --line-soft: #332e27;
-  --ink-grid: rgba(235, 228, 213, .038);
+  --ink-grid: rgba(235, 228, 213, .07);
 }
 
 html[data-ui-style="inkline"][data-theme-style="neutral"] {
@@ -208,6 +208,25 @@ html[data-ui-style="inkline"][data-theme-style="contrast"] body[data-theme="dark
   --ink: #e5dcff;
   --ink-shadow: #000000;
   --line-soft: #352c47;
+}
+
+/* ---------- UI style: 霜璃 (Glass) frosted translucent layers ---------- */
+html[data-ui-style="glass"] {
+  --glass-surface: rgba(255, 255, 255, .64);
+  --glass-surface-strong: rgba(255, 255, 255, .82);
+  --glass-border: rgba(255, 255, 255, .72);
+  --glass-highlight: rgba(255, 255, 255, .88);
+  --glass-shadow: 0 8px 26px rgba(15, 23, 42, .08);
+  --glass-hairline: rgba(15, 23, 42, .08);
+}
+
+html[data-ui-style="glass"] body[data-theme="dark"] {
+  --glass-surface: rgba(34, 36, 44, .60);
+  --glass-surface-strong: rgba(38, 40, 50, .80);
+  --glass-border: rgba(255, 255, 255, .13);
+  --glass-highlight: rgba(255, 255, 255, .16);
+  --glass-shadow: 0 10px 28px rgba(0, 0, 0, .38);
+  --glass-hairline: rgba(255, 255, 255, .09);
 }
 
 /* ---------- Accent overrides (orthogonal to theme & UI style) ---------- */
@@ -3741,8 +3760,8 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 /* ---------- UI style live showcase & accent dot picker ---------- */
 .ui-showcase-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .ui-show-card {
@@ -3773,8 +3792,8 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 }
 
 .ui-show-stage {
-  height: 92px;
-  padding: 10px 12px;
+  height: 76px;
+  padding: 7px 8px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3789,9 +3808,16 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 .stage-inkline {
   background-color: var(--bg-soft);
   background-image:
-    linear-gradient(to right, rgba(127, 127, 127, .12) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(127, 127, 127, .12) 1px, transparent 1px);
-  background-size: 12px 12px;
+    linear-gradient(to right, rgba(127, 127, 127, .16) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(127, 127, 127, .16) 1px, transparent 1px);
+  background-size: 10px 10px;
+}
+
+.stage-glass {
+  background:
+    radial-gradient(circle at 18% 20%, var(--sel) 0%, transparent 62%),
+    radial-gradient(circle at 86% 82%, var(--sel) 0%, transparent 58%),
+    var(--bg-soft);
 }
 
 .ms-sheet {
@@ -3804,9 +3830,9 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 }
 
 .stage-classic .ms-sheet {
-  border-radius: 9px;
+  border-radius: 7px;
   border: 1px solid var(--line);
-  box-shadow: 0 3px 10px rgba(16, 24, 40, .08);
+  box-shadow: 0 2px 8px rgba(16, 24, 40, .08);
 }
 
 .stage-inkline .ms-sheet {
@@ -3815,12 +3841,26 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
   box-shadow: 3px 3px 0 0 var(--fg);
 }
 
+.stage-glass .ms-sheet {
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .64);
+  border: 1px solid rgba(255, 255, 255, .78);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, .10), inset 0 1px 0 rgba(255, 255, 255, .9);
+  backdrop-filter: blur(6px);
+}
+
+body[data-theme="dark"] .stage-glass .ms-sheet {
+  background: rgba(34, 38, 48, .66);
+  border-color: rgba(255, 255, 255, .18);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .18);
+}
+
 .ms-bar {
-  height: 15px;
-  padding: 0 7px;
+  height: 12px;
+  padding: 0 5px;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   background: var(--bg-soft);
   border-bottom: 1px solid var(--line);
 }
@@ -3829,9 +3869,14 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
   border-bottom: 1.5px solid var(--fg);
 }
 
+.stage-glass .ms-bar {
+  background: rgba(255, 255, 255, .36);
+  border-bottom-color: rgba(127, 127, 127, .16);
+}
+
 .ms-dot {
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
   background: var(--muted);
 }
@@ -3843,7 +3888,7 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 
 .ms-pill {
   width: 34%;
-  height: 4px;
+  height: 3.5px;
   border-radius: 99px;
   background: var(--faint);
 }
@@ -3856,17 +3901,17 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 
 .ms-body {
   flex: 1;
-  padding: 6px 8px;
+  padding: 5px 6px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 4px;
+  gap: 3px;
 }
 
 .ms-h1 {
   display: block;
   width: 54%;
-  height: 5px;
+  height: 4px;
   border-radius: 2px;
   background: var(--fg);
 }
@@ -3879,7 +3924,7 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 .ms-quote {
   display: block;
   width: 82%;
-  height: 9px;
+  height: 7px;
   background: var(--bg-soft);
   border-left: 2.5px solid var(--accent);
   border-radius: 2px;
@@ -3893,10 +3938,15 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
   border-radius: 1px;
 }
 
+.stage-glass .ms-quote {
+  background: var(--sel);
+  border-radius: 4px;
+}
+
 .ms-line {
   display: block;
   width: 68%;
-  height: 3.5px;
+  height: 3px;
   border-radius: 2px;
   background: var(--muted);
   opacity: .55;
@@ -3904,35 +3954,38 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 
 .ms-cta {
   align-self: flex-end;
-  width: 24px;
-  height: 8px;
+  width: 20px;
+  height: 6.5px;
   border-radius: 99px;
   background: var(--accent);
 }
 
 .stage-inkline .ms-cta {
-  border-radius: 2px;
+  border-radius: 1.5px;
   border: 1px solid var(--fg);
   box-shadow: 1.5px 1.5px 0 0 var(--fg);
 }
 
-.ui-show-foot {
-  padding: 8px 10px 9px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+.stage-glass .ms-cta {
+  box-shadow: 0 2px 6px var(--sel);
 }
 
-.ui-show-meta {
-  min-width: 0;
+.ui-show-foot {
+  padding: 7px 8px 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
+.ui-show-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
 .ui-show-name {
-  font: 600 13.5px/1.25 var(--ui);
+  font: 600 13px/1.25 var(--ui);
   color: var(--fg);
 }
 
@@ -3940,20 +3993,18 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
   font: 400 11px/1.3 var(--ui);
   color: var(--muted);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .ui-show-check {
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   border: 1.5px solid var(--faint);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font: 700 10.5px/1 var(--ui);
+  font: 700 10px/1 var(--ui);
   color: transparent;
   transition: background .14s ease, border-color .14s ease, color .14s ease;
 }
@@ -4011,7 +4062,7 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
   height: 24px;
   padding: 0;
   border-radius: 50%;
-  border: 1.5px solid rgba(127, 127, 127, .35);
+  border: 0;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -4032,8 +4083,7 @@ body[data-theme="dark"] .sp-contrast .sp-bar { background: #a78bfa; }
 }
 
 .accent-dot.is-on {
-  border-color: var(--bg);
-  box-shadow: 0 0 0 2px var(--fg);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--fg);
 }
 
 .accent-dot.is-on .acc-tick {
@@ -5036,13 +5086,25 @@ html[data-ui-style="inkline"] .set-sheet {
   background-image:
     linear-gradient(to right, var(--ink-grid) 1px, transparent 1px),
     linear-gradient(to bottom, var(--ink-grid) 1px, transparent 1px);
-  background-size: 24px 24px;
+  background-size: 22px 22px;
 }
 
 html[data-ui-style="inkline"] #bar,
-html[data-ui-style="inkline"] .set-head {
+html[data-ui-style="inkline"] .settings-head,
+html[data-ui-style="inkline"] #mobile-bar,
+html[data-ui-style="inkline"] #status {
   background: var(--bg-soft);
+  border-color: var(--ink);
+}
+
+html[data-ui-style="inkline"] #bar,
+html[data-ui-style="inkline"] .settings-head {
   border-bottom: 2px solid var(--ink);
+}
+
+html[data-ui-style="inkline"] #mobile-bar,
+html[data-ui-style="inkline"] #status {
+  border-top: 2px solid var(--ink);
 }
 
 html[data-ui-style="inkline"] #sidebar {
@@ -5051,14 +5113,26 @@ html[data-ui-style="inkline"] #sidebar {
 }
 
 html[data-ui-style="inkline"] .set-glabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--mono);
-  font-weight: 700;
+  font-weight: 800;
   color: var(--fg);
   letter-spacing: .10em;
 }
 
-/* Outer cards: sharp corners + ink frame + hard offset shadow */
+html[data-ui-style="inkline"] .set-glabel::before {
+  content: "";
+  width: 4px;
+  height: 11px;
+  background: var(--accent);
+  border: 1px solid var(--ink);
+}
+
+/* Outer cards: sharp corners + thick ink frame + bold 4px offset shadow */
 html[data-ui-style="inkline"] .set-card,
+html[data-ui-style="inkline"] .settings-card,
 html[data-ui-style="inkline"] .data-hero,
 html[data-ui-style="inkline"] .about-hero,
 html[data-ui-style="inkline"] .font-card,
@@ -5067,8 +5141,8 @@ html[data-ui-style="inkline"] .pdf-card,
 html[data-ui-style="inkline"] #ctx,
 html[data-ui-style="inkline"] .toast {
   border: 2px solid var(--ink);
-  border-radius: 4px;
-  box-shadow: 3px 3px 0 0 var(--ink-shadow);
+  border-radius: 2px;
+  box-shadow: 4px 4px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] .set-card,
@@ -5088,8 +5162,10 @@ html[data-ui-style="inkline"] .kmap-list .kmap-row + .kmap-row {
 
 /* Interactive buttons & chips */
 html[data-ui-style="inkline"] .bar-action-btn,
+html[data-ui-style="inkline"] #mobile-bar button,
 html[data-ui-style="inkline"] .mini,
 html[data-ui-style="inkline"] .set-btn,
+html[data-ui-style="inkline"] .set-select,
 html[data-ui-style="inkline"] .data-primary-btn,
 html[data-ui-style="inkline"] .data-action-btn,
 html[data-ui-style="inkline"] .data-danger-btn,
@@ -5099,15 +5175,15 @@ html[data-ui-style="inkline"] .accent-auto-pill,
 html[data-ui-style="inkline"] .font-val-chip,
 html[data-ui-style="inkline"] .style-grid button,
 html[data-ui-style="inkline"] .ui-show-card {
-  border-radius: 3px;
-  border: 1.5px solid var(--ink);
-  box-shadow: 2px 2px 0 0 var(--ink-shadow);
+  border-radius: 2px;
+  border: 2px solid var(--ink);
+  box-shadow: 2.5px 2.5px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] .ui-show-card.is-on,
 html[data-ui-style="inkline"] .style-grid button.is-on {
   border: 2px solid var(--accent);
-  box-shadow: 2px 2px 0 0 var(--ink-shadow);
+  box-shadow: 3px 3px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] .ui-show-stage {
@@ -5115,21 +5191,22 @@ html[data-ui-style="inkline"] .ui-show-stage {
 }
 
 html[data-ui-style="inkline"] .ui-show-check {
-  border-radius: 3px;
+  border-radius: 2px;
   border: 1.5px solid var(--ink);
 }
 
 html[data-ui-style="inkline"] .accent-dot {
   border: 2px solid var(--ink);
-  box-shadow: 1.5px 1.5px 0 0 var(--ink-shadow);
+  box-shadow: 2px 2px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] .accent-dot.is-on {
   border-color: var(--ink);
-  box-shadow: 0 0 0 2px var(--bg), 2px 2px 0 2px var(--ink-shadow);
+  box-shadow: 0 0 0 2px var(--bg), 2.5px 2.5px 0 2px var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] .bar-action-btn:active,
+html[data-ui-style="inkline"] #mobile-bar button:active,
 html[data-ui-style="inkline"] .mini:active,
 html[data-ui-style="inkline"] .set-btn:active,
 html[data-ui-style="inkline"] .data-primary-btn:active,
@@ -5144,13 +5221,14 @@ html[data-ui-style="inkline"] .accent-dot:active {
 
 html[data-ui-style="inkline"] .seg {
   background: var(--bg-soft);
-  border: 1.5px solid var(--ink);
-  border-radius: 3px;
+  border: 2px solid var(--ink);
+  border-radius: 2px;
   padding: 2px;
+  box-shadow: 2px 2px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] .seg button {
-  border-radius: 2px;
+  border-radius: 1px;
   box-shadow: none;
 }
 
@@ -5158,7 +5236,7 @@ html[data-ui-style="inkline"] .seg button.is-on,
 html[data-ui-style="inkline"] .set-row .seg button.is-on {
   background: var(--accent);
   color: var(--accent-fg, #fff);
-  border: 1px solid var(--ink);
+  border: 1.5px solid var(--ink);
   box-shadow: none;
 }
 
@@ -5168,10 +5246,10 @@ html[data-ui-style="inkline"] .set-sw {
 }
 
 html[data-ui-style="inkline"] .set-sw i {
-  border-radius: 3px;
+  border-radius: 2px;
   border: 2px solid var(--ink);
   background: var(--line-soft);
-  box-shadow: 2px 2px 0 0 var(--ink-shadow);
+  box-shadow: 2.5px 2.5px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] .set-sw input:checked + i {
@@ -5183,7 +5261,7 @@ html[data-ui-style="inkline"] .set-sw i::after {
   left: 3px;
   width: 18px;
   height: 18px;
-  border-radius: 2px;
+  border-radius: 1.5px;
   border: 1.5px solid #181612;
   background: #fbf8ef;
   box-shadow: none;
@@ -5195,30 +5273,30 @@ html[data-ui-style="inkline"] .set-sw input:checked + i::after {
 }
 
 html[data-ui-style="inkline"] .tabs {
-  border-bottom: 1.5px solid var(--ink);
+  border-bottom: 2px solid var(--ink);
 }
 
 html[data-ui-style="inkline"] .tab {
-  border-radius: 3px;
+  border-radius: 2px;
 }
 
 html[data-ui-style="inkline"] .tab.is-on {
-  border: 1.5px solid var(--ink);
+  border: 2px solid var(--ink);
   box-shadow: 2px 2px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] .data-hero-icon,
 html[data-ui-style="inkline"] .font-card-check,
 html[data-ui-style="inkline"] .font-card-sample {
-  border-radius: 3px;
+  border-radius: 2px;
   border: 1.5px solid var(--ink);
 }
 
 html[data-ui-style="inkline"] .set-inp,
 html[data-ui-style="inkline"] .search-box,
 html[data-ui-style="inkline"] .pdf-input {
-  border-radius: 3px;
-  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  border: 2px solid var(--ink);
   background: var(--bg);
 }
 
@@ -5229,8 +5307,8 @@ html[data-ui-style="inkline"] .bar-action-btn.is-dirty {
 }
 
 html[data-ui-style="inkline"] .outline-item.is-on {
-  border-radius: 3px;
-  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  border: 2px solid var(--ink);
   box-shadow: 2px 2px 0 0 var(--ink-shadow);
 }
 
@@ -5241,60 +5319,225 @@ html[data-ui-style="inkline"] #write .md-h2 {
   letter-spacing: -.015em;
 }
 
+html[data-ui-style="inkline"] #write .md-h1 {
+  border-bottom: 3px solid var(--ink);
+  padding-bottom: .18em;
+}
+
 html[data-ui-style="inkline"] #write .md-h2 {
+  border-left: 5px solid var(--accent);
+  padding-left: .45em;
   border-bottom: 2px solid var(--ink);
 }
 
 html[data-ui-style="inkline"] #write .md-quote {
   background: var(--bg-soft);
   color: var(--fg);
-  border-top: 1.5px solid var(--ink);
-  border-right: 1.5px solid var(--ink);
-  border-bottom: 1.5px solid var(--ink);
+  border-top: 2px solid var(--ink);
+  border-right: 2px solid var(--ink);
+  border-bottom: 2px solid var(--ink);
   border-left: 5px solid var(--accent);
   border-radius: 2px;
-  padding-top: .32em;
-  padding-bottom: .32em;
+  padding-top: .34em;
+  padding-bottom: .34em;
   padding-right: .85em;
-  box-shadow: 3px 3px 0 0 var(--ink-shadow);
+  box-shadow: 4px 4px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] #write .md-fence {
-  border-left: 1.5px solid var(--ink);
-  border-right: 1.5px solid var(--ink);
-  box-shadow: 3px 0 0 0 var(--ink-shadow);
+  border-left: 2px solid var(--ink);
+  border-right: 2px solid var(--ink);
+  box-shadow: 4px 0 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] #write .md-line:not(.md-fence) + .md-fence,
 html[data-ui-style="inkline"] #write .md-fence:first-child {
-  border-top: 1.5px solid var(--ink);
-  border-top-left-radius: 3px;
-  border-top-right-radius: 3px;
+  border-top: 2px solid var(--ink);
+  border-top-left-radius: 2px;
+  border-top-right-radius: 2px;
 }
 
 html[data-ui-style="inkline"] #write .md-fence:not(:has(+ .md-fence)) {
-  border-bottom: 1.5px solid var(--ink);
-  border-bottom-left-radius: 3px;
-  border-bottom-right-radius: 3px;
-  box-shadow: 3px 3px 0 0 var(--ink-shadow);
+  border-bottom: 2px solid var(--ink);
+  border-bottom-left-radius: 2px;
+  border-bottom-right-radius: 2px;
+  box-shadow: 4px 4px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] #write .md-code {
   border: 1.5px solid var(--ink);
   border-radius: 2px;
+  box-shadow: 1.5px 1.5px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] #write .md-checkbox {
-  border: 1.5px solid var(--ink);
+  border: 2px solid var(--ink);
   border-radius: 2px;
 }
 
+html[data-ui-style="inkline"] #write .md-hr {
+  border: 0;
+  border-top: 2px solid var(--ink);
+}
+
 html[data-ui-style="inkline"] #write .md-table {
-  border: 1.5px solid var(--ink);
-  box-shadow: 3px 3px 0 0 var(--ink-shadow);
+  border: 2px solid var(--ink);
+  box-shadow: 4px 4px 0 0 var(--ink-shadow);
 }
 
 html[data-ui-style="inkline"] #write .md-table th,
 html[data-ui-style="inkline"] #write .md-table td {
   border-color: var(--ink);
+}
+
+/* ---------- UI style: 霜璃 (Glass) translucent frosted UI ---------- */
+html[data-ui-style="glass"] #scroller,
+html[data-ui-style="glass"] .set-scroll,
+html[data-ui-style="glass"] .set-sheet,
+html[data-ui-style="glass"] .settings-card {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(circle at 12% 14%, var(--sel) 0%, transparent 48%),
+    radial-gradient(circle at 88% 26%, var(--sel) 0%, transparent 42%),
+    radial-gradient(circle at 50% 88%, var(--sel) 0%, transparent 52%);
+  background-attachment: local;
+}
+
+html[data-ui-style="glass"] #bar,
+html[data-ui-style="glass"] .settings-head,
+html[data-ui-style="glass"] #sidebar,
+html[data-ui-style="glass"] #mobile-bar,
+html[data-ui-style="glass"] #status {
+  background: var(--glass-surface-strong);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border-color: var(--glass-hairline);
+}
+
+html[data-ui-style="glass"] .set-card,
+html[data-ui-style="glass"] .data-hero,
+html[data-ui-style="glass"] .about-hero,
+html[data-ui-style="glass"] .font-card,
+html[data-ui-style="glass"] .dialog-card,
+html[data-ui-style="glass"] .pdf-card,
+html[data-ui-style="glass"] #ctx,
+html[data-ui-style="glass"] .toast {
+  background: var(--glass-surface);
+  border: 1px solid var(--glass-border);
+  border-radius: 18px;
+  box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-highlight);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+
+html[data-ui-style="glass"] .set-card .set-row + .set-row,
+html[data-ui-style="glass"] .set-card .set-block + .set-block,
+html[data-ui-style="glass"] .data-list .data-row + .data-row,
+html[data-ui-style="glass"] .data-list .history-row + .history-row,
+html[data-ui-style="glass"] .kmap-list .kmap-row + .kmap-row {
+  border-top: 1px solid var(--glass-hairline);
+}
+
+html[data-ui-style="glass"] .bar-action-btn,
+html[data-ui-style="glass"] .mini,
+html[data-ui-style="glass"] .set-btn,
+html[data-ui-style="glass"] .data-primary-btn,
+html[data-ui-style="glass"] .data-action-btn,
+html[data-ui-style="glass"] .data-danger-btn,
+html[data-ui-style="glass"] .pdf-primary-btn,
+html[data-ui-style="glass"] .dialog-btn,
+html[data-ui-style="glass"] .accent-auto-pill,
+html[data-ui-style="glass"] .font-val-chip {
+  border-radius: 999px;
+}
+
+html[data-ui-style="glass"] .bar-action-btn,
+html[data-ui-style="glass"] .mini,
+html[data-ui-style="glass"] .font-val-chip,
+html[data-ui-style="glass"] .style-grid button,
+html[data-ui-style="glass"] .ui-show-card {
+  background: var(--glass-surface-strong);
+  border-color: var(--glass-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, .05), inset 0 1px 0 var(--glass-highlight);
+}
+
+html[data-ui-style="glass"] .ui-show-card,
+html[data-ui-style="glass"] .style-grid button {
+  border-radius: 14px;
+}
+
+html[data-ui-style="glass"] .ui-show-card.is-on,
+html[data-ui-style="glass"] .style-grid button.is-on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--accent), 0 6px 18px var(--sel);
+}
+
+html[data-ui-style="glass"] .seg,
+html[data-ui-style="glass"] .set-row .seg {
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  padding: 3px;
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+
+html[data-ui-style="glass"] .seg button,
+html[data-ui-style="glass"] .set-row .seg button {
+  border-radius: 999px;
+}
+
+html[data-ui-style="glass"] .set-sw i {
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .08);
+}
+
+html[data-ui-style="glass"] .set-inp,
+html[data-ui-style="glass"] .search-box,
+html[data-ui-style="glass"] .pdf-input {
+  background: var(--glass-surface-strong);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+}
+
+html[data-ui-style="glass"] #write .md-quote {
+  background: var(--glass-surface);
+  border: 1px solid var(--glass-border);
+  border-left: 3.5px solid var(--accent);
+  border-radius: 12px;
+  padding-top: .28em;
+  padding-bottom: .28em;
+  padding-right: .85em;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, .05), inset 0 1px 0 var(--glass-highlight);
+}
+
+html[data-ui-style="glass"] #write .md-fence {
+  background: var(--glass-surface);
+  border-left-color: var(--glass-border);
+  border-right-color: var(--glass-border);
+}
+
+html[data-ui-style="glass"] #write .md-line:not(.md-fence) + .md-fence,
+html[data-ui-style="glass"] #write .md-fence:first-child {
+  border-top-color: var(--glass-border);
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+}
+
+html[data-ui-style="glass"] #write .md-fence:not(:has(+ .md-fence)) {
+  border-bottom-color: var(--glass-border);
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+}
+
+html[data-ui-style="glass"] #write .md-code {
+  background: var(--glass-surface-strong);
+  border-color: var(--glass-border);
+  border-radius: 7px;
+}
+
+html[data-ui-style="glass"] #write .md-table {
+  background: var(--glass-surface);
+  border-radius: 12px;
+  overflow: hidden;
 }
