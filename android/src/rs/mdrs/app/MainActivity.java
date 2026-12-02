@@ -149,6 +149,45 @@ public class MainActivity extends Activity {
     private String pendingOpenText;
     private Uri treeUri;
     private final java.util.concurrent.ConcurrentHashMap<String, Uri> assetUriCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ExecutorService searchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicInteger latestSearchReqId = new java.util.concurrent.atomic.AtomicInteger(0);
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedNote> searchTextCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile String cachedDirTreeRoot = "";
+    private volatile long cachedFileListAt = 0L;
+    private volatile java.util.List<CachedFileMeta> cachedFileList = java.util.Collections.emptyList();
+
+    private static final class CachedFileMeta {
+        final String path;
+        final String name;
+        final long modified;
+        final long size;
+        CachedFileMeta(String path, String name, long modified, long size) {
+            this.path = path;
+            this.name = name;
+            this.modified = modified;
+            this.size = size;
+        }
+    }
+
+    private static final class CachedNote {
+        final long modified;
+        final long size;
+        final String text;
+        CachedNote(long modified, long size, String text) {
+            this.modified = modified;
+            this.size = size;
+            this.text = text;
+        }
+    }
+
+    private void invalidateSearchCache(String changedUri) {
+        cachedFileListAt = 0L;
+        if (changedUri != null) {
+            searchTextCache.remove(changedUri);
+        } else {
+            searchTextCache.clear();
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -312,6 +351,7 @@ public class MainActivity extends Activity {
         try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
             out.write(text.getBytes(StandardCharsets.UTF_8));
         }
+        invalidateSearchCache(uri.toString());
     }
 
     /// True while the activity can still show UI. Async callbacks (download,
@@ -1055,8 +1095,95 @@ public class MainActivity extends Activity {
         return "{\"files\":" + found.toString() + "}";
     }
 
+    private static int findLiteralInStr(String hay, String needle, int from, boolean caseSensitive) {
+        if (caseSensitive) return hay.indexOf(needle, from);
+        int nLen = needle.length();
+        int limit = hay.length() - nLen;
+        if (limit < from) return -1;
+        if (nLen == 0) return from;
+        char c0L = Character.toLowerCase(needle.charAt(0));
+        char c0U = Character.toUpperCase(needle.charAt(0));
+        for (int i = from; i <= limit; i++) {
+            char ch = hay.charAt(i);
+            if ((ch == c0L || ch == c0U || Character.toLowerCase(ch) == c0L)
+                    && hay.regionMatches(true, i, needle, 0, nLen)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private java.util.List<CachedFileMeta> listVaultFilesCached(String startRoot, int reqId) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (startRoot.equals(cachedDirTreeRoot) && (now - cachedFileListAt) < 12000L) {
+            return cachedFileList;
+        }
+        Uri treeDoc = Uri.parse(treeRoot());
+        java.util.List<CachedFileMeta> out = new java.util.ArrayList<>();
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+        stack.push(startRoot);
+        while (!stack.isEmpty() && out.size() < 800) {
+            if (reqId > 0 && latestSearchReqId.get() != reqId) return null;
+            String dir = stack.pop();
+            String docId;
+            try {
+                docId = docIdForPath(treeDoc, treeRoot(), dir);
+            } catch (Throwable ignored) {
+                continue;
+            }
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, docId);
+            java.util.List<String> subDirs = new java.util.ArrayList<>();
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(children, new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                        DocumentsContract.Document.COLUMN_SIZE
+                }, null, null, null);
+                while (c != null && c.moveToNext()) {
+                    if (reqId > 0 && latestSearchReqId.get() != reqId) return null;
+                    String id = c.getString(0);
+                    String name = c.getString(1);
+                    String mime = c.getString(2);
+                    if (name == null || name.startsWith(".")) continue;
+                    boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                    if (isDir) {
+                        if ("assets".equalsIgnoreCase(name)
+                                || "attachments".equalsIgnoreCase(name)
+                                || "images".equalsIgnoreCase(name)) {
+                            continue;
+                        }
+                        subDirs.add(DocumentsContract.buildDocumentUriUsingTree(treeDoc, id).toString());
+                    } else if (isMarkdownName(name)) {
+                        long mod = c.isNull(3) ? 0L : c.getLong(3);
+                        long sz = c.isNull(4) ? -1L : c.getLong(4);
+                        String path = DocumentsContract.buildDocumentUriUsingTree(treeDoc, id).toString();
+                        out.add(new CachedFileMeta(path, name, mod, sz));
+                        if (out.size() >= 800) break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) c.close();
+            }
+            for (int i = subDirs.size() - 1; i >= 0; i--) {
+                stack.push(subDirs.get(i));
+            }
+        }
+        cachedDirTreeRoot = startRoot;
+        cachedFileList = out;
+        cachedFileListAt = android.os.SystemClock.uptimeMillis();
+        return out;
+    }
+
     /** Full-text markdown search across the authorized SAF folder tree. */
     private String searchAllJson(org.json.JSONObject body) {
+        return searchAllJson(body, 0);
+    }
+
+    private String searchAllJson(org.json.JSONObject body, int reqId) {
         String q = body.optString("q", "");
         if (q.isEmpty()) return "{\"root\":\"\",\"files\":[]}";
         String tree = treeRoot();
@@ -1072,94 +1199,135 @@ public class MainActivity extends Activity {
         int limit = Math.max(1, Math.min(500, body.optInt("limit", 200)));
         int perFile = Math.max(1, Math.min(50, body.optInt("perFile", 5)));
 
-        int flags = caseSensitive
-                ? 0
-                : (java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
-        String expr = isRegex ? q : java.util.regex.Pattern.quote(q);
-        if (wholeWord && !isRegex) {
-            expr = "(?<![\\p{L}\\p{N}_])" + expr + "(?![\\p{L}\\p{N}_])";
-        }
+        final boolean fastLiteral = !isRegex && !wholeWord;
         final java.util.regex.Pattern pat;
-        try {
-            pat = java.util.regex.Pattern.compile(expr, flags);
-        } catch (java.util.regex.PatternSyntaxException e) {
-            return "{\"error\":\"正则表达式无效：" + jsonEscape(e.getDescription()) + "\"}";
+        if (fastLiteral) {
+            pat = null;
+        } else {
+            int flags = caseSensitive
+                    ? 0
+                    : (java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+            String expr = isRegex ? q : java.util.regex.Pattern.quote(q);
+            if (wholeWord && !isRegex) {
+                expr = "(?<![\\p{L}\\p{N}_])" + expr + "(?![\\p{L}\\p{N}_])";
+            }
+            try {
+                pat = java.util.regex.Pattern.compile(expr, flags);
+            } catch (java.util.regex.PatternSyntaxException e) {
+                return "{\"error\":\"正则表达式无效：" + jsonEscape(e.getDescription()) + "\"}";
+            }
+        }
+
+        java.util.List<CachedFileMeta> allFiles = listVaultFilesCached(startRoot, reqId);
+        if (allFiles == null) {
+            return "{\"cancelled\":true,\"root\":\"" + jsonEscape(startRoot) + "\",\"files\":[]}";
         }
 
         java.util.List<org.json.JSONObject> matchedFiles = new java.util.ArrayList<>();
-        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
-        stack.push(startRoot);
-        int filesScanned = 0;
         int totalStoredHits = 0;
+        int qLen = q.length();
 
-        while (!stack.isEmpty() && filesScanned < 400 && totalStoredHits < limit) {
-            String dir = stack.pop();
-            try {
-                org.json.JSONObject listing = new org.json.JSONObject(listDirJson(dir));
-                if (listing.has("error")) continue;
-                org.json.JSONArray files = listing.optJSONArray("files");
-                if (files != null) {
-                    for (int i = 0; i < files.length() && filesScanned < 400 && totalStoredHits < limit; i++) {
-                        org.json.JSONObject f = files.getJSONObject(i);
-                        String filePath = f.optString("path", "");
-                        String fileName = f.optString("name", "");
-                        if (filePath.isEmpty()) continue;
-                        filesScanned++;
-                        String text;
-                        try {
-                            text = readUriText(Uri.parse(filePath));
-                        } catch (Throwable ignored) {
-                            continue;
+        for (int fi = 0; fi < allFiles.size() && totalStoredHits < limit; fi++) {
+            if (reqId > 0 && latestSearchReqId.get() != reqId) {
+                return "{\"cancelled\":true,\"root\":\"" + jsonEscape(startRoot) + "\",\"files\":[]}";
+            }
+            CachedFileMeta meta = allFiles.get(fi);
+            if (meta.size > 2L * 1024L * 1024L) continue;
+
+            CachedNote cached = searchTextCache.get(meta.path);
+            String text;
+            if (cached != null && meta.modified > 0 && cached.modified == meta.modified && cached.size == meta.size) {
+                text = cached.text;
+            } else {
+                try {
+                    text = readUriText(Uri.parse(meta.path));
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (text.length() <= 2_000_000) {
+                    if (searchTextCache.size() > 400) searchTextCache.clear();
+                    searchTextCache.put(meta.path, new CachedNote(meta.modified, meta.size, text));
+                }
+            }
+
+            if (fastLiteral) {
+                if (findLiteralInStr(text, q, 0, caseSensitive) < 0) continue;
+            } else {
+                if (!pat.matcher(text).find()) continue;
+            }
+
+            org.json.JSONArray hits = new org.json.JSONArray();
+            int fileTotal = 0;
+            int lineStart = 0;
+            int li = 0;
+            int textLen = text.length();
+            while (lineStart <= textLen) {
+                int nl = text.indexOf('\n', lineStart);
+                int rawEnd = nl >= 0 ? nl : textLen;
+                int lineEnd = (rawEnd > lineStart && text.charAt(rawEnd - 1) == '\r') ? rawEnd - 1 : rawEnd;
+                String lineStr = text.substring(lineStart, lineEnd);
+
+                if (fastLiteral) {
+                    int from = 0;
+                    while (from <= lineStr.length() - qLen) {
+                        int pos = findLiteralInStr(lineStr, q, from, caseSensitive);
+                        if (pos < 0) break;
+                        int end = pos + qLen;
+                        fileTotal++;
+                        if (hits.length() < perFile && totalStoredHits < limit) {
+                            int bStart = Math.max(0, pos - 60);
+                            int aEnd = Math.min(lineStr.length(), end + 60);
+                            org.json.JSONObject hit = new org.json.JSONObject();
+                            try {
+                                hit.put("line", li);
+                                hit.put("col", pos);
+                                hit.put("before", lineStr.substring(bStart, pos));
+                                hit.put("matched", lineStr.substring(pos, end));
+                                hit.put("after", lineStr.substring(end, aEnd));
+                                hits.put(hit);
+                                totalStoredHits++;
+                            } catch (Throwable ignored) {}
                         }
-                        String[] lines = text.split("\r?\n", -1);
-                        org.json.JSONArray hits = new org.json.JSONArray();
-                        int fileTotal = 0;
-                        for (int li = 0; li < lines.length; li++) {
-                            String lineStr = lines[li];
-                            java.util.regex.Matcher m = pat.matcher(lineStr);
-                            while (m.find()) {
-                                fileTotal++;
-                                if (hits.length() < perFile && totalStoredHits < limit) {
-                                    int start = m.start();
-                                    int end = m.end();
-                                    int bStart = Math.max(0, start - 60);
-                                    int aEnd = Math.min(lineStr.length(), end + 60);
-                                    org.json.JSONObject hit = new org.json.JSONObject();
-                                    hit.put("line", li);
-                                    hit.put("col", start);
-                                    hit.put("before", lineStr.substring(bStart, start));
-                                    hit.put("matched", lineStr.substring(start, end));
-                                    hit.put("after", lineStr.substring(end, aEnd));
-                                    hits.put(hit);
-                                    totalStoredHits++;
-                                }
-                                if (m.end() == m.start()) break;
-                            }
+                        from = end;
+                    }
+                } else {
+                    java.util.regex.Matcher m = pat.matcher(lineStr);
+                    while (m.find()) {
+                        fileTotal++;
+                        if (hits.length() < perFile && totalStoredHits < limit) {
+                            int start = m.start();
+                            int end = m.end();
+                            int bStart = Math.max(0, start - 60);
+                            int aEnd = Math.min(lineStr.length(), end + 60);
+                            org.json.JSONObject hit = new org.json.JSONObject();
+                            try {
+                                hit.put("line", li);
+                                hit.put("col", start);
+                                hit.put("before", lineStr.substring(bStart, start));
+                                hit.put("matched", lineStr.substring(start, end));
+                                hit.put("after", lineStr.substring(end, aEnd));
+                                hits.put(hit);
+                                totalStoredHits++;
+                            } catch (Throwable ignored) {}
                         }
-                        if (fileTotal > 0) {
-                            org.json.JSONObject entry = new org.json.JSONObject();
-                            entry.put("path", filePath);
-                            entry.put("name", fileName);
-                            entry.put("hits", hits);
-                            entry.put("total", fileTotal);
-                            entry.put("truncated", fileTotal > perFile);
-                            matchedFiles.add(entry);
-                        }
+                        if (m.end() == m.start()) break;
                     }
                 }
-                org.json.JSONArray dirs = listing.optJSONArray("dirs");
-                if (dirs != null) {
-                    for (int i = dirs.length() - 1; i >= 0; i--) {
-                        org.json.JSONObject d = dirs.getJSONObject(i);
-                        String dName = d.optString("name", "");
-                        String dPath = d.optString("path", "");
-                        if (dPath.isEmpty() || dName.startsWith(".") || "assets".equalsIgnoreCase(dName)) {
-                            continue;
-                        }
-                        stack.push(dPath);
-                    }
-                }
-            } catch (Throwable ignored) {
+                if (nl < 0) break;
+                lineStart = nl + 1;
+                li++;
+            }
+
+            if (fileTotal > 0) {
+                try {
+                    org.json.JSONObject entry = new org.json.JSONObject();
+                    entry.put("path", meta.path);
+                    entry.put("name", meta.name);
+                    entry.put("hits", hits);
+                    entry.put("total", fileTotal);
+                    entry.put("truncated", fileTotal > perFile);
+                    matchedFiles.add(entry);
+                } catch (Throwable ignored) {}
             }
         }
 
@@ -1382,23 +1550,65 @@ public class MainActivity extends Activity {
                     String dir = bodyJson != null ? bodyJson.optString("dir", "") : "";
                     String name = bodyJson != null ? bodyJson.optString("name", "") : "";
                     boolean isDir = bodyJson != null && "dir".equals(bodyJson.optString("kind", ""));
+                    invalidateSearchCache(null);
                     return createTreeItemJson(dir, name, isDir);
                 }
                 if ("/api/fs/rename".equals(path)) {
                     String name = bodyJson != null ? bodyJson.optString("name", "") : "";
+                    invalidateSearchCache(null);
                     return renameTreeItemJson(docPath, name);
                 }
                 if ("/api/fs/delete".equals(path)) {
+                    invalidateSearchCache(null);
                     return deleteTreeItemJson(docPath);
                 }
                 if ("/api/fs/move".equals(path)) {
                     String dir = bodyJson != null ? bodyJson.optString("dir", "") : "";
+                    invalidateSearchCache(null);
                     return moveTreeItemJson(docPath, dir);
                 }
                 return nativeApi(method, path, body == null ? "" : body);
             } catch (Throwable t) {
                 return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
             }
+        }
+
+        @JavascriptInterface
+        public void searchAllAsync(final int reqId, final String bodyStr) {
+            latestSearchReqId.set(reqId);
+            searchExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (latestSearchReqId.get() != reqId || !alive()) return;
+                    String res;
+                    try {
+                        org.json.JSONObject b = (bodyStr != null && !bodyStr.isEmpty())
+                                ? new org.json.JSONObject(bodyStr)
+                                : new org.json.JSONObject();
+                        String searchRoot = b.optString("root", "");
+                        if (searchRoot.startsWith("content://") || !treeRoot().isEmpty()) {
+                            res = searchAllJson(b, reqId);
+                        } else {
+                            res = nativeApi("POST", "/api/search/all", bodyStr == null ? "{}" : bodyStr);
+                        }
+                    } catch (Throwable t) {
+                        res = "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+                    }
+                    if (latestSearchReqId.get() != reqId || !alive()) return;
+                    final String finalRes = res;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (webView != null && alive() && latestSearchReqId.get() == reqId) {
+                                webView.evaluateJavascript(
+                                        "window.__mdrsSearchAllResult && window.__mdrsSearchAllResult("
+                                                + reqId + "," + org.json.JSONObject.quote(finalRes) + ")",
+                                        null);
+                            }
+                        }
+                    });
+                }
+            });
         }
 
         @JavascriptInterface
@@ -1715,6 +1925,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        searchExecutor.shutdownNow();
         UpdateDownloadService.setListener(null);
         WebView view = webView;
         webView = null;

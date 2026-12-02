@@ -6,6 +6,14 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.39 — 全库搜索不再卡、文件面板与按钮回弹
+
+- **全库搜索性能**（Android）：`searchAllAsync` 移到后台单线程 + 请求序号取消（输入新词即中止旧任务）；SAF 目录列表缓存 12 秒、正文按 `modified+size` 缓存（上限 400 条 / 单文件 2MB，写/新建/重命名/删除/移动时失效）；普通关键词改用零正则子串预扫，未命中文件不再分行
+- **前端**：全库输入防抖 240ms、当前文档 90ms，`compositionstart/end` 保护中文拼音输入；`searchReqSeq` 屏蔽乱序结果；结果列表用 `DocumentFragment` 批量挂载
+- **拖拽胶囊残留**：长按门槛 460ms、容差 8px，且**只有长按后实际移动 >10px 才生成胶囊**；`begin()` 先清理旧状态，并监听滚动/多指/contextmenu/touchend/cancel，切换标签或收起侧栏时强制 `stopTreeDrag()`
+- **文件工具栏吸顶**：`#panel-files` 改纵向 Flex，筛选/排序/新建/打开文件夹固定顶部，目录树独立滚动
+- **按钮"按下去弹不起来"**：移除 `:focus` 下对 `box-shadow` 的清空覆盖（保留 `outline:none`），hover 规则收进 `@media (hover: hover)`，触摸后立即回弹
+- **墨刻细节**：侧栏标签加 2px 墨线底分割；`.files-tools` 与筛选框统一墨线；按钮间距 8px / 快捷栏 6px 避免硬影粘连；手机全屏设置去掉最外圈多余边框，`drag-ghost` 加墨刻方框硬影
 ## 1.8.38 — 公式与图片修复、五套界面风格、禁止双指缩放
 
 - **行内公式**：`$…$` 在列表/引用/段落内也能识别（新增 `SpanKind::MathDisplay`），编辑器与 PDF/HTML 导出都以 KaTeX 展示模式居中渲染

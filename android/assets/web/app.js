@@ -79,7 +79,10 @@
     sidebar.className = sidebar.className.indexOf("is-hidden") >= 0 ? "" : "is-hidden";
     syncBackdrop();
   }
+  var stopTreeDrag = function () {};
+
   function closeSidebarOnMobile() {
+    stopTreeDrag();
     if (window.innerWidth <= 768 && sidebar.className.indexOf("is-hidden") < 0) {
       sidebar.className = "is-hidden";
       syncBackdrop();
@@ -2645,16 +2648,22 @@
     return "…" + tail;
   }
 
+  var searchDebounceTimer = 0;
+  var searchReqSeq = 0;
+  var searchComposing = false;
+
   /// Results grouped by file: name, then its matching lines.
   function renderAllResults(r) {
-    resultsEl.replaceChildren();
+    if (!r || r.cancelled) return;
     if (!r || r.error) {
+      resultsEl.replaceChildren();
       setSearchSummary("");
       resultsEl.appendChild(el("div", "search-empty", (r && r.error) || "搜索失败"));
       return;
     }
     var files = r.files || [];
     if (!files.length) {
+      resultsEl.replaceChildren();
       setSearchSummary("0 处匹配");
       resultsEl.appendChild(el("div", "search-empty", "没有找到匹配结果"));
       return;
@@ -2662,18 +2671,19 @@
     var totalHits = 0;
     files.forEach(function (f) { totalHits += Number(f.total) || (f.hits ? f.hits.length : 0); });
     setSearchSummary(files.length + " 个文件 · 共 " + totalHits + " 处匹配");
+    var frag = document.createDocumentFragment();
     var rootLabel = readablePath(r.root || "") || (r.root || "");
     if (rootLabel) {
       var where = el("div", "search-root", "搜索范围：" + rootLabel);
       where.title = r.root || "";
-      resultsEl.appendChild(where);
+      frag.appendChild(where);
     }
     files.forEach(function (f) {
       var head = el("div", "result-file");
       head.title = f.path;
       head.appendChild(el("span", "result-file-name", f.name));
       head.appendChild(el("span", "result-file-count", f.truncated ? f.total + "+" : String(f.total)));
-      resultsEl.appendChild(head);
+      frag.appendChild(head);
       f.hits.forEach(function (h) {
         var btn = el("button", "result result-in-file");
         btn.appendChild(el("span", "ln", String(h.line + 1)));
@@ -2691,13 +2701,45 @@
         btn.setAttribute("data-path", f.path);
         btn.setAttribute("data-line", String(h.line));
         btn.setAttribute("data-col", String(h.col));
-        resultsEl.appendChild(btn);
+        frag.appendChild(btn);
       });
     });
+    resultsEl.replaceChildren(frag);
+  }
+
+  window.__mdrsSearchAllResult = function (reqId, jsonText) {
+    if (reqId !== searchReqSeq) return;
+    try {
+      var parsed = typeof jsonText === "string" ? JSON.parse(jsonText) : jsonText;
+      renderAllResults(parsed);
+    } catch (e) {
+      renderAllResults({ error: "搜索结果解析失败" });
+    }
+  };
+
+  function scheduleSearchPanel() {
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = 0;
+    }
+    if (!qInput.value) {
+      searchPanel();
+      return;
+    }
+    var delay = searchScope === "all" ? 240 : 90;
+    searchDebounceTimer = setTimeout(function () {
+      searchDebounceTimer = 0;
+      searchPanel();
+    }, delay);
   }
 
   function searchPanel() {
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = 0;
+    }
     syncSearchClearBtn();
+    var seq = ++searchReqSeq;
     var q = qInput.value;
     if (!q) {
       setSearchSummary("");
@@ -2716,18 +2758,27 @@
       body.limit = 200;
       body.perFile = 5;
       setSearchSummary("正在全库搜索…");
-      api("/api/search/all", body).then(renderAllResults);
+      if (nativeBridge && typeof nativeBridge.searchAllAsync === "function") {
+        nativeBridge.searchAllAsync(seq, JSON.stringify(body));
+        return;
+      }
+      api("/api/search/all", body).then(function (r) {
+        if (seq !== searchReqSeq) return;
+        renderAllResults(r);
+      });
       return;
     }
     api("/api/search", body).then(function (r) {
-      resultsEl.replaceChildren();
+      if (seq !== searchReqSeq) return;
       if (!r || r.error) {
+        resultsEl.replaceChildren();
         setSearchSummary("");
         resultsEl.appendChild(el("div", "search-empty", (r && r.error) || "搜索失败"));
         return;
       }
       var hits = r.hits || [];
       setSearchSummary(hits.length ? ("共 " + hits.length + " 处匹配") : "0 处匹配");
+      var frag = document.createDocumentFragment();
       for (var i = 0; i < hits.length; i++) {
         var h = hits[i];
         var btn = el("button", "result");
@@ -2739,9 +2790,10 @@
         btn.appendChild(text);
         btn.setAttribute("data-line", String(h.line));
         btn.setAttribute("data-col", String(h.col));
-        resultsEl.appendChild(btn);
+        frag.appendChild(btn);
       }
-      if (!hits.length) resultsEl.appendChild(el("div", "search-empty", "没有找到匹配结果"));
+      if (!hits.length) frag.appendChild(el("div", "search-empty", "没有找到匹配结果"));
+      resultsEl.replaceChildren(frag);
     });
   }
 
@@ -2767,6 +2819,7 @@
   }
 
   function openPanel(which) {
+    stopTreeDrag();
     var tabs = document.querySelectorAll(".tab");
     for (var i = 0; i < tabs.length; i++) {
       var on = tabs[i].getAttribute("data-panel") === which;
@@ -4750,9 +4803,23 @@
     else jumpTo(line, col);
   });
 
-  qInput.addEventListener("input", searchPanel);
+  qInput.addEventListener("compositionstart", function () { searchComposing = true; });
+  qInput.addEventListener("compositionend", function () {
+    searchComposing = false;
+    scheduleSearchPanel();
+  });
+  qInput.addEventListener("input", function () {
+    syncSearchClearBtn();
+    if (searchComposing) return;
+    scheduleSearchPanel();
+  });
   if (searchClearBtn) {
     searchClearBtn.addEventListener("click", function () {
+      if (searchDebounceTimer) {
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = 0;
+      }
+      searchReqSeq++;
       qInput.value = "";
       syncSearchClearBtn();
       setSearchSummary("");
@@ -4969,18 +5036,18 @@
     });
   }
 
-  // The phone has no HTML5 drag: press a row for ~320 ms, then move it over a
-  // folder and release. Touch events drive this, not pointer events — Android
-  // cancels the pointer stream as soon as it claims the gesture for its own
-  // long-press/selection, which is why the pointer version never got off the
-  // ground on a real device. touchmove keeps flowing while a drag is carried,
-  // and preventDefault there also stops the drawer from scrolling.
+  // The phone has no HTML5 drag: press a row for ~460 ms, then drag it onto a
+  // folder and release. The floating chip is only created once the finger moves
+  // at least DRAG_MOVE px, and scroll/cancel/blur/tab-switch listeners always
+  // purge any lingering chip in capture phase.
   (function installTouchDrag() {
     if (!filesRoot) return;
-    var HOLD = 320;      // must beat the browser's ~500 ms long press
-    var SLOP = 14;       // a finger wobbles; do not read that as scrolling
+    var HOLD = 460;
+    var SLOP = 8;
+    var DRAG_MOVE = 10;
     var timer = 0;
     var drag = null;
+    var filesPanel = document.getElementById("panel-files");
 
     function clearMarks() {
       var nodes = filesRoot.querySelectorAll(".is-dragging, .is-drop-target");
@@ -4991,9 +5058,6 @@
       clearTimeout(timer);
       timer = 0;
       cancelHoverOpen();
-      // remove every chip, not just the tracked one: a gesture that ends in a
-      // way we did not see (system cancel, backgrounded tab) must not leave one
-      // stuck on the screen
       var chips = document.querySelectorAll(".drag-ghost");
       for (var i = 0; i < chips.length; i++) {
         if (chips[i].parentNode) chips[i].parentNode.removeChild(chips[i]);
@@ -5003,15 +5067,13 @@
       drag = null;
     }
 
+    stopTreeDrag = stop;
+
     function begin(x, y, row, path) {
-      var ghost = el("div", "drag-ghost", row.textContent.trim());
-      ghost.style.left = x + "px";
-      ghost.style.top = y + "px";
-      document.body.appendChild(ghost);
-      drag = { path: path, ghost: ghost, row: row };
+      stop();
+      drag = { path: path, row: row, startX: x, startY: y, ghost: null, moved: false };
       touchHoldAt = Date.now();
       row.classList.add("is-dragging");
-      document.body.classList.add("is-tree-dragging");
       if (navigator.vibrate) {
         try { navigator.vibrate(12); } catch (e) {}
       }
@@ -5021,23 +5083,32 @@
       if (!drag) return;
       var moving = drag.path;
       var row = drag.row;
-      var x = point ? point.clientX : 0;
-      var y = point ? point.clientY : 0;
+      var moved = drag.moved;
+      var x = point ? point.clientX : drag.startX;
+      var y = point ? point.clientY : drag.startY;
       var dir = "";
       try {
-        var hit = point ? document.elementFromPoint(x, y) : null;
-        dir = dirOfDropNode(hit);
+        if (moved && point) {
+          var hit = document.elementFromPoint(x, y);
+          dir = dirOfDropNode(hit);
+        }
       } catch (e) {
         dir = "";
       } finally {
-        stop();   // never leave the chip behind, even if the hit test blew up
+        stop();
       }
-      if (dir) { moveEntryTo(moving, dir); return; }
+      if (moved) {
+        if (dir) moveEntryTo(moving, dir);
+        return;
+      }
       if (point && row) showTreeMenu(x, y, row);
     }
 
     filesRoot.addEventListener("touchstart", function (ev) {
-      if (ev.touches.length !== 1) return;
+      if (ev.touches.length !== 1) {
+        stop();
+        return;
+      }
       if (ev.target.closest && ev.target.closest(".tree-act")) return;
       var row = ev.target.closest && ev.target.closest(".tree-row");
       if (!row) return;
@@ -5045,26 +5116,34 @@
       if (!path) return;
       var t = ev.touches[0];
       var sx = t.clientX, sy = t.clientY;
-      var still = true;              // false once the finger lifts
+      var still = true;
       clearTimeout(timer);
       timer = setTimeout(function () {
         timer = 0;
-        if (!still) return;          // a tap is not a hold
+        if (!still) return;
         begin(sx, sy, row, path);
       }, HOLD);
       var cancelOnMove = function (mv) {
+        if (mv.touches && mv.touches.length !== 1) {
+          still = false;
+          clearTimeout(timer);
+          timer = 0;
+          filesRoot.removeEventListener("touchmove", cancelOnMove);
+          return;
+        }
         var p = mv.touches && mv.touches[0];
         if (!p) return;
         if (Math.abs(p.clientX - sx) > SLOP || Math.abs(p.clientY - sy) > SLOP) {
+          still = false;
           clearTimeout(timer);
           timer = 0;
           filesRoot.removeEventListener("touchmove", cancelOnMove);
         }
       };
-      filesRoot.addEventListener("touchmove", cancelOnMove);
+      filesRoot.addEventListener("touchmove", cancelOnMove, { passive: true });
       filesRoot.addEventListener("touchend", function up() {
         still = false;
-        clearTimeout(timer);         // lifting before HOLD means "tap", not "drag"
+        clearTimeout(timer);
         timer = 0;
         filesRoot.removeEventListener("touchmove", cancelOnMove);
         filesRoot.removeEventListener("touchend", up);
@@ -5078,27 +5157,67 @@
       }, { once: true });
     }, { passive: true });
 
+    var onScrollAbort = function () {
+      clearTimeout(timer);
+      timer = 0;
+      if (drag && !drag.moved) stop();
+    };
+    filesRoot.addEventListener("scroll", onScrollAbort, { passive: true, capture: true });
+    if (filesPanel) filesPanel.addEventListener("scroll", onScrollAbort, { passive: true, capture: true });
+
+    filesRoot.addEventListener("contextmenu", function (ev) {
+      clearTimeout(timer);
+      timer = 0;
+      if (drag) stop();
+      var row = ev.target.closest && ev.target.closest(".tree-row");
+      if (row) {
+        ev.preventDefault();
+        showTreeMenu(ev.clientX, ev.clientY, row);
+      }
+    });
+
     document.addEventListener("touchmove", function (ev) {
       if (!drag) return;
-      if (ev.cancelable) ev.preventDefault();   // keep the drawer still
+      if (ev.touches && ev.touches.length !== 1) {
+        stop();
+        return;
+      }
       var p = ev.touches && ev.touches[0];
       if (!p) return;
-      drag.ghost.style.left = p.clientX + "px";
-      drag.ghost.style.top = p.clientY + "px";
+      if (!drag.moved) {
+        var dx = p.clientX - drag.startX;
+        var dy = p.clientY - drag.startY;
+        if ((dx * dx + dy * dy) < (DRAG_MOVE * DRAG_MOVE)) return;
+        drag.moved = true;
+        var labelEl = drag.row.querySelector(".tree-name");
+        var label = labelEl ? labelEl.textContent.trim() : drag.row.textContent.trim();
+        var ghost = el("div", "drag-ghost", label);
+        document.body.appendChild(ghost);
+        drag.ghost = ghost;
+        document.body.classList.add("is-tree-dragging");
+      }
+      if (ev.cancelable) ev.preventDefault();
+      if (drag.ghost) {
+        drag.ghost.style.left = p.clientX + "px";
+        drag.ghost.style.top = p.clientY + "px";
+      }
       var hit = document.elementFromPoint(p.clientX, p.clientY);
       markDropTarget(hit);
       scheduleHoverOpen(hit);
     }, { passive: false });
 
-    document.addEventListener("touchend", function (ev) {
+    window.addEventListener("touchend", function (ev) {
       finish(ev.changedTouches && ev.changedTouches[0]);
-    });
+    }, { capture: true });
 
-    document.addEventListener("touchcancel", function (ev) {
-      finish(ev.changedTouches && ev.changedTouches[0]);
-    });
+    window.addEventListener("touchcancel", function () {
+      stop();
+    }, { capture: true });
 
-    // leaving the app mid-drag must not leave a chip floating on top
+    window.addEventListener("pointercancel", function () {
+      stop();
+    }, { capture: true });
+
     document.addEventListener("visibilitychange", stop);
     window.addEventListener("blur", stop);
   })();
