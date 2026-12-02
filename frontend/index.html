@@ -205,7 +205,7 @@
             <button class="set-row set-nav" type="button" data-page="appearance" data-title="外观">
               <div>
                 <div class="set-lab">外观</div>
-                <div class="set-sub">主题配色、字体与字号</div>
+                <div class="set-sub">主题风格、配色与字体</div>
               </div>
               <div class="set-val"><span id="val-appearance">跟随系统 · 纸张</span><span class="set-chev">›</span></div>
             </button>
@@ -267,56 +267,7 @@
       <!-- 二级页 -->
       <div id="set-page-appearance" class="set-scroll set-page is-hidden">
         <div class="set-group">
-          <div class="set-glabel">界面风格</div>
-          <div class="set-card">
-            <div class="uistyle-list" id="ui-style-modes" role="radiogroup" aria-label="界面风格">
-              <button type="button" class="uistyle-item is-on" data-ui-style="classic" aria-checked="true">
-                <span class="uistyle-ico ico-classic" aria-hidden="true">
-                  <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 9h8M8 13h6"/></svg>
-                </span>
-                <span class="uistyle-info">
-                  <span class="uistyle-title-row">
-                    <span class="uistyle-title">经典留白</span>
-                    <span class="uistyle-tag">默认</span>
-                  </span>
-                  <span class="uistyle-sub">柔和圆角与轻盈留白，专注日常写作</span>
-                </span>
-                <span class="uistyle-radio" aria-hidden="true">✓</span>
-              </button>
-              <button type="button" class="uistyle-item" data-ui-style="manga" aria-checked="false">
-                <span class="uistyle-ico ico-manga" aria-hidden="true">
-                  <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="1"/><path d="M3.5 11.5h17M12.5 11.5v9"/></svg>
-                </span>
-                <span class="uistyle-info">
-                  <span class="uistyle-title-row">
-                    <span class="uistyle-title">墨线分镜</span>
-                    <span class="uistyle-tag">MANGA</span>
-                  </span>
-                  <span class="uistyle-sub">硬朗墨线、纸面方格与偏移硬影</span>
-                </span>
-                <span class="uistyle-radio" aria-hidden="true">✓</span>
-              </button>
-            </div>
-            <div class="set-row accent-row">
-              <div>
-                <div class="set-lab">强调色</div>
-                <div class="set-sub">按钮、开关与高亮主题色</div>
-              </div>
-              <div class="accent-strip">
-                <button type="button" id="btn-accent-auto" class="accent-auto-pill is-on">自动</button>
-                <div class="accent-dots" id="accent-modes" role="radiogroup" aria-label="强调色">
-                  <button type="button" class="accent-dot acc-crimson" data-accent="crimson" title="朱红" aria-label="朱红"><span class="acc-tick">✓</span></button>
-                  <button type="button" class="accent-dot acc-cobalt" data-accent="cobalt" title="钴蓝" aria-label="钴蓝"><span class="acc-tick">✓</span></button>
-                  <button type="button" class="accent-dot acc-amber" data-accent="amber" title="琥珀黄" aria-label="琥珀黄"><span class="acc-tick">✓</span></button>
-                  <button type="button" class="accent-dot acc-teal" data-accent="teal" title="青蓝" aria-label="青蓝"><span class="acc-tick">✓</span></button>
-                  <button type="button" class="accent-dot acc-ink" data-accent="ink" title="纯墨" aria-label="纯墨"><span class="acc-tick">✓</span></button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="set-group">
-          <div class="set-glabel">主题</div>
+          <div class="set-glabel">主题与风格</div>
           <div class="set-card">
             <div class="set-row">
               <div class="set-lab">主题模式</div>
@@ -324,6 +275,57 @@
                 <button type="button" data-theme="system" class="is-on">跟随系统</button>
                 <button type="button" data-theme="light">浅色</button>
                 <button type="button" data-theme="dark">深色</button>
+              </div>
+            </div>
+            <div class="set-row set-row-stack">
+              <div class="set-lab">界面风格</div>
+              <div class="ui-showcase-grid" id="ui-style-modes" role="radiogroup" aria-label="界面风格">
+                <button type="button" class="ui-show-card is-on" data-ui-style="classic" aria-checked="true">
+                  <div class="ui-show-stage stage-classic" aria-hidden="true">
+                    <div class="ms-sheet">
+                      <div class="ms-bar">
+                        <span class="ms-dot"></span>
+                        <span class="ms-pill"></span>
+                      </div>
+                      <div class="ms-body">
+                        <span class="ms-h1"></span>
+                        <span class="ms-quote"></span>
+                        <span class="ms-line"></span>
+                        <span class="ms-cta"></span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="ui-show-foot">
+                    <div class="ui-show-meta">
+                      <span class="ui-show-name">经典</span>
+                      <span class="ui-show-desc">柔和圆角 · 轻盈留白</span>
+                    </div>
+                    <span class="ui-show-check" aria-hidden="true">✓</span>
+                  </div>
+                </button>
+                <button type="button" class="ui-show-card" data-ui-style="inkline" aria-checked="false">
+                  <div class="ui-show-stage stage-inkline" aria-hidden="true">
+                    <div class="ms-sheet">
+                      <div class="ms-bar">
+                        <span class="ms-dot"></span>
+                        <span class="ms-pill"></span>
+                      </div>
+                      <div class="ms-body">
+                        <span class="ms-h1"></span>
+                        <span class="ms-quote"></span>
+                        <span class="ms-line"></span>
+                        <span class="ms-cta"></span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="ui-show-foot">
+                    <div class="ui-show-meta">
+                      <span class="ui-show-name">墨刻</span>
+                      <span class="ui-show-desc">硬朗墨线 · 纸格硬影</span>
+                    </div>
+                    <span class="ui-show-check" aria-hidden="true">✓</span>
+                  </div>
+                </button>
               </div>
             </div>
             <div class="set-row set-row-stack">
@@ -365,6 +367,22 @@
                   </span>
                   <span class="style-name">高对比</span>
                 </button>
+              </div>
+            </div>
+            <div class="set-row accent-row">
+              <div>
+                <div class="set-lab">强调色</div>
+                <div class="set-sub">按钮、开关与高亮主题色</div>
+              </div>
+              <div class="accent-strip">
+                <button type="button" id="btn-accent-auto" class="accent-auto-pill is-on">自动</button>
+                <div class="accent-dots" id="accent-modes" role="radiogroup" aria-label="强调色">
+                  <button type="button" class="accent-dot acc-crimson" data-accent="crimson" title="朱红" aria-label="朱红"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-cobalt" data-accent="cobalt" title="钴蓝" aria-label="钴蓝"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-amber" data-accent="amber" title="琥珀黄" aria-label="琥珀黄"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-teal" data-accent="teal" title="青蓝" aria-label="青蓝"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-ink" data-accent="ink" title="纯墨" aria-label="纯墨"><span class="acc-tick">✓</span></button>
+                </div>
               </div>
             </div>
           </div>

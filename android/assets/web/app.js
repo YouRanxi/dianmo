@@ -6976,7 +6976,7 @@
 
   var STYLE_LABELS = { paper: "纸张", neutral: "中性", ocean: "海洋", contrast: "高对比" };
   var THEME_MODE_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
-  var UI_STYLES = ["classic", "manga"];
+  var UI_STYLES = ["classic", "inkline"];
   var uiStyle = "classic";
   var ACCENT_PRESETS = ["default", "crimson", "cobalt", "amber", "teal", "ink"];
   var accentMode = "default";
@@ -6988,6 +6988,7 @@
 
   function normalizeUiStyle(name) {
     var key = String(name || "").trim().toLowerCase();
+    if (key === "manga") key = "inkline";
     return UI_STYLES.indexOf(key) >= 0 ? key : "classic";
   }
 
@@ -7025,7 +7026,7 @@
     var curStyle = document.documentElement.getAttribute("data-theme-style") || "paper";
     var curTheme = (typeof themeMode === "string" && THEME_MODE_LABELS[themeMode]) ? THEME_MODE_LABELS[themeMode] : "跟随系统";
     var parts = [curTheme];
-    if (uiStyle === "manga") parts.push("MANGA");
+    if (uiStyle === "inkline") parts.push("墨刻");
     parts.push(STYLE_LABELS[curStyle] || "纸张");
     if (accentMode !== "default" && ACCENT_LABELS[accentMode]) parts.push(ACCENT_LABELS[accentMode]);
     elSummary.textContent = parts.join(" · ");
@@ -7034,8 +7035,8 @@
   function applyUiStyle(mode) {
     var s = normalizeUiStyle(mode);
     uiStyle = s;
-    if (s === "manga") {
-      document.documentElement.setAttribute("data-ui-style", "manga");
+    if (s === "inkline") {
+      document.documentElement.setAttribute("data-ui-style", "inkline");
     } else {
       document.documentElement.removeAttribute("data-ui-style");
     }
