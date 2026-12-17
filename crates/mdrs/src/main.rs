@@ -15,7 +15,7 @@ fn usage() -> &'static str {
     "mdrs - a WYSIWYG markdown editor with a Rust core
 
 USAGE:
-    mdrs [FILE]                        start the editor (double-click or drag a .md file onto the exe)
+    mdrs [FILE]                        start the native desktop client
     mdrs serve [FILE] [--port N] [--no-open]
     mdrs render FILE [--out HTML] [--fragment]
     mdrs stats FILE
@@ -49,13 +49,33 @@ fn run_serve(args: &[String]) -> ExitCode {
         i += 1;
     }
     let engine = match &file {
-        Some(p) => match Engine::open(p) {
-            Ok(e) => e,
-            Err(err) => {
-                eprintln!("mdrs: cannot open {}: {}", p.display(), err);
-                Engine::new("")
+        Some(p) => {
+            let open_target = std::fs::canonicalize(p)
+                .map(|c| {
+                    let s = c.display().to_string();
+                    PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s))
+                })
+                .unwrap_or_else(|_| {
+                    if p.is_absolute() {
+                        p.clone()
+                    } else {
+                        std::env::current_dir().unwrap_or_default().join(p)
+                    }
+                });
+            match Engine::open(&open_target) {
+                Ok(e) => e,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let mut e = Engine::new("");
+                    e.set_path_preserving_state(Some(open_target));
+                    e.mark_saved();
+                    e
+                }
+                Err(err) => {
+                    eprintln!("mdrs: cannot open {}: {}", open_target.display(), err);
+                    Engine::new("")
+                }
             }
-        },
+        }
         // First launch: open the welcome note on disk instead of an unnamed
         // buffer, so the sidebar and autosave point at a real file from the
         // start (the note is created once and then treated like any other).
@@ -95,11 +115,30 @@ fn hide_console_window() {
 #[cfg(not(windows))]
 fn hide_console_window() {}
 
+#[cfg(not(target_os = "android"))]
+fn run_desktop(initial: Option<PathBuf>) -> ExitCode {
+    hide_console_window();
+    match mdrs::desktop::run(initial) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("mdrs: desktop client failed: {}", e);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn run_desktop(initial: Option<PathBuf>) -> ExitCode {
+    match initial {
+        Some(p) => run_serve(&[p.display().to_string()]),
+        None => run_serve(&[]),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        hide_console_window();
-        return run_serve(&[]);
+        return run_desktop(None);
     }
     if args[0] == "-h" || args[0] == "--help" {
         print!("{}", usage());
@@ -142,8 +181,11 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let opts = export::ExportOptions { standalone: !fragment, ..Default::default() };
-            let html = export::to_html(&text, &opts);
+            let html = if fragment {
+                export::fragment(&text)
+            } else {
+                server::export_html_with_katex(&text, false)
+            };
             match out {
                 Some(p) => {
                     if let Err(e) = std::fs::write(&p, &html) {
@@ -254,8 +296,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         other => {
-            if !other.starts_with('-') && (PathBuf::from(other).exists() || other.ends_with(".md") || other.ends_with(".markdown") || other.ends_with(".txt")) {
-                return run_serve(&args);
+            if !other.starts_with('-')
+                && (PathBuf::from(other).exists()
+                    || other.ends_with(".md")
+                    || other.ends_with(".markdown")
+                    || other.ends_with(".mdown")
+                    || other.ends_with(".txt"))
+            {
+                return run_desktop(Some(PathBuf::from(other)));
             }
             eprintln!("mdrs: unknown command '{}'\n\n{}", other, usage());
             ExitCode::FAILURE

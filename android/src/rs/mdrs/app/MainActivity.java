@@ -614,9 +614,6 @@ public class MainActivity extends Activity {
             persistPermission(uri, saveFlags == 0
                     ? Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     : saveFlags);
-            currentDocUri = uri;
-            currentDocName = displayNameOf(uri);
-            prefs().edit().putString("lastDocUri", uri.toString()).apply();
             String text = "";
             try {
                 org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
@@ -625,8 +622,14 @@ public class MainActivity extends Activity {
             }
             try {
                 writeUriText(uri, text);
+                currentDocUri = uri;
+                currentDocName = displayNameOf(uri);
+                prefs().edit().putString("lastDocUri", uri.toString()).apply();
                 nativeApi("POST", "/api/mark-saved", "{\"path\":\"" + jsonEscape(uri.toString()) + "\"}");
                 nativeApi("POST", "/api/draft/discard", "{}");
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__mdrsPicked && window.__mdrsPicked()", null);
+                }
                 Toast.makeText(this, "已保存到 " + currentDocName, Toast.LENGTH_SHORT).show();
             } catch (Throwable t) {
                 Toast.makeText(this, "保存失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
@@ -1026,9 +1029,103 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final String[] ATTACHMENT_DIR_NAMES = new String[]{
+            "attachment", "assets", "attachments", "images", "img", "media", "attchment"
+    };
+
     private static boolean isMarkdownName(String name) {
         String n = name.toLowerCase();
         return n.endsWith(".md") || n.endsWith(".markdown") || n.endsWith(".mdown") || n.endsWith(".txt");
+    }
+
+    private static boolean isAttachmentDirName(String name) {
+        if (name == null) return false;
+        for (String d : ATTACHMENT_DIR_NAMES) {
+            if (d.equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
+    private static String decodePercentUtf8(String s) {
+        if (s == null) return "";
+        if (s.indexOf('%') < 0) return s;
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '%' && i + 2 < s.length()) {
+                int hi = Character.digit(s.charAt(i + 1), 16);
+                int lo = Character.digit(s.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi << 4) | lo);
+                    i += 2;
+                    continue;
+                }
+            }
+            byte[] utf = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+            out.write(utf, 0, utf.length);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static String sanitizeSingleSegment(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        while (s.startsWith("/") || s.startsWith("\\")) s = s.substring(1);
+        while (s.endsWith("/") || s.endsWith("\\")) s = s.substring(0, s.length() - 1);
+        if (s.isEmpty() || ".".equals(s) || "..".equals(s)) return null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?'
+                    || c == '"' || c == '<' || c == '>' || c == '|') {
+                return null;
+            }
+        }
+        return s;
+    }
+
+    private static String sanitizeImageStem(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder();
+        String trimmed = raw.trim();
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?'
+                    || c == '"' || c == '<' || c == '>' || c == '|') {
+                sb.append('-');
+            } else {
+                sb.append(c);
+            }
+        }
+        String s = sb.toString();
+        int start = 0;
+        int end = s.length();
+        while (start < end && (s.charAt(start) == ' ' || s.charAt(start) == '.')) start++;
+        while (end > start && (s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '.')) end--;
+        return s.substring(start, end);
+    }
+
+    private String querySafDisplayName(Uri uri) {
+        if (uri == null) return "";
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null) return n;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        String seg = uri.getLastPathSegment();
+        if (seg != null) {
+            int slash = seg.lastIndexOf('/');
+            if (slash >= 0 && slash + 1 < seg.length()) return seg.substring(slash + 1);
+            int colon = seg.lastIndexOf(':');
+            if (colon >= 0 && colon + 1 < seg.length()) return seg.substring(colon + 1);
+            return seg;
+        }
+        return "";
     }
 
     private static String mimeOfName(String name, boolean isDir) {
@@ -1047,8 +1144,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Children of a tree document, shaped like the desktop /api/fs/list reply. */
     private String listDirJson(String path) {
+        return listDirJson(path, false);
+    }
+
+    /** Children of a tree document, shaped like the desktop /api/fs/list reply. */
+    private String listDirJson(String path, boolean includeImages) {
         String tree = treeRoot();
         if (tree.isEmpty()) return "{\"dirs\":[],\"files\":[],\"error\":\"还没有选择文件夹\"}";
         Uri treeDoc = Uri.parse(tree);
@@ -1076,12 +1177,14 @@ public class MainActivity extends Activity {
                 String mime = c.getString(2);
                 boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
                 if (name == null || name.startsWith(".")) continue;
-                if (!isDir && !isMarkdownName(name)) continue;
+                boolean isImg = !isDir && imageMimeOf(name) != null;
+                if (!isDir && !isMarkdownName(name) && !(includeImages && isImg)) continue;
                 org.json.JSONObject o = new org.json.JSONObject();
                 o.put("name", name);
                 o.put("path", DocumentsContract.buildDocumentUriUsingTree(treeDoc, id).toString());
                 o.put("docId", id);
                 o.put("is_dir", isDir);
+                if (isImg) o.put("is_image", true);
                 o.put("size", c.isNull(4) ? 0 : c.getLong(4));
                 o.put("modified", c.isNull(3) ? 0 : c.getLong(3) / 1000);
                 (isDir ? dirs : files).add(o);
@@ -1204,9 +1307,7 @@ public class MainActivity extends Activity {
                     if (name == null || name.startsWith(".")) continue;
                     boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
                     if (isDir) {
-                        if ("assets".equalsIgnoreCase(name)
-                                || "attachments".equalsIgnoreCase(name)
-                                || "images".equalsIgnoreCase(name)) {
+                        if (isAttachmentDirName(name)) {
                             continue;
                         }
                         subDirs.add(DocumentsContract.buildDocumentUriUsingTree(treeDoc, id).toString());
@@ -1462,11 +1563,12 @@ public class MainActivity extends Activity {
                 return "{\"error\":\"路径不在已授权的文件夹内\"}";
             }
             String srcId = DocumentsContract.getDocumentId(src);
-            if (targetId.equals(srcId) || targetId.startsWith(srcId + "/")) {
+            if (isDocIdInsideRoot(srcId, targetId)) {
                 return "{\"error\":\"不能移动到自身或其子目录\"}";
             }
-            int cut = srcId.lastIndexOf('/');
-            String parentId = cut > 0 ? srcId.substring(0, cut) : DocumentsContract.getTreeDocumentId(treeDoc);
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeDoc);
+            String parentId = parentDocIdOfId(rootDocId, srcId);
+            if (parentId == null) parentId = rootDocId;
             if (parentId.equals(targetId)) {
                 org.json.JSONObject out = new org.json.JSONObject();
                 out.put("path", srcPath);
@@ -1475,17 +1577,60 @@ public class MainActivity extends Activity {
             Uri srcParent = DocumentsContract.buildDocumentUriUsingTree(treeDoc, parentId);
             Uri moved = DocumentsContract.moveDocument(getContentResolver(), src, srcParent, target);
             if (moved == null) return "{\"error\":\"移动失败\"}";
-            if (currentDocUri != null && currentDocUri.toString().equals(srcPath)) {
-                currentDocUri = moved;
-                currentDocName = displayNameOf(moved);
-                prefs().edit().putString("lastDocUri", moved.toString()).apply();
-                nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(srcPath) + "\",\"newPath\":\"" + jsonEscape(moved.toString()) + "\"}");
-            }
+            assetUriCache.clear();
+            updateActiveSafAfterRelocate(treeDoc, src, moved, null);
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("path", moved.toString());
             return out.toString();
         } catch (Throwable t) {
             return "{\"error\":\"该位置不支持移动：" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private void updateActiveSafAfterRelocate(Uri treeDoc, Uri oldBase, Uri newBase, String fallbackName) {
+        if (currentDocUri == null) return;
+        if (sameSafDoc(currentDocUri, oldBase)) {
+            String oldStr = currentDocUri.toString();
+            currentDocUri = newBase;
+            String actual = querySafDisplayName(newBase);
+            if (actual != null && !actual.isEmpty()) {
+                currentDocName = actual;
+            } else if (fallbackName != null && !fallbackName.isEmpty()) {
+                currentDocName = fallbackName;
+            } else {
+                currentDocName = displayNameOf(newBase);
+            }
+            prefs().edit().putString("lastDocUri", newBase.toString()).apply();
+            nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(oldStr) + "\",\"newPath\":\"" + jsonEscape(newBase.toString()) + "\"}");
+            return;
+        }
+        if (treeDoc != null && isSafDescendantOrSame(currentDocUri, oldBase)) {
+            String oldStr = currentDocUri.toString();
+            try {
+                String oldBaseId = DocumentsContract.getDocumentId(oldBase);
+                String newBaseId = DocumentsContract.getDocumentId(newBase);
+                String curId = DocumentsContract.getDocumentId(currentDocUri);
+                String suffix = curId.substring(oldBaseId.length());
+                String rebasedId = (newBaseId.endsWith("/") && suffix.startsWith("/"))
+                        ? newBaseId + suffix.substring(1)
+                        : (!newBaseId.endsWith("/") && !suffix.isEmpty() && !suffix.startsWith("/"))
+                                ? newBaseId + "/" + suffix
+                                : newBaseId + suffix;
+                Uri rebased = DocumentsContract.buildDocumentUriUsingTree(treeDoc, rebasedId);
+                String probeName = querySafDisplayName(rebased);
+                if (probeName != null && !probeName.isEmpty()) {
+                    currentDocUri = rebased;
+                    currentDocName = probeName;
+                    prefs().edit().putString("lastDocUri", rebased.toString()).apply();
+                    nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(oldStr) + "\",\"newPath\":\"" + jsonEscape(rebased.toString()) + "\"}");
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+            currentDocUri = null;
+            currentDocName = "";
+            prefs().edit().remove("lastDocUri").apply();
+            nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(oldStr) + "\",\"newPath\":\"\"}");
         }
     }
 
@@ -1499,12 +1644,10 @@ public class MainActivity extends Activity {
             if (!isKnownDocument(uri)) return "{\"error\":\"路径不在已授权的文件夹内\"}";
             Uri renamed = DocumentsContract.renameDocument(getContentResolver(), uri, clean);
             if (renamed == null) return "{\"error\":\"重命名失败\"}";
-            if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
-                currentDocUri = renamed;
-                currentDocName = clean;
-                prefs().edit().putString("lastDocUri", renamed.toString()).apply();
-                nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(targetPath) + "\",\"newPath\":\"" + jsonEscape(renamed.toString()) + "\"}");
-            }
+            String tree = treeRoot();
+            Uri treeDoc = tree.isEmpty() ? null : Uri.parse(tree);
+            updateActiveSafAfterRelocate(treeDoc, uri, renamed, clean);
+            assetUriCache.clear();
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("path", renamed.toString());
             return out.toString();
@@ -1572,6 +1715,10 @@ public class MainActivity extends Activity {
     /// Put a trashed file back next to where it used to live. Returns null on
     /// success, or a message explaining why it could not be restored.
     private String restoreTrashedFile(File trashed) {
+        return restoreTrashedFileWithDir(trashed, null);
+    }
+
+    private String restoreTrashedFileWithDir(File trashed, String[] outDir) {
         File metaFile = new File(androidTrashMetaDir(), trashed.getName() + ".json");
         if (!metaFile.exists()) return "这条记录没有原始位置（可能来自桌面端）";
         try {
@@ -1582,8 +1729,9 @@ public class MainActivity extends Activity {
             if (!isKnownDocument(parent)) return "原目录的授权已失效，请重新选择文件夹";
             String name = meta.optString("name", trashed.getName());
             if (name.isEmpty()) name = "note.md";
-            Uri created = DocumentsContract.createDocument(getContentResolver(), parent,
-                    "text/markdown", name);
+            String mime = imageMimeOf(name);
+            if (mime == null) mime = isMarkdownName(name) ? "text/markdown" : "application/octet-stream";
+            Uri created = DocumentsContract.createDocument(getContentResolver(), parent, mime, name);
             if (created == null) return "无法在原目录创建文件";
             byte[] data = readAllBytes(trashed);
             try (java.io.OutputStream out = getContentResolver().openOutputStream(created)) {
@@ -1592,6 +1740,9 @@ public class MainActivity extends Activity {
             }
             trashed.delete();
             metaFile.delete();
+            assetUriCache.clear();
+            invalidateSearchCache(null);
+            if (outDir != null && outDir.length > 0) outDir[0] = parentRaw;
             return null;
         } catch (Throwable t) {
             return "恢复失败：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
@@ -1631,8 +1782,12 @@ public class MainActivity extends Activity {
         if (trashPath == null || trashPath.isEmpty()) return "{\"error\":\"路径无效\"}";
         File trashed = new File(trashPath);
         if (!trashed.exists()) return "{\"error\":\"回收站里没有这个文件\"}";
-        String problem = restoreTrashedFile(trashed);
+        String[] outDir = new String[1];
+        String problem = restoreTrashedFileWithDir(trashed, outDir);
         if (problem != null) return "{\"error\":\"" + jsonEscape(problem) + "\"}";
+        if (outDir[0] != null && !outDir[0].isEmpty()) {
+            return "{\"ok\":true,\"dir\":\"" + jsonEscape(outDir[0]) + "\"}";
+        }
         return "{\"ok\":true}";
     }
 
@@ -1641,13 +1796,17 @@ public class MainActivity extends Activity {
         try {
             Uri target = Uri.parse(targetPath);
             if (!isKnownDocument(target)) return "{\"error\":\"路径不在已授权的文件夹内\"}";
-            // SAF has no recycle bin: keep a copy first so a mis-tap is
-            // recoverable, exactly like the desktop delete
-            File trashed;
-            try {
-                trashed = trashCopyOf(target, parentOfDocument(target));
-            } catch (Throwable copyError) {
-                return "{\"error\":\"无法移入回收站：" + jsonEscape(String.valueOf(copyError.getMessage())) + "\"}";
+            String mime = querySafMimeType(target);
+            boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+            File trashed = null;
+            if (!isDir) {
+                // SAF has no recycle bin: keep a copy first so a mis-tap is
+                // recoverable, exactly like the desktop delete.
+                try {
+                    trashed = trashCopyOf(target, parentOfDocument(target));
+                } catch (Throwable copyError) {
+                    return "{\"error\":\"无法移入回收站：" + jsonEscape(String.valueOf(copyError.getMessage())) + "\"}";
+                }
             }
             boolean ok;
             try {
@@ -1656,19 +1815,43 @@ public class MainActivity extends Activity {
                 ok = false;
             }
             if (!ok) {
-                trashed.delete();
-                new File(androidTrashMetaDir(), trashed.getName() + ".json").delete();
+                if (trashed != null) {
+                    trashed.delete();
+                    new File(androidTrashMetaDir(), trashed.getName() + ".json").delete();
+                }
                 return "{\"error\":\"删除失败\"}";
             }
-            if (currentDocUri != null && currentDocUri.toString().equals(targetPath)) {
+            assetUriCache.clear();
+            if (currentDocUri != null && isSafDescendantOrSame(currentDocUri, target)) {
+                String oldPath = currentDocUri.toString();
                 currentDocUri = null;
                 currentDocName = "";
                 prefs().edit().remove("lastDocUri").apply();
-                nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(targetPath) + "\",\"newPath\":\"\"}");
+                nativeApi("POST", "/api/repath", "{\"oldPath\":\"" + jsonEscape(oldPath) + "\",\"newPath\":\"\"}");
             }
             return "{\"ok\":true}";
         } catch (Throwable t) {
             return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private void syncCurrentDocFromApiReply(String reply) {
+        if (reply == null || reply.isEmpty()) return;
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(reply);
+            org.json.JSONObject state = obj.optJSONObject("state");
+            if (state == null) return;
+            String p = state.optString("path", "").trim();
+            if (p.startsWith("content://")) {
+                currentDocUri = Uri.parse(p);
+                currentDocName = displayNameOf(currentDocUri);
+                prefs().edit().putString("lastDocUri", currentDocUri.toString()).apply();
+            } else {
+                currentDocUri = null;
+                currentDocName = p.isEmpty() ? "" : new File(p).getName();
+                prefs().edit().remove("lastDocUri").apply();
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -1746,7 +1929,8 @@ public class MainActivity extends Activity {
                     return boot.toString();
                 }
                 if (path.startsWith("/api/fs/list")) {
-                    return listDirJson(docPath);
+                    boolean includeImages = bodyJson != null && bodyJson.optBoolean("includeImages", false);
+                    return listDirJson(docPath, includeImages);
                 }
                 if (path.startsWith("/api/fs/find")) {
                     return findJson(docPath);
@@ -1756,6 +1940,21 @@ public class MainActivity extends Activity {
                     if (searchRoot.startsWith("content://") || !treeRoot().isEmpty()) {
                         return searchAllJson(bodyJson != null ? bodyJson : new org.json.JSONObject());
                     }
+                }
+                if ("/api/assets/refs".equals(path) && !treeRoot().isEmpty()) {
+                    return findImageRefsSafJson(bodyJson != null ? bodyJson : new org.json.JSONObject());
+                }
+                if ("/api/assets/locate".equals(path) && !treeRoot().isEmpty()) {
+                    return locateAssetSafJson(bodyJson != null ? bodyJson : new org.json.JSONObject());
+                }
+                if ("/api/assets/clean".equals(path) && !treeRoot().isEmpty()) {
+                    return cleanAssetsSafJson(bodyJson != null ? bodyJson : new org.json.JSONObject());
+                }
+                if ("/api/image/save-dir".equals(path) && !treeRoot().isEmpty()) {
+                    return resolveSafImageSaveDirJson(bodyJson != null ? bodyJson : new org.json.JSONObject());
+                }
+                if ("/api/image/save".equals(path) && !treeRoot().isEmpty()) {
+                    return saveSafImageJson(bodyJson != null ? bodyJson : new org.json.JSONObject());
                 }
                 if ("/api/fs/create".equals(path) || "/api/fs/new".equals(path)) {
                     String dir = bodyJson != null ? bodyJson.optString("dir", "") : "";
@@ -1767,6 +1966,9 @@ public class MainActivity extends Activity {
                 if ("/api/fs/rename".equals(path)) {
                     String name = bodyJson != null ? bodyJson.optString("name", "") : "";
                     invalidateSearchCache(null);
+                    if (docPath == null || !docPath.startsWith("content://")) {
+                        return nativeApi(method, path, body == null ? "" : body);
+                    }
                     return renameTreeItemJson(docPath, name);
                 }
                 if ("/api/fs/delete".equals(path)) {
@@ -1799,6 +2001,16 @@ public class MainActivity extends Activity {
                     String dir = bodyJson != null ? bodyJson.optString("dir", "") : "";
                     invalidateSearchCache(null);
                     return moveTreeItemJson(docPath, dir);
+                }
+                if ("/api/open".equals(path)
+                        || "/api/new".equals(path)
+                        || "/api/fs/wikilink".equals(path)
+                        || path.startsWith("/api/tab/select")
+                        || path.startsWith("/api/tab/new")
+                        || path.startsWith("/api/tab/close")) {
+                    String res = nativeApi(method, path, body == null ? "" : body);
+                    syncCurrentDocFromApiReply(res);
+                    return res;
                 }
                 return nativeApi(method, path, body == null ? "" : body);
             } catch (Throwable t) {
@@ -2213,19 +2425,31 @@ public class MainActivity extends Activity {
         if (!libLoaded) return;
         synchronized (docWriteLock) {
             String text;
+            String enginePath = "";
             try {
                 org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
                 org.json.JSONObject state = boot.optJSONObject("state");
                 if (state != null && !state.optBoolean("dirty", false)) return;
+                if (state != null) enginePath = state.optString("path", "");
                 text = boot.optString("text", "");
             } catch (Throwable t) {
                 return;
             }
             Uri target = currentDocUri;
             if (target != null) {
-                writeUriText(target, text);
+                try {
+                    writeUriText(target, text);
+                } catch (Throwable writeErr) {
+                    nativeApi("POST", "/api/draft/save", "{}");
+                    if (writeErr instanceof java.io.IOException) {
+                        throw (java.io.IOException) writeErr;
+                    }
+                    throw new java.io.IOException(writeErr);
+                }
             } else {
-                if (!writeFileText(new File(getNotesDir(), currentFileName), text)) {
+                File ownFile = privateWritableFile(enginePath);
+                if (ownFile == null || !writeFileText(ownFile, text)) {
+                    nativeApi("POST", "/api/draft/save", "{}");
                     return;
                 }
             }
@@ -3788,11 +4012,63 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    private boolean isDocIdInsideRoot(String rootDocId, String docId) {
+        if (docId == null || rootDocId == null) return false;
+        if (docId.equals(rootDocId)) return true;
+        if (rootDocId.endsWith(":")) return docId.startsWith(rootDocId);
+        return docId.startsWith(rootDocId + "/");
+    }
+
+    private boolean sameSafDoc(Uri a, Uri b) {
+        if (a == null || b == null) return false;
+        if (a.equals(b)) return true;
+        String authA = a.getAuthority();
+        String authB = b.getAuthority();
+        if (authA != null && authB != null && !authA.equals(authB)) return false;
+        try {
+            String idA = DocumentsContract.getDocumentId(a);
+            String idB = DocumentsContract.getDocumentId(b);
+            return idA != null && idA.equals(idB);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isSafDescendantOrSame(Uri doc, Uri ancestor) {
+        if (doc == null || ancestor == null) return false;
+        if (sameSafDoc(doc, ancestor)) return true;
+        try {
+            String docId = DocumentsContract.getDocumentId(doc);
+            String ancId = DocumentsContract.getDocumentId(ancestor);
+            return isDocIdInsideRoot(ancId, docId);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private String querySafMimeType(Uri uri) {
+        if (uri == null) return "";
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, new String[]{
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+            }, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String m = c.getString(0);
+                return m != null ? m : "";
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return "";
+    }
+
     private String parentDocIdOf(Uri treeDoc, String rootDocId, Uri docUri) {
         if (docUri == null) return null;
         try {
             String docId = DocumentsContract.getDocumentId(docUri);
-            if (docId == null || !docId.startsWith(rootDocId)) return null;
+            if (!isDocIdInsideRoot(rootDocId, docId)) return null;
             int slash = docId.lastIndexOf('/');
             if (slash > rootDocId.length()) {
                 return docId.substring(0, slash);
@@ -3801,7 +4077,7 @@ public class MainActivity extends Activity {
                 int colon = docId.indexOf(':');
                 if (colon >= 0 && slash > colon) {
                     String candidate = docId.substring(0, slash);
-                    if (candidate.startsWith(rootDocId)) return candidate;
+                    if (isDocIdInsideRoot(rootDocId, candidate)) return candidate;
                 }
             }
             return rootDocId;
@@ -3883,13 +4159,31 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    private String parentDocIdOfId(String rootDocId, String docId) {
+        if (docId == null || rootDocId == null || docId.equals(rootDocId) || !isDocIdInsideRoot(rootDocId, docId)) {
+            return null;
+        }
+        int slash = docId.lastIndexOf('/');
+        if (slash > rootDocId.length()) {
+            return docId.substring(0, slash);
+        }
+        return rootDocId;
+    }
+
     private Uri resolveSafAssetUri(String rawPath) {
         String tree = treeRoot();
         if (tree.isEmpty() || rawPath == null) return null;
-        String clean = rawPath.replace('\\', '/').trim();
+        if (rawPath.startsWith("content://")) {
+            Uri u = Uri.parse(rawPath);
+            return isKnownDocument(u) ? u : null;
+        }
+        String decoded = decodePercentUtf8(rawPath);
+        String clean = decoded.replace('\\', '/').trim();
         while (clean.startsWith("/")) clean = clean.substring(1);
-        if (clean.isEmpty() || clean.contains("..")) return null;
-        String[] parts = clean.split("/");
+        while (clean.startsWith("./")) clean = clean.substring(2);
+        if (clean.isEmpty()) return null;
+
+        String[] rawParts = clean.split("/");
         Uri treeDoc = Uri.parse(tree);
         String rootDocId = DocumentsContract.getTreeDocumentId(treeDoc);
         String docParentId = parentDocIdOf(treeDoc, rootDocId, currentDocUri);
@@ -3897,26 +4191,59 @@ public class MainActivity extends Activity {
         Uri cached = assetUriCache.get(cacheKey);
         if (cached != null) return cached;
 
-        Uri found = null;
-        if (docParentId != null) {
-            found = findChildByPath(treeDoc, docParentId, parts);
-            if (found == null && parts.length == 1) {
-                for (String sub : new String[]{"assets", "attachments", "images"}) {
-                    found = findChildByPath(treeDoc, docParentId, new String[]{sub, parts[0]});
+        String startId = docParentId != null ? docParentId : rootDocId;
+        int idx = 0;
+        boolean climbed = false;
+        while (idx < rawParts.length) {
+            if (".".equals(rawParts[idx]) || rawParts[idx].isEmpty()) {
+                idx++;
+            } else if ("..".equals(rawParts[idx])) {
+                String up = parentDocIdOfId(rootDocId, startId);
+                if (up == null) return null;
+                startId = up;
+                climbed = true;
+                idx++;
+            } else {
+                break;
+            }
+        }
+        if (idx >= rawParts.length) return null;
+        String[] parts = new String[rawParts.length - idx];
+        for (int j = 0; j < parts.length; j++) {
+            String seg = rawParts[idx + j];
+            if ("..".equals(seg) || seg.isEmpty()) return null;
+            parts[j] = seg;
+        }
+
+        Uri found = findChildByPath(treeDoc, startId, parts);
+        if (found == null && !climbed && parts.length == 1 && docParentId != null) {
+            for (String sub : ATTACHMENT_DIR_NAMES) {
+                found = findChildByPath(treeDoc, docParentId, new String[]{sub, parts[0]});
+                if (found != null) break;
+            }
+            if (found == null) {
+                String anc = parentDocIdOfId(rootDocId, docParentId);
+                while (anc != null && found == null) {
+                    found = findChildByPath(treeDoc, anc, parts);
                     if (found != null) break;
+                    for (String sub : ATTACHMENT_DIR_NAMES) {
+                        found = findChildByPath(treeDoc, anc, new String[]{sub, parts[0]});
+                        if (found != null) break;
+                    }
+                    anc = parentDocIdOfId(rootDocId, anc);
                 }
             }
         }
-        if (found == null && !rootDocId.equals(docParentId)) {
+        if (found == null && !climbed && !rootDocId.equals(docParentId)) {
             found = findChildByPath(treeDoc, rootDocId, parts);
             if (found == null && parts.length == 1) {
-                for (String sub : new String[]{"assets", "attachments", "images"}) {
+                for (String sub : ATTACHMENT_DIR_NAMES) {
                     found = findChildByPath(treeDoc, rootDocId, new String[]{sub, parts[0]});
                     if (found != null) break;
                 }
             }
         }
-        if (found == null && parts.length == 1) {
+        if (found == null && !climbed && parts.length == 1) {
             found = findImageRecursive(treeDoc, rootDocId, parts[0]);
         }
         if (found != null) {
@@ -3926,12 +4253,52 @@ public class MainActivity extends Activity {
     }
 
     private WebResourceResponse serveLocalAsset(String rawPath) {
-        String mime = imageMimeOf(rawPath);
-        if (mime == null) return null;
-        Uri target = resolveSafAssetUri(rawPath);
-        if (target == null) return null;
+        if (rawPath == null || rawPath.isEmpty()) return null;
+        Uri target = null;
+        File privateFile = null;
+        String mime;
+        if (rawPath.startsWith("content://")) {
+            target = Uri.parse(rawPath);
+            if (!isKnownDocument(target)) return null;
+            String dname = querySafDisplayName(target);
+            mime = imageMimeOf(dname);
+            if (mime == null) {
+                String t = getContentResolver().getType(target);
+                if (t != null && t.startsWith("image/")) mime = t;
+            }
+            if (mime == null) return null;
+        } else {
+            int fragIdx = rawPath.indexOf('#');
+            String noFrag = fragIdx >= 0 ? rawPath.substring(0, fragIdx) : rawPath;
+            int queryIdx = noFrag.indexOf('?');
+            String noQuery = queryIdx >= 0 ? noFrag.substring(0, queryIdx) : noFrag;
+            String decoded = decodePercentUtf8(noQuery).trim();
+            mime = imageMimeOf(decoded);
+            if (mime == null) return null;
+            target = resolveSafAssetUri(decoded);
+            if (target == null) {
+                String rel = decoded.replace('\\', '/');
+                while (rel.startsWith("/")) rel = rel.substring(1);
+                while (rel.startsWith("./")) rel = rel.substring(2);
+                if (!rel.isEmpty() && !rel.contains("..")) {
+                    try {
+                        File notesCanon = getNotesDir().getCanonicalFile();
+                        File candidate = new File(notesCanon, rel).getCanonicalFile();
+                        String rootPrefix = notesCanon.getPath();
+                        if (!rootPrefix.endsWith(File.separator)) rootPrefix = rootPrefix + File.separator;
+                        if (candidate.getPath().startsWith(rootPrefix) && candidate.isFile()) {
+                            privateFile = candidate;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (privateFile == null) return null;
+            }
+        }
         try {
-            java.io.InputStream in = getContentResolver().openInputStream(target);
+            java.io.InputStream in = privateFile != null
+                    ? new java.io.FileInputStream(privateFile)
+                    : getContentResolver().openInputStream(target);
             if (in == null) return null;
             WebResourceResponse resp = new WebResourceResponse(mime, null, in);
             java.util.Map<String, String> headers = new java.util.HashMap<>();
@@ -3944,6 +4311,610 @@ public class MainActivity extends Activity {
             return resp;
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private String findImageRefsSafJson(org.json.JSONObject body) {
+        String rawImg = body != null ? body.optString("path", "").trim() : "";
+        if (rawImg.isEmpty()) return "{\"error\":\"缺少图片路径\"}";
+        String fileName;
+        if (rawImg.startsWith("content://")) {
+            fileName = querySafDisplayName(Uri.parse(rawImg));
+        } else {
+            String dec = decodePercentUtf8(rawImg).replace('\\', '/');
+            int slash = dec.lastIndexOf('/');
+            fileName = slash >= 0 ? dec.substring(slash + 1) : dec;
+        }
+        fileName = fileName.trim();
+        if (fileName.isEmpty()) return "{\"refs\":[]}";
+        final String rawLower = fileName.toLowerCase(java.util.Locale.ROOT);
+        final String decLower = decodePercentUtf8(fileName).toLowerCase(java.util.Locale.ROOT);
+
+        java.util.List<CachedFileMeta> files = listVaultFilesCached(treeRoot(), 0);
+        java.util.List<org.json.JSONObject> hits = new java.util.ArrayList<>();
+        if (files != null) {
+            for (CachedFileMeta meta : files) {
+                if (hits.size() >= 100) break;
+                String text;
+                CachedNote cached = searchTextCache.get(meta.path);
+                if (cached != null && meta.modified > 0 && cached.modified == meta.modified && cached.size == meta.size) {
+                    text = cached.text;
+                } else {
+                    try {
+                        text = readUriText(Uri.parse(meta.path));
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                    if (text.length() <= 256_000) {
+                        searchTextCache.put(meta.path, new CachedNote(meta.modified, meta.size, text));
+                    }
+                }
+                int lineStart = 0;
+                int li = 0;
+                int len = text.length();
+                while (lineStart <= len && hits.size() < 100) {
+                    int nl = text.indexOf('\n', lineStart);
+                    int rawEnd = nl >= 0 ? nl : len;
+                    int lineEnd = (rawEnd > lineStart && text.charAt(rawEnd - 1) == '\r') ? rawEnd - 1 : rawEnd;
+                    String line = text.substring(lineStart, lineEnd);
+                    String lineLower = line.toLowerCase(java.util.Locale.ROOT);
+                    boolean match = lineLower.contains(rawLower)
+                            || (line.indexOf('%') >= 0 && decodePercentUtf8(line).toLowerCase(java.util.Locale.ROOT).contains(decLower));
+                    if (match) {
+                        try {
+                            org.json.JSONObject o = new org.json.JSONObject();
+                            o.put("path", meta.path);
+                            o.put("name", meta.name);
+                            o.put("line", li);
+                            String preview = line.trim();
+                            if (preview.length() > 120) preview = preview.substring(0, 120);
+                            o.put("preview", preview);
+                            hits.add(o);
+                        } catch (Throwable ignored) {}
+                    }
+                    if (nl < 0) break;
+                    lineStart = nl + 1;
+                    li++;
+                }
+            }
+        }
+        try {
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("refs", new org.json.JSONArray(hits));
+            out.put("searchRoot", treeRoot());
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private String locateAssetSafJson(org.json.JSONObject body) {
+        String src = body != null ? body.optString("src", "").trim() : "";
+        Uri resolved = src.isEmpty() ? null : resolveSafAssetUri(src);
+        try {
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("path", resolved != null ? resolved.toString() : "");
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"path\":\"\"}";
+        }
+    }
+
+    private String findChildDirId(Uri treeDoc, String parentId, String dirName) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, parentId);
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(children, new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+            }, null, null, null);
+            while (c != null && c.moveToNext()) {
+                String cid = c.getString(0);
+                String cname = c.getString(1);
+                String cmime = c.getString(2);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cmime) && cname != null && cname.equalsIgnoreCase(dirName)) {
+                    return cid;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
+
+    private String ensureSafChildDirId(Uri treeDoc, String parentId, String dirName) throws Exception {
+        String existing = findChildDirId(treeDoc, parentId, dirName);
+        if (existing != null) return existing;
+        Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeDoc, parentId);
+        Uri created = DocumentsContract.createDocument(
+                getContentResolver(), parentUri, DocumentsContract.Document.MIME_TYPE_DIR, dirName);
+        if (created == null) throw new java.io.IOException("无法创建目录: " + dirName);
+        return DocumentsContract.getDocumentId(created);
+    }
+
+    private void copySafBytes(Uri src, Uri dst) throws java.io.IOException {
+        try (java.io.InputStream in = getContentResolver().openInputStream(src);
+             java.io.OutputStream out = getContentResolver().openOutputStream(dst, "w")) {
+            if (in == null || out == null) throw new java.io.IOException("无法读写图片流");
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
+    private String cleanAssetsSafJson(org.json.JSONObject body) {
+        String tree = treeRoot();
+        if (tree.isEmpty()) return "{\"error\":\"还没有选择文件夹\"}";
+        java.util.List<String> attDirs = new java.util.ArrayList<>();
+        org.json.JSONArray arr = body != null ? body.optJSONArray("attachmentDirs") : null;
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                String raw = arr.optString(i, "").trim();
+                if (raw.isEmpty()) continue;
+                String clean = sanitizeSingleSegment(raw);
+                if (clean == null) return "{\"error\":\"目录名称不合法: " + jsonEscape(raw) + "\"}";
+                boolean dup = false;
+                for (String existing : attDirs) {
+                    if (existing.equalsIgnoreCase(clean)) { dup = true; break; }
+                }
+                if (!dup) attDirs.add(clean);
+            }
+        } else {
+            for (String d : ATTACHMENT_DIR_NAMES) attDirs.add(d);
+        }
+        if (attDirs.isEmpty()) {
+            return "{\"error\":\"请至少保留一个附件目录名称\"}";
+        }
+        String trashDir = null;
+        boolean hasTrashKey = body != null && body.has("trashDir");
+        String rawTrash = hasTrashKey ? body.optString("trashDir", "").trim() : ".trash";
+        boolean permDelete = body != null && body.optBoolean("permanentDelete", false);
+        if (!rawTrash.isEmpty()) {
+            trashDir = sanitizeSingleSegment(rawTrash);
+            if (trashDir == null) return "{\"error\":\"回收目录名称不合法: " + jsonEscape(rawTrash) + "\"}";
+        } else if (!permDelete) {
+            return "{\"error\":\"未设置回收目录，需确认永久删除后才能继续清理\"}";
+        }
+
+        Uri treeDoc = Uri.parse(tree);
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeDoc);
+
+        // Find all matching attachment folders under the authorized SAF tree.
+        java.util.List<String> scanDirIds = new java.util.ArrayList<>();
+        java.util.List<String> scanDirNames = new java.util.ArrayList<>();
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+        stack.push(rootDocId);
+        int dirsVisited = 0;
+        while (!stack.isEmpty() && dirsVisited < 500 && scanDirIds.size() < 256) {
+            String dirId = stack.pop();
+            dirsVisited++;
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, dirId);
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(children, new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                }, null, null, null);
+                while (c != null && c.moveToNext()) {
+                    String cid = c.getString(0);
+                    String cname = c.getString(1);
+                    String cmime = c.getString(2);
+                    if (cname == null || !DocumentsContract.Document.MIME_TYPE_DIR.equals(cmime)) continue;
+                    if (trashDir != null && trashDir.equalsIgnoreCase(cname)) continue;
+                    boolean matchAtt = false;
+                    for (String ad : attDirs) {
+                        if (ad.equalsIgnoreCase(cname)) { matchAtt = true; break; }
+                    }
+                    if (matchAtt) {
+                        scanDirIds.add(cid);
+                        scanDirNames.add(cname);
+                    } else if (!cname.startsWith(".")) {
+                        stack.push(cid);
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) c.close();
+            }
+        }
+
+        if (scanDirIds.isEmpty()) {
+            try {
+                org.json.JSONObject out = new org.json.JSONObject();
+                out.put("removed", new org.json.JSONArray());
+                out.put("scannedDirs", new org.json.JSONArray());
+                out.put("trashDir", trashDir != null ? trashDir : "");
+                out.put("permanentlyDeleted", trashDir == null);
+                out.put("targetPath", "当前文件夹");
+                return out.toString();
+            } catch (Throwable t) {
+                return "{\"removed\":[]}";
+            }
+        }
+
+        // Gather all markdown text across the SAF vault via uncached, uncapped scan
+        // so stale cache or >800 notes never causes live images to be deleted.
+        java.util.List<Uri> mdUris = listAllVaultMarkdownUris(treeDoc, rootDocId);
+        if (mdUris == null) {
+            return "{\"error\":\"扫描笔记失败，已中止清理以防误删\"}";
+        }
+        StringBuilder allMd = new StringBuilder();
+        for (Uri mdUri : mdUris) {
+            try {
+                allMd.append(readUriText(mdUri)).append('\n');
+            } catch (Throwable t) {
+                return "{\"error\":\"读取笔记失败，已中止清理以防误删\"}";
+            }
+        }
+        try {
+            org.json.JSONObject boot = new org.json.JSONObject(nativeApi("GET", "/api/boot", ""));
+            String activeText = boot.optString("text", "");
+            if (!activeText.isEmpty()) {
+                allMd.append(activeText).append('\n');
+            }
+        } catch (Throwable ignored) {
+        }
+        String allMdLower = allMd.toString().toLowerCase(java.util.Locale.ROOT);
+        String allMdDecLower = decodePercentUtf8(allMd.toString()).toLowerCase(java.util.Locale.ROOT);
+
+        long stamp = System.currentTimeMillis() / 1000L;
+        java.util.List<String> removed = new java.util.ArrayList<>();
+        for (int i = 0; i < scanDirIds.size(); i++) {
+            String attId = scanDirIds.get(i);
+            String attName = scanDirNames.get(i);
+            String trashChildId = null;
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, attId);
+            java.util.List<String[]> fileEntries = new java.util.ArrayList<>();
+            java.util.Set<String> existingTrashNames = new java.util.HashSet<>();
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(children, new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                }, null, null, null);
+                while (c != null && c.moveToNext()) {
+                    String cid = c.getString(0);
+                    String cname = c.getString(1);
+                    String cmime = c.getString(2);
+                    if (cname == null) continue;
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cmime)) {
+                        if (trashDir != null && trashDir.equalsIgnoreCase(cname)) {
+                            trashChildId = cid;
+                        }
+                        continue;
+                    }
+                    if (cname.startsWith(".") || imageMimeOf(cname) == null) continue;
+                    fileEntries.add(new String[]{cid, cname, cmime});
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) c.close();
+            }
+
+            if (trashChildId != null) {
+                Uri tChildren = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, trashChildId);
+                Cursor tc = null;
+                try {
+                    tc = getContentResolver().query(tChildren, new String[]{
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+                    }, null, null, null);
+                    while (tc != null && tc.moveToNext()) {
+                        String tn = tc.getString(0);
+                        if (tn != null) existingTrashNames.add(tn.toLowerCase(java.util.Locale.ROOT));
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (tc != null) tc.close();
+                }
+            }
+
+            for (String[] fe : fileEntries) {
+                String fid = fe[0];
+                String fname = fe[1];
+                String fmime = fe[2] != null ? fe[2] : "application/octet-stream";
+                String fl = fname.toLowerCase(java.util.Locale.ROOT);
+                if (allMdLower.contains(fl) || allMdDecLower.contains(fl)) continue;
+                Uri srcUri = DocumentsContract.buildDocumentUriUsingTree(treeDoc, fid);
+                try {
+                    if (trashDir != null) {
+                        if (trashChildId == null) {
+                            trashChildId = ensureSafChildDirId(treeDoc, attId, trashDir);
+                        }
+                        String destName = stamp + "-" + fname;
+                        int seq = 1;
+                        while (existingTrashNames.contains(destName.toLowerCase(java.util.Locale.ROOT))) {
+                            destName = stamp + "-" + seq + "-" + fname;
+                            seq++;
+                        }
+                        existingTrashNames.add(destName.toLowerCase(java.util.Locale.ROOT));
+                        Uri trashUri = DocumentsContract.buildDocumentUriUsingTree(treeDoc, trashChildId);
+                        Uri created = DocumentsContract.createDocument(getContentResolver(), trashUri, fmime, destName);
+                        if (created == null) continue;
+                        try {
+                            copySafBytes(srcUri, created);
+                        } catch (Throwable copyErr) {
+                            try {
+                                DocumentsContract.deleteDocument(getContentResolver(), created);
+                            } catch (Throwable ignored) {}
+                            continue;
+                        }
+                        if (DocumentsContract.deleteDocument(getContentResolver(), srcUri)) {
+                            removed.add(scanDirIds.size() == 1 ? fname : (attName + "/" + fname));
+                        }
+                    } else {
+                        if (DocumentsContract.deleteDocument(getContentResolver(), srcUri)) {
+                            removed.add(scanDirIds.size() == 1 ? fname : (attName + "/" + fname));
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        assetUriCache.clear();
+        try {
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("removed", new org.json.JSONArray(removed));
+            out.put("scannedDirs", new org.json.JSONArray(scanDirNames));
+            out.put("trashDir", trashDir != null ? trashDir : "");
+            out.put("permanentlyDeleted", trashDir == null);
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private java.util.List<Uri> listAllVaultMarkdownUris(Uri treeDoc, String rootDocId) {
+        java.util.List<Uri> out = new java.util.ArrayList<>();
+        java.util.ArrayDeque<String> stack = new java.util.ArrayDeque<>();
+        stack.push(rootDocId);
+        while (!stack.isEmpty()) {
+            String dirId = stack.pop();
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, dirId);
+            java.util.List<String> subDirs = new java.util.ArrayList<>();
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(children, new String[]{
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                }, null, null, null);
+                if (c == null) return null;
+                while (c.moveToNext()) {
+                    String cid = c.getString(0);
+                    String cname = c.getString(1);
+                    String cmime = c.getString(2);
+                    if (cname == null || cname.startsWith(".")) continue;
+                    if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cmime)) {
+                        if (!isAttachmentDirName(cname)) subDirs.add(cid);
+                    } else if (isMarkdownName(cname)) {
+                        out.add(DocumentsContract.buildDocumentUriUsingTree(treeDoc, cid));
+                    }
+                }
+            } catch (Throwable t) {
+                return null;
+            } finally {
+                if (c != null) c.close();
+            }
+            for (int i = subDirs.size() - 1; i >= 0; i--) {
+                stack.push(subDirs.get(i));
+            }
+        }
+        return out;
+    }
+
+    private String computeDocIdRelativePath(String rootDocId, String fromDocId, String toDocId) {
+        if (!isDocIdInsideRoot(rootDocId, fromDocId) || !isDocIdInsideRoot(rootDocId, toDocId)) {
+            return "";
+        }
+        String fSub = fromDocId.substring(rootDocId.length());
+        String tSub = toDocId.substring(rootDocId.length());
+        while (fSub.startsWith("/")) fSub = fSub.substring(1);
+        while (tSub.startsWith("/")) tSub = tSub.substring(1);
+        String[] fp = fSub.isEmpty() ? new String[0] : fSub.split("/");
+        String[] tp = tSub.isEmpty() ? new String[0] : tSub.split("/");
+        int common = 0;
+        while (common < fp.length && common < tp.length && fp[common].equals(tp[common])) {
+            common++;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = common; i < fp.length; i++) {
+            if (sb.length() > 0) sb.append('/');
+            sb.append("..");
+        }
+        for (int i = common; i < tp.length; i++) {
+            if (sb.length() > 0) sb.append('/');
+            sb.append(tp[i]);
+        }
+        return sb.toString();
+    }
+
+    private static final class SafDirTarget {
+        String docId;
+        String displayRel;
+        String pendingSubDir;
+        SafDirTarget(String docId, String displayRel, String pendingSubDir) {
+            this.docId = docId;
+            this.displayRel = displayRel;
+            this.pendingSubDir = pendingSubDir;
+        }
+    }
+
+    private SafDirTarget resolveSafSaveDirTarget(Uri treeDoc, String rootDocId, String docParentId, String saveMode, String saveDir) {
+        String baseId = docParentId != null ? docParentId : rootDocId;
+        if ("vault".equals(saveMode)) {
+            String seg = sanitizeSingleSegment(saveDir);
+            if (seg == null) seg = "attachment";
+            String existing = findChildDirId(treeDoc, rootDocId, seg);
+            String targetId = existing != null ? existing : (rootDocId + "/" + seg);
+            String rel = existing != null
+                    ? computeDocIdRelativePath(rootDocId, baseId, existing)
+                    : computeDocIdRelativePath(rootDocId, baseId, targetId);
+            return new SafDirTarget(existing != null ? existing : rootDocId, rel, existing != null ? null : seg);
+        }
+        if ("sub".equals(saveMode)) {
+            String seg = sanitizeSingleSegment(saveDir);
+            if (seg == null) seg = "assets";
+            String existing = findChildDirId(treeDoc, baseId, seg);
+            return new SafDirTarget(existing != null ? existing : baseId, seg, existing != null ? null : seg);
+        }
+        // "auto": probe current doc folder, then walk ancestors up to rootDocId
+        for (String sub : ATTACHMENT_DIR_NAMES) {
+            String foundId = findChildDirId(treeDoc, baseId, sub);
+            if (foundId != null) {
+                return new SafDirTarget(foundId, sub, null);
+            }
+        }
+        String anc = parentDocIdOfId(rootDocId, baseId);
+        while (anc != null) {
+            for (String sub : ATTACHMENT_DIR_NAMES) {
+                String foundId = findChildDirId(treeDoc, anc, sub);
+                if (foundId != null) {
+                    return new SafDirTarget(foundId, computeDocIdRelativePath(rootDocId, baseId, foundId), null);
+                }
+            }
+            anc = parentDocIdOfId(rootDocId, anc);
+        }
+        String assetsId = findChildDirId(treeDoc, baseId, "assets");
+        return new SafDirTarget(assetsId != null ? assetsId : baseId, "assets", assetsId != null ? null : "assets");
+    }
+
+    private String resolveSafImageSaveDirJson(org.json.JSONObject body) {
+        String tree = treeRoot();
+        if (tree.isEmpty()) return "{\"error\":\"还没有选择文件夹\"}";
+        Uri treeDoc = Uri.parse(tree);
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeDoc);
+        String docParentId = parentDocIdOf(treeDoc, rootDocId, currentDocUri);
+        String saveMode = body != null ? body.optString("saveMode", "auto").trim() : "auto";
+        String saveDir = body != null ? body.optString("saveDir", "").trim() : "";
+        SafDirTarget target = resolveSafSaveDirTarget(treeDoc, rootDocId, docParentId, saveMode, saveDir);
+        String rel = target.displayRel != null ? target.displayRel : "";
+        try {
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("dir", rel.isEmpty() ? "assets" : rel);
+            out.put("relDir", rel);
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
+        }
+    }
+
+    private String saveSafImageJson(org.json.JSONObject body) {
+        String tree = treeRoot();
+        if (tree.isEmpty()) return "{\"error\":\"还没有选择文件夹\"}";
+        String data = body != null ? body.optString("data", "") : "";
+        String rawName = body != null ? body.optString("name", "image.png") : "image.png";
+        String customFileName = body != null ? body.optString("fileName", "").trim() : "";
+        String saveMode = body != null ? body.optString("saveMode", "auto").trim() : "auto";
+        String saveDir = body != null ? body.optString("saveDir", "").trim() : "";
+        String linkStyle = body != null ? body.optString("linkStyle", "markdown").trim() : "markdown";
+
+        int comma = data.indexOf(";base64,");
+        String b64 = comma >= 0 ? data.substring(comma + 8) : data;
+        byte[] bytes;
+        try {
+            bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+        } catch (Throwable t) {
+            return "{\"error\":\"无效的图片数据\"}";
+        }
+        if (bytes == null || bytes.length == 0) return "{\"error\":\"无效的图片数据\"}";
+
+        String ext = "png";
+        String extProbe = !customFileName.isEmpty() ? customFileName : rawName;
+        int dot = extProbe.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < extProbe.length()) {
+            String candidateExt = extProbe.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+            if (imageMimeOf("a." + candidateExt) != null) ext = candidateExt;
+        } else if (!customFileName.isEmpty()) {
+            int rdot = rawName.lastIndexOf('.');
+            if (rdot >= 0 && rdot + 1 < rawName.length()) {
+                String candidateExt = rawName.substring(rdot + 1).toLowerCase(java.util.Locale.ROOT);
+                if (imageMimeOf("a." + candidateExt) != null) ext = candidateExt;
+            }
+        }
+        String mime = imageMimeOf("a." + ext);
+        if (mime == null) mime = "image/png";
+
+        Uri treeDoc = Uri.parse(tree);
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeDoc);
+        String docParentId = parentDocIdOf(treeDoc, rootDocId, currentDocUri);
+        SafDirTarget target = resolveSafSaveDirTarget(treeDoc, rootDocId, docParentId, saveMode, saveDir);
+        try {
+            String dirId = target.docId;
+            if (target.pendingSubDir != null) {
+                dirId = ensureSafChildDirId(treeDoc, dirId, target.pendingSubDir);
+            }
+            java.util.Set<String> existingNames = new java.util.HashSet<>();
+            Uri dirChildren = DocumentsContract.buildChildDocumentsUriUsingTree(treeDoc, dirId);
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(dirChildren, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+                while (c != null && c.moveToNext()) {
+                    String n = c.getString(0);
+                    if (n != null) existingNames.add(n.toLowerCase(java.util.Locale.ROOT));
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) c.close();
+            }
+
+            long ts = System.currentTimeMillis();
+            String finalName;
+            if (!customFileName.isEmpty()) {
+                String rawStem = customFileName;
+                int cdot = customFileName.lastIndexOf('.');
+                if (cdot > 0 && imageMimeOf(customFileName) != null) {
+                    rawStem = customFileName.substring(0, cdot);
+                }
+                String stem = sanitizeImageStem(rawStem);
+                if (stem.isEmpty()) stem = "img-" + ts;
+                finalName = stem + "." + ext;
+                int seq = 1;
+                while (existingNames.contains(finalName.toLowerCase(java.util.Locale.ROOT))) {
+                    finalName = stem + "-" + seq + "." + ext;
+                    seq++;
+                }
+            } else {
+                finalName = "img-" + ts + "." + ext;
+            }
+
+            Uri dirUri = DocumentsContract.buildDocumentUriUsingTree(treeDoc, dirId);
+            Uri created = DocumentsContract.createDocument(getContentResolver(), dirUri, mime, finalName);
+            if (created == null) return "{\"error\":\"保存图片失败\"}";
+            try (java.io.OutputStream out = getContentResolver().openOutputStream(created, "w")) {
+                if (out == null) return "{\"error\":\"无法写入图片文件\"}";
+                out.write(bytes);
+            }
+            String actualName = querySafDisplayName(created);
+            if (actualName != null && !actualName.isEmpty()) {
+                finalName = actualName;
+            }
+            assetUriCache.clear();
+            String relDir = target.displayRel != null ? target.displayRel : "";
+            String relPath = relDir.isEmpty() ? finalName : (relDir + "/" + finalName);
+            String mdUrl = relPath
+                    .replace("%", "%25")
+                    .replace(" ", "%20")
+                    .replace("#", "%23")
+                    .replace("?", "%3F")
+                    .replace("(", "%28")
+                    .replace(")", "%29")
+                    .replace("[", "%5B")
+                    .replace("]", "%5D");
+            boolean isWiki = "wiki".equalsIgnoreCase(linkStyle);
+            String url = isWiki ? finalName : mdUrl;
+            String markdown = isWiki ? ("![[" + finalName + "]]") : ("![](" + mdUrl + ")");
+            org.json.JSONObject out = new org.json.JSONObject();
+            out.put("url", url);
+            out.put("markdown", markdown);
+            out.put("path", created.toString());
+            out.put("dir", relDir.isEmpty() ? finalName : relDir);
+            out.put("fileName", finalName);
+            return out.toString();
+        } catch (Throwable t) {
+            return "{\"error\":\"" + jsonEscape(t.getMessage()) + "\"}";
         }
     }
 

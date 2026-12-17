@@ -10,23 +10,84 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 
 const MD_EXT: [&str; 4] = ["md", "markdown", "mdown", "txt"];
+const IMG_EXT: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"];
+pub const ATTACHMENT_DIR_NAMES: [&str; 7] = [
+    "assets",
+    "attachment",
+    "attachments",
+    "images",
+    "img",
+    "media",
+    "attchment",
+];
 // Hidden entries are skipped separately (see `list_dir`/`find`), so this list
 // only names the visible directories worth ignoring.
 const SKIP_DIRS: [&str; 6] = ["node_modules", "target", ".git", ".trash", "vendor", "dist"];
 const MAX_ENTRIES: usize = 5000;
 
-#[derive(Serialize)]
+/// Format a filesystem path cleanly for display/JSON without Windows `\\?\` verbatim prefixes.
+pub fn clean_display_path(p: &Path) -> String {
+    let s = p.display().to_string();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{}", rest)
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s
+    }
+}
+
+fn is_attachment_dir_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ATTACHMENT_DIR_NAMES.contains(&lower.as_str())
+}
+
+/// Decode `%XX` UTF-8 sequences without altering `+`, so URL-encoded Chinese
+/// or space-containing asset filenames still match on-disk filenames.
+fn percent_decode_str(raw: &str) -> String {
+    if !raw.contains('%') {
+        return raw.to_string();
+    }
+    let mut bytes = Vec::with_capacity(raw.len());
+    let b = raw.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    bytes.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        bytes.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[derive(Debug, Serialize)]
 pub struct Entry {
     pub name: String,
     pub path: String,
     pub is_dir: bool,
     pub size: u64,
     pub modified: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_image: bool,
 }
 
-fn is_markdown(p: &Path) -> bool {
+pub(crate) fn is_markdown(p: &Path) -> bool {
     match p.extension() {
         Some(ext) => MD_EXT.contains(&ext.to_string_lossy().to_lowercase().as_str()),
+        None => false,
+    }
+}
+
+pub fn is_image(p: &Path) -> bool {
+    match p.extension() {
+        Some(ext) => IMG_EXT.contains(&ext.to_string_lossy().to_lowercase().as_str()),
         None => false,
     }
 }
@@ -48,11 +109,18 @@ fn entry_of(path: &Path, is_dir: bool) -> Entry {
         is_dir,
         size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
         modified,
+        is_image: !is_dir && is_image(path),
     }
 }
 
 /// Directories and markdown files directly inside one folder.
 pub fn list_dir(dir: &str) -> Result<(Vec<Entry>, Vec<Entry>), String> {
+    list_dir_with_images(dir, false)
+}
+
+/// Directories and markdown files (plus image assets when `include_images` is true)
+/// directly inside one folder.
+pub fn list_dir_with_images(dir: &str, include_images: bool) -> Result<(Vec<Entry>, Vec<Entry>), String> {
     let base = PathBuf::from(dir);
     if !base.is_dir() {
         return Err(format!("不是文件夹: {}", dir));
@@ -73,7 +141,7 @@ pub fn list_dir(dir: &str) -> Result<(Vec<Entry>, Vec<Entry>), String> {
                 continue;
             }
             dirs.push(entry_of(&path, true));
-        } else if is_markdown(&path) {
+        } else if is_markdown(&path) || (include_images && is_image(&path)) {
             files.push(entry_of(&path, false));
         }
     }
@@ -180,7 +248,11 @@ pub fn rename_file(old_path: &str, new_name: &str) -> Result<PathBuf, String> {
     let parent = src.parent().ok_or_else(|| "无法获取父目录".to_string())?;
     let clean = valid_filename(new_name)?;
     let dst = parent.join(&clean);
-    if dst.exists() && dst != src {
+    let same_target = dst == src
+        || (dst.exists()
+            && std::fs::canonicalize(&dst).ok().as_ref()
+                == std::fs::canonicalize(&src).ok().as_ref());
+    if dst.exists() && !same_target {
         return Err(format!("目标文件已存在: {}", clean));
     }
     std::fs::rename(&src, &dst).map_err(|e| format!("重命名失败: {}", e))?;
@@ -199,6 +271,61 @@ pub fn delete_file(path: &str) -> Result<(), String> {
     std::fs::remove_file(&target).map_err(|e| format!("删除失败: {}", e))
 }
 
+fn find_wikilink_by_stem(dir: &Path, want_stem: &str, depth: usize, seen: &mut usize) -> Option<PathBuf> {
+    if depth > 12 || *seen >= 20_000 {
+        return None;
+    }
+    let rd = std::fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            if is_attachment_dir_name(&name) || SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            if let Some(hit) = find_wikilink_by_stem(&path, want_stem, depth + 1, seen) {
+                return Some(hit);
+            }
+        } else if is_markdown(&path) {
+            *seen += 1;
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if stem == want_stem {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn direct_wikilink_candidate(base: &Path, clean_target: &str) -> Option<PathBuf> {
+    let norm = clean_target.replace('\\', "/");
+    let rel_raw = norm.trim_start_matches('/');
+    let mut candidate = base.to_path_buf();
+    let segs: Vec<&str> = rel_raw.split('/').collect();
+    if segs.is_empty() {
+        return None;
+    }
+    for (idx, seg) in segs.iter().enumerate() {
+        let is_last = idx + 1 == segs.len();
+        if *seg == "." || *seg == ".." || seg.trim().is_empty() {
+            return None;
+        }
+        let clean = if is_last {
+            valid_filename(seg).ok()?
+        } else {
+            sanitize_dir_name(seg).ok()?
+        };
+        candidate.push(clean);
+    }
+    Some(candidate)
+}
+
 /// Resolve or create a `[[WikiLink]]` target inside `root` (or `doc_dir`).
 pub fn resolve_wikilink(root: &str, doc_dir: &Path, target: &str) -> Result<PathBuf, String> {
     let clean_target = target
@@ -212,39 +339,119 @@ pub fn resolve_wikilink(root: &str, doc_dir: &Path, target: &str) -> Result<Path
     if clean_target.is_empty() {
         return Err("链接目标为空".into());
     }
-    let want_stem = clean_target
-        .strip_suffix(".md")
-        .or_else(|| clean_target.strip_suffix(".markdown"))
-        .unwrap_or(clean_target)
-        .to_lowercase();
     let search_root = if !root.trim().is_empty() && Path::new(root).is_dir() {
         PathBuf::from(root)
     } else {
         doc_dir.to_path_buf()
     };
-    let candidates = find(&search_root.display().to_string(), &want_stem, 200);
-    for entry in &candidates {
-        let p = Path::new(&entry.path);
-        let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if stem == want_stem {
-            return Ok(p.to_path_buf());
+    if clean_target.contains('/') || clean_target.contains('\\') {
+        for base in [doc_dir, search_root.as_path()] {
+            if let Some(p) = direct_wikilink_candidate(base, clean_target) {
+                if p.is_file() {
+                    return Ok(p);
+                }
+            }
+        }
+        let create_base = if search_root.is_dir() { &search_root } else { doc_dir };
+        let rel_path = direct_wikilink_candidate(create_base, clean_target)
+            .ok_or_else(|| format!("链接路径不合法: {}", clean_target))?;
+        if rel_path.is_file() {
+            return Ok(rel_path);
+        }
+        if let Some(parent) = rel_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建目录: {}", e))?;
+        }
+        std::fs::write(&rel_path, "").map_err(|e| format!("无法创建笔记: {}", e))?;
+        return Ok(rel_path);
+    }
+
+    if let Some(direct) = direct_wikilink_candidate(doc_dir, clean_target) {
+        if direct.is_file() {
+            return Ok(direct);
         }
     }
-    // Not found: create it in doc_dir (or search_root)
-    create_file(&doc_dir.display().to_string(), clean_target)
-        .or_else(|_| create_file(&search_root.display().to_string(), clean_target))
+    let want_stem = clean_target
+        .strip_suffix(".md")
+        .or_else(|| clean_target.strip_suffix(".markdown"))
+        .unwrap_or(clean_target)
+        .to_lowercase();
+    let mut seen = 0usize;
+    if let Some(hit) = find_wikilink_by_stem(&search_root, &want_stem, 0, &mut seen) {
+        return Ok(hit);
+    }
+    // Not found: create it in doc_dir (or search_root).
+    let base_dir = if doc_dir.is_dir() { doc_dir } else { search_root.as_path() };
+    create_file(&base_dir.display().to_string(), clean_target)
+}
+
+#[derive(Debug, Serialize)]
+pub struct CleanResult {
+    pub removed: Vec<String>,
+    pub scanned_dirs: Vec<String>,
+    pub notes_root: String,
+    pub trash_dir: String,
+    pub permanently_deleted: bool,
+}
+
+#[derive(Default)]
+pub struct CleanOptions<'a> {
+    pub notes_root_hint: Option<&'a Path>,
+    pub attachment_dirs: Option<&'a [String]>,
+    pub trash_dir: Option<&'a str>,
+    pub permanent_delete: bool,
+    pub extra_md_texts: &'a [&'a str],
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImageRef {
+    pub path: String,
+    pub name: String,
+    pub line: usize,
+    pub preview: String,
+}
+
+fn sanitize_dir_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_matches(|c| c == '/' || c == '\\');
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.chars().any(|c| {
+            matches!(
+                c,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+            ) || c.is_control()
+        })
+    {
+        return Err(format!("目录名称不合法: {}", raw.trim()));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn matches_dir_list(name: &str, dirs: &[String]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    dirs.iter().any(|d| d.to_ascii_lowercase() == lower)
+}
+
+fn matches_opt_dir(name: &str, target: Option<&str>) -> bool {
+    target.is_some_and(|t| name.eq_ignore_ascii_case(t))
 }
 
 /// Concatenate every markdown file under `dir` (bounded depth) so a picture
 /// referenced from a note in a sub-folder still counts as used.
-fn collect_referencing_text(dir: &Path, depth: usize, out: &mut String) {
+fn collect_referencing_text(
+    dir: &Path,
+    depth: usize,
+    att_dirs: &[String],
+    skip_default_att: bool,
+    skip_extra: Option<&str>,
+    out: &mut String,
+    file_count: &mut usize,
+) -> Result<(), String> {
     if depth > 8 {
-        return;
+        return Err("笔记目录层级过深，为防止误删已中止清理".to_string());
     }
-    let reader = match std::fs::read_dir(dir) {
-        Ok(r) => r,
-        Err(_) => return,
-    };
+    let reader = std::fs::read_dir(dir)
+        .map_err(|e| format!("读取笔记目录失败 ({}): {}", dir.display(), e))?;
     for item in reader.flatten() {
         let name = item.file_name().to_string_lossy().to_string();
         if name.starts_with('.') {
@@ -253,66 +460,414 @@ fn collect_referencing_text(dir: &Path, depth: usize, out: &mut String) {
         let path = item.path();
         let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
         if is_dir {
-            if name == "assets" || SKIP_DIRS.contains(&name.as_str()) {
+            if (skip_default_att && is_attachment_dir_name(&name))
+                || matches_dir_list(&name, att_dirs)
+                || matches_opt_dir(&name, skip_extra)
+                || SKIP_DIRS.contains(&name.as_str())
+            {
                 continue;
             }
-            collect_referencing_text(&path, depth + 1, out);
+            collect_referencing_text(
+                &path,
+                depth + 1,
+                att_dirs,
+                skip_default_att,
+                skip_extra,
+                out,
+                file_count,
+            )?;
         } else if is_markdown(&path) {
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                out.push_str(&text);
-                out.push('\n');
+            *file_count += 1;
+            if *file_count > 10_000 {
+                return Err("笔记数量过多（超过 10000 篇），为防止误删已中止清理".to_string());
             }
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("读取笔记失败 ({}): {}", path.display(), e))?;
+            out.push_str(&text);
+            out.push('\n');
+        }
+    }
+    Ok(())
+}
+
+fn find_attachment_dirs(
+    root: &Path,
+    depth: usize,
+    att_dirs: &[String],
+    skip_extra: Option<&str>,
+    out: &mut Vec<PathBuf>,
+) {
+    if depth > 8 || out.len() >= 512 {
+        return;
+    }
+    let reader = match std::fs::read_dir(root) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    for item in reader.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !is_dir || matches_opt_dir(&name, skip_extra) || SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let path = item.path();
+        if matches_dir_list(&name, att_dirs) {
+            out.push(path);
+        } else if !name.starts_with('.') {
+            find_attachment_dirs(&path, depth + 1, att_dirs, skip_extra, out);
         }
     }
 }
 
-/// Scan `assets/` inside `doc_dir` and move images that no markdown file under
-/// `doc_dir` references into `assets/.trash/`.
-///
-/// This used to delete them outright, and it only looked at the top level, so a
-/// note in `sub/` lost its pictures. Moving (not deleting) keeps the operation
-/// undoable in the file manager even though Markdown has no undo for it.
-pub fn clean_unused_assets(doc_dir: &Path) -> Result<Vec<String>, String> {
-    let assets_dir = doc_dir.join("assets");
-    if !assets_dir.is_dir() {
-        return Ok(Vec::new());
+fn is_standalone_attachment_dir(
+    dir: &Path,
+    found_subdirs: &[PathBuf],
+    att_dirs: &[String],
+) -> bool {
+    if !found_subdirs.is_empty() {
+        return false;
     }
-    let mut all_md = String::new();
-    collect_referencing_text(doc_dir, 0, &mut all_md);
+    let Ok(reader) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut has_image = false;
+    for item in reader.flatten() {
+        let p = item.path();
+        if p.is_file() {
+            if is_markdown(&p) {
+                return false;
+            }
+            if is_image(&p) {
+                has_image = true;
+            }
+        }
+    }
+    if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+        if is_attachment_dir_name(name) || matches_dir_list(name, att_dirs) {
+            return true;
+        }
+    }
+    has_image
+}
 
-    let trash = assets_dir.join(".trash");
+/// Scan `target_dir` with custom attachment subfolder names and trash behavior.
+/// When `opts.trash_dir` is empty/None and `opts.permanent_delete` is true,
+/// unreferenced images are permanently deleted instead of moved to a trash subfolder.
+pub fn clean_unused_assets_with_options(
+    target_dir: &Path,
+    opts: CleanOptions<'_>,
+) -> Result<CleanResult, String> {
+    if !target_dir.is_dir() {
+        return Err(format!("目标路径不存在或不是文件夹: {}", target_dir.display()));
+    }
+    if target_dir.parent().is_none() {
+        return Err("不能直接清理磁盘根目录".to_string());
+    }
+
+    let att_dirs: Vec<String> = match opts.attachment_dirs {
+        Some(list) => {
+            let mut out = Vec::new();
+            for raw in list {
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let clean = sanitize_dir_name(raw)?;
+                if !matches_dir_list(&clean, &out) {
+                    out.push(clean);
+                }
+            }
+            out
+        }
+        None => ATTACHMENT_DIR_NAMES.iter().map(|s| s.to_string()).collect(),
+    };
+
+    let effective_trash: Option<String> = match opts.trash_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => Some(sanitize_dir_name(t)?),
+        None => {
+            if !opts.permanent_delete {
+                return Err("未设置回收目录，需确认永久删除后才能继续清理".to_string());
+            }
+            None
+        }
+    };
+
+    let mut sub_att_dirs = Vec::new();
+    if !att_dirs.is_empty() {
+        find_attachment_dirs(target_dir, 0, &att_dirs, effective_trash.as_deref(), &mut sub_att_dirs);
+        sub_att_dirs.sort();
+    }
+
+    let canon_target = std::fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+    let valid_hint = opts
+        .notes_root_hint
+        .filter(|p| p.is_dir() && p.parent().is_some())
+        .map(|p| {
+            let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            (p.to_path_buf(), canon)
+        });
+    let hint_contains_target = valid_hint
+        .as_ref()
+        .is_some_and(|(_, canon_hint)| canon_target.starts_with(canon_hint));
+
+    let is_standalone = is_standalone_attachment_dir(target_dir, &sub_att_dirs, &att_dirs);
+    if !is_standalone && att_dirs.is_empty() {
+        return Err("请至少保留一个附件目录名称，或直接指定图片所在文件夹".to_string());
+    }
+
+    let (scan_dirs, effective_notes_root) = if is_standalone {
+        let notes_root = if hint_contains_target {
+            valid_hint.as_ref().unwrap().0.clone()
+        } else if let Some(parent) = target_dir.parent().filter(|p| p.parent().is_some()) {
+            parent.to_path_buf()
+        } else if let Some((hint, _)) = valid_hint.as_ref() {
+            hint.clone()
+        } else {
+            return Err("无法确定对应的笔记目录，请先打开笔记工作区或选择笔记根目录".to_string());
+        };
+        (vec![target_dir.to_path_buf()], notes_root)
+    } else {
+        let notes_root = if hint_contains_target {
+            valid_hint.as_ref().unwrap().0.clone()
+        } else {
+            target_dir.to_path_buf()
+        };
+        (sub_att_dirs, notes_root)
+    };
+
+    if scan_dirs.is_empty() {
+        return Ok(CleanResult {
+            removed: Vec::new(),
+            scanned_dirs: Vec::new(),
+            notes_root: clean_display_path(&effective_notes_root),
+            trash_dir: effective_trash.clone().unwrap_or_default(),
+            permanently_deleted: effective_trash.is_none(),
+        });
+    }
+
+    let mut all_md = String::new();
+    let mut md_count = 0usize;
+    collect_referencing_text(
+        &effective_notes_root,
+        0,
+        &att_dirs,
+        opts.attachment_dirs.is_none(),
+        effective_trash.as_deref(),
+        &mut all_md,
+        &mut md_count,
+    )?;
+    for extra in opts.extra_md_texts {
+        if !extra.is_empty() {
+            md_count += 1;
+            all_md.push_str(extra);
+            all_md.push('\n');
+        }
+    }
+    if is_standalone && md_count == 0 {
+        return Err("未在对应笔记目录中找到任何 Markdown 笔记，为防止误删已中止清理".to_string());
+    }
+
+    let all_md_lower = all_md.to_lowercase();
+    let all_md_decoded_lower = percent_decode_str(&all_md).to_lowercase();
     let stamp = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let single_dir = scan_dirs.len() == 1;
     let mut removed = Vec::new();
-    let reader = std::fs::read_dir(&assets_dir).map_err(|e| format!("读取 assets 失败: {}", e))?;
+
+    for att_dir in &scan_dirs {
+        let reader = std::fs::read_dir(att_dir)
+            .map_err(|e| format!("读取附件目录失败 ({}): {}", att_dir.display(), e))?;
+        let trash = effective_trash.as_ref().map(|t| att_dir.join(t));
+        for item in reader.flatten() {
+            let p = item.path();
+            if !p.is_file() || !is_image(&p) {
+                continue;
+            }
+            let name = item.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            let name_lower = name.to_lowercase();
+            if all_md_lower.contains(&name_lower) || all_md_decoded_lower.contains(&name_lower) {
+                continue;
+            }
+            let acted = if let Some(ref trash_path) = trash {
+                std::fs::create_dir_all(trash_path).map_err(|e| format!("无法创建回收目录: {}", e))?;
+                let mut dest = trash_path.join(format!("{}-{}", stamp, name));
+                let mut seq = 1usize;
+                while dest.exists() {
+                    dest = trash_path.join(format!("{}-{}-{}", stamp, seq, name));
+                    seq += 1;
+                }
+                std::fs::rename(&p, &dest).is_ok()
+                    || (std::fs::copy(&p, &dest).is_ok() && std::fs::remove_file(&p).is_ok())
+            } else {
+                std::fs::remove_file(&p).is_ok()
+            };
+            if acted {
+                if single_dir {
+                    removed.push(name);
+                } else if let Ok(rel) = p.strip_prefix(target_dir) {
+                    removed.push(rel.display().to_string().replace('\\', "/"));
+                } else {
+                    removed.push(name);
+                }
+            }
+        }
+    }
+
+    Ok(CleanResult {
+        removed,
+        scanned_dirs: scan_dirs.iter().map(|p| clean_display_path(p)).collect(),
+        notes_root: clean_display_path(&effective_notes_root),
+        trash_dir: effective_trash.clone().unwrap_or_default(),
+        permanently_deleted: effective_trash.is_none(),
+    })
+}
+
+/// Scan `target_dir` (either a vault/note directory containing attachment subfolders
+/// such as `assets/` or `attachment/`, or a standalone attachment directory itself)
+/// and move unreferenced images into `<attachment_dir>/.trash/`.
+pub fn clean_unused_assets_in(
+    target_dir: &Path,
+    notes_root_hint: Option<&Path>,
+) -> Result<CleanResult, String> {
+    clean_unused_assets_with_options(
+        target_dir,
+        CleanOptions {
+            notes_root_hint,
+            attachment_dirs: None,
+            trash_dir: Some(".trash"),
+            permanent_delete: false,
+            ..Default::default()
+        },
+    )
+}
+
+/// Scan attachment folders (`assets/`, `attachment/`, etc.) inside `doc_dir` and
+/// move images that no markdown file under `doc_dir` references into `.trash/`.
+pub fn clean_unused_assets(doc_dir: &Path) -> Result<Vec<String>, String> {
+    clean_unused_assets_in(doc_dir, None).map(|r| r.removed)
+}
+
+fn has_delimited_match(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = haystack[from..].find(needle) {
+        let start = from + rel;
+        let end = start + needle.len();
+        let left_ok = start == 0
+            || matches!(
+                bytes[start - 1],
+                b'/' | b'\\' | b'(' | b'[' | b'"' | b'\'' | b'=' | b'<' | b' ' | b'\t' | b':'
+            );
+        let right_ok = end == bytes.len()
+            || matches!(
+                bytes[end],
+                b')' | b']' | b'|' | b'#' | b'?' | b'"' | b'\'' | b'>' | b' ' | b'\t' | b'\r' | b'\n'
+            );
+        if left_ok && right_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+fn collect_image_refs(
+    dir: &Path,
+    depth: usize,
+    raw_lower: &str,
+    decoded_lower: &str,
+    files_seen: &mut usize,
+    out: &mut Vec<ImageRef>,
+) {
+    if depth > 10 || *files_seen >= 3000 || out.len() >= 100 {
+        return;
+    }
+    let reader = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
     for item in reader.flatten() {
-        let p = item.path();
-        if !p.is_file() {
-            continue;
+        if *files_seen >= 3000 || out.len() >= 100 {
+            break;
         }
         let name = item.file_name().to_string_lossy().to_string();
         if name.starts_with('.') {
             continue;
         }
-        if all_md.contains(&name) {
-            continue;
-        }
-        std::fs::create_dir_all(&trash).map_err(|e| format!("无法创建回收目录: {}", e))?;
-        let mut dest = trash.join(format!("{}-{}", stamp, name));
-        let mut seq = 1usize;
-        while dest.exists() {
-            dest = trash.join(format!("{}-{}-{}", stamp, seq, name));
-            seq += 1;
-        }
-        let moved = std::fs::rename(&p, &dest).is_ok()
-            || (std::fs::copy(&p, &dest).is_ok() && std::fs::remove_file(&p).is_ok());
-        if moved {
-            removed.push(name);
+        let path = item.path();
+        let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            if is_attachment_dir_name(&name) || SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            collect_image_refs(&path, depth + 1, raw_lower, decoded_lower, files_seen, out);
+        } else if is_markdown(&path) {
+            *files_seen += 1;
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let note_path = clean_display_path(&path);
+            for (line_idx, line) in text.lines().enumerate() {
+                if out.len() >= 100 {
+                    break;
+                }
+                let line_lower = line.to_lowercase();
+                let hit = has_delimited_match(&line_lower, raw_lower)
+                    || (line.contains('%')
+                        && has_delimited_match(&percent_decode_str(line).to_lowercase(), decoded_lower));
+                if hit {
+                    out.push(ImageRef {
+                        path: note_path.clone(),
+                        name: name.clone(),
+                        line: line_idx,
+                        preview: line.trim().chars().take(120).collect(),
+                    });
+                }
+            }
         }
     }
-    Ok(removed)
+}
+
+/// Find every markdown note and 0-based line under `search_root` referencing the
+/// given image filename/path (handles Obsidian wikilinks, Markdown links, and URL-encoding).
+pub fn find_image_references(image_path: &str, search_root: &Path) -> Vec<ImageRef> {
+    let trimmed = image_path.trim();
+    if trimmed.is_empty() || !search_root.is_dir() {
+        return Vec::new();
+    }
+    let raw_name = Path::new(trimmed)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(trimmed)
+        .trim();
+    let decoded_input = percent_decode_str(trimmed);
+    let file_name = Path::new(&decoded_input)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&decoded_input)
+        .trim();
+    if file_name.is_empty() {
+        return Vec::new();
+    }
+    let raw_lower = raw_name.to_lowercase();
+    let decoded_lower = file_name.to_lowercase();
+    let mut files_seen = 0usize;
+    let mut out = Vec::new();
+    collect_image_refs(search_root, 0, &raw_lower, &decoded_lower, &mut files_seen, &mut out);
+    out.sort_by(|a, b| {
+        a.path
+            .to_lowercase()
+            .cmp(&b.path.to_lowercase())
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    out
 }
 
 #[cfg(test)]
@@ -339,6 +894,26 @@ mod tests {
         assert_eq!(dirs[0].name, "sub");
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].name, "a.md");
+        assert!(!files[0].is_image);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn lists_images_when_requested() {
+        let base = temp_dir("list-imgs");
+        std::fs::write(base.join("pic.PNG"), b"png").unwrap();
+        std::fs::write(base.join("shot.jpg"), b"jpg").unwrap();
+
+        let (_, md_only) = list_dir(&base.display().to_string()).unwrap();
+        assert_eq!(md_only.len(), 1);
+        assert_eq!(md_only[0].name, "a.md");
+
+        let (_, with_imgs) = list_dir_with_images(&base.display().to_string(), true).unwrap();
+        assert_eq!(with_imgs.len(), 3);
+        let imgs: Vec<&Entry> = with_imgs.iter().filter(|e| e.is_image).collect();
+        assert_eq!(imgs.len(), 2);
+        assert!(imgs.iter().any(|e| e.name == "pic.PNG"));
+        assert!(imgs.iter().any(|e| e.name == "shot.jpg"));
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -420,12 +995,16 @@ pub fn rename(path: &str, name: &str) -> Result<String, String> {
     }
     let parent = src.parent().ok_or_else(|| "无法确定父目录".to_string())?;
     let mut target = parent.join(name.trim());
-    if !target.exists() && src.extension().is_some() && target.extension().is_none() {
+    if src.is_file() && !target.exists() && src.extension().is_some() && target.extension().is_none() {
         if let Some(ext) = src.extension() {
             target.set_extension(ext);
         }
     }
-    if target.exists() && target != src {
+    let same_target = target == src
+        || (target.exists()
+            && std::fs::canonicalize(&target).ok().as_ref()
+                == std::fs::canonicalize(&src).ok().as_ref());
+    if target.exists() && !same_target {
         return Err(format!("已存在: {}", target.display()));
     }
     std::fs::rename(&src, &target).map_err(|e| e.to_string())?;
@@ -437,6 +1016,16 @@ fn trash_root() -> PathBuf {
     root.pop();
     root.push("trash");
     root
+}
+
+fn parse_trash_entry_name(full: &str) -> (u64, &str) {
+    if let Some((head, rest)) = full.split_once('-') {
+        let ts_str = head.split('_').next().unwrap_or(head);
+        if let Ok(ts) = ts_str.parse::<u64>() {
+            return (ts, rest);
+        }
+    }
+    (0, full)
 }
 
 /// Move to the app trash instead of unlinking, so a mis-click is recoverable.
@@ -458,7 +1047,7 @@ pub fn delete(path: &str) -> Result<String, String> {
     let mut target = trash.join(format!("{}-{}", stamp, name));
     let mut seq = 1usize;
     while target.exists() {
-        target = trash.join(format!("{}-{}-{}", stamp, seq, name));
+        target = trash.join(format!("{}_{}-{}", stamp, seq, name));
         seq += 1;
     }
     if std::fs::rename(&src, &target).is_err() {
@@ -547,7 +1136,7 @@ pub fn move_to(path: &str, dir: &str) -> Result<String, String> {
         .to_string();
     // Same folder is a no-op, not a collision: check it before the exists() test
     // so "move into the folder it already lives in" stops reporting an error.
-    if src.parent() == Some(dest_dir.as_path()) {
+    if src_canon.parent() == Some(dest_canon.as_path()) {
         return Ok(src.display().to_string());
     }
     let target = dest_dir.join(&name);
@@ -596,10 +1185,8 @@ pub fn list_trash() -> Vec<TrashItem> {
             let path = entry.path();
             // file_name keeps the extension; the prefix is the delete timestamp
             let full = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            let (stamp, name) = match full.split_once('-') {
-                Some((t, n)) => (t.parse::<u64>().unwrap_or(0), n.to_string()),
-                None => (0, full.to_string()),
-            };
+            let (stamp, parsed_name) = parse_trash_entry_name(full);
+            let name = parsed_name.to_string();
             let is_dir = path.is_dir();
             out.push(TrashItem {
                 path: path.display().to_string(),
@@ -625,7 +1212,7 @@ pub fn restore(path: &str, dir: &str) -> Result<String, String> {
         return Err("只能恢复回收站中的项目".into());
     }
     let full = src.file_name().and_then(|s| s.to_str()).unwrap_or("item");
-    let name = full.split_once('-').map(|(_, n)| n).unwrap_or(full);
+    let (_, name) = parse_trash_entry_name(full);
     valid_name(name)?;
     let dest = PathBuf::from(dir).join(name);
     if dest.exists() {
@@ -918,7 +1505,9 @@ fn purge_trash_at(keep_days: u32, now: u64) -> usize {
     if let Ok(rd) = std::fs::read_dir(trash_root()) {
         for entry in rd.flatten() {
             let path = entry.path();
-            let stamp = entry
+            let full = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let (name_stamp, _) = parse_trash_entry_name(full);
+            let mtime = entry
                 .metadata()
                 .or_else(|_| std::fs::metadata(&path))
                 .and_then(|m| m.modified())
@@ -926,6 +1515,7 @@ fn purge_trash_at(keep_days: u32, now: u64) -> usize {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
+            let stamp = name_stamp.max(mtime);
             // A stamp of 0 means "unknown", which must never be read as
             // "ancient": leave it for the user to clear.
             if stamp == 0 || stamp >= cutoff {
@@ -1043,5 +1633,184 @@ mod asset_tests {
 
         let _ = std::fs::remove_dir_all(&home);
         std::env::remove_var("DIANMO_HOME");
+    }
+
+    #[test]
+    fn clean_custom_attachment_folder_and_percent_encoded_refs() {
+        let vault = std::env::temp_dir().join(format!("mdrs-clean-custom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        let att = vault.join("机器学习").join("attachment");
+        let notes = vault.join("机器学习").join("基础");
+        std::fs::create_dir_all(&att).unwrap();
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(att.join("测试.png"), b"enc").unwrap();
+        std::fs::write(att.join("kept.jpg"), b"kept").unwrap();
+        std::fs::write(att.join("unused.png"), b"unused").unwrap();
+        std::fs::write(
+            notes.join("note.md"),
+            "![](../attachment/%E6%B5%8B%E8%AF%95.png)\n![[kept.jpg]]\n",
+        )
+        .unwrap();
+
+        // Point directly at the custom attachment folder while passing vault as notes root hint.
+        let res = clean_unused_assets_in(&att, Some(&vault)).unwrap();
+        assert_eq!(res.removed, vec!["unused.png".to_string()]);
+        assert!(att.join("测试.png").is_file(), "percent-encoded ref must survive");
+        assert!(att.join("kept.jpg").is_file(), "wikilink ref must survive");
+        assert!(!att.join("unused.png").exists(), "orphan moved to .trash");
+        assert_eq!(std::fs::read_dir(att.join(".trash")).unwrap().count(), 1);
+
+        // Put another orphan and scan at the vault root level as well.
+        std::fs::write(att.join("unused2.png"), b"unused2").unwrap();
+        let res_vault = clean_unused_assets_in(&vault, None).unwrap();
+        assert_eq!(res_vault.removed, vec!["unused2.png".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn find_image_references_matches_obsidian_markdown_and_encoded() {
+        let vault = std::env::temp_dir().join(format!("mdrs-img-refs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        let att = vault.join("机器学习").join("attachment");
+        let notes = vault.join("机器学习").join("基础");
+        std::fs::create_dir_all(&att).unwrap();
+        std::fs::create_dir_all(&notes).unwrap();
+        let img = att.join("图1.jpg");
+        std::fs::write(&img, b"jpg").unwrap();
+        std::fs::write(
+            notes.join("alpha.md"),
+            "# Alpha\nintro\n![[图1.jpg]]\nend\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("beta.md"),
+            "line0\n![](机器学习/attachment/%E5%9B%BE1.jpg)\n",
+        )
+        .unwrap();
+
+        let refs = find_image_references(&img.display().to_string(), &vault);
+        assert_eq!(refs.len(), 2, "{:?}", refs);
+        assert_eq!(refs[0].name, "beta.md");
+        assert_eq!(refs[0].line, 1);
+        assert_eq!(refs[1].name, "alpha.md");
+        assert_eq!(refs[1].line, 2);
+
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn clean_with_custom_attachment_dirs_and_custom_trash_name() {
+        let vault = std::env::temp_dir().join(format!("mdrs-clean-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        let pics = vault.join("pics");
+        let assets = vault.join("assets");
+        std::fs::create_dir_all(&pics).unwrap();
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(pics.join("used.png"), b"u").unwrap();
+        std::fs::write(pics.join("orphan.png"), b"o").unwrap();
+        std::fs::write(assets.join("untouched.png"), b"a").unwrap();
+        std::fs::write(vault.join("doc.md"), "![](pics/used.png)\n").unwrap();
+
+        let custom_dirs = vec!["pics".to_string()];
+        let res = clean_unused_assets_with_options(
+            &vault,
+            CleanOptions {
+                notes_root_hint: None,
+                attachment_dirs: Some(&custom_dirs),
+                trash_dir: Some("old_imgs"),
+                permanent_delete: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res.removed, vec!["orphan.png".to_string()]);
+        assert_eq!(res.trash_dir, "old_imgs");
+        assert!(!res.permanently_deleted);
+        assert!(pics.join("used.png").is_file());
+        assert!(!pics.join("orphan.png").exists());
+        assert_eq!(std::fs::read_dir(pics.join("old_imgs")).unwrap().count(), 1);
+        assert!(assets.join("untouched.png").is_file(), "unlisted default folder must stay untouched");
+
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn clean_permanent_delete_requires_confirmation_and_deletes_without_trash() {
+        let vault = std::env::temp_dir().join(format!("mdrs-clean-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        let att = vault.join("attachment");
+        std::fs::create_dir_all(&att).unwrap();
+        std::fs::write(att.join("used.png"), b"u").unwrap();
+        std::fs::write(att.join("orphan.png"), b"o").unwrap();
+        std::fs::write(vault.join("doc.md"), "![[used.png]]\n").unwrap();
+
+        let err = clean_unused_assets_with_options(
+            &vault,
+            CleanOptions {
+                notes_root_hint: None,
+                attachment_dirs: None,
+                trash_dir: None,
+                permanent_delete: false,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("永久删除"), "{}", err);
+        assert!(att.join("orphan.png").is_file());
+
+        let res = clean_unused_assets_with_options(
+            &vault,
+            CleanOptions {
+                notes_root_hint: None,
+                attachment_dirs: None,
+                trash_dir: None,
+                permanent_delete: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res.removed, vec!["orphan.png".to_string()]);
+        assert!(res.permanently_deleted);
+        assert!(res.trash_dir.is_empty());
+        assert!(att.join("used.png").is_file());
+        assert!(!att.join("orphan.png").exists());
+        assert!(!att.join(".trash").exists());
+
+        let _ = std::fs::remove_dir_all(&vault);
+    }
+
+    #[test]
+    fn clean_rejects_traversal_in_custom_dir_or_trash_name() {
+        let vault = std::env::temp_dir().join(format!("mdrs-clean-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vault);
+        std::fs::create_dir_all(vault.join("assets")).unwrap();
+
+        assert!(clean_unused_assets_with_options(
+            &vault,
+            CleanOptions {
+                notes_root_hint: None,
+                attachment_dirs: None,
+                trash_dir: Some("../escape"),
+                permanent_delete: false,
+                ..Default::default()
+            },
+        )
+        .is_err());
+
+        let bad = vec!["a/b".to_string()];
+        assert!(clean_unused_assets_with_options(
+            &vault,
+            CleanOptions {
+                notes_root_hint: None,
+                attachment_dirs: Some(&bad),
+                trash_dir: Some(".trash"),
+                permanent_delete: false,
+                ..Default::default()
+            },
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&vault);
     }
 }

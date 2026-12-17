@@ -7,12 +7,751 @@ pub struct ExportOptions {
     pub standalone: bool,
     pub extra_css: String,
     pub allow_raw_html: bool,
+    pub katex_css: Option<String>,
+    pub katex_js: Option<String>,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { title: None, standalone: true, extra_css: String::new(), allow_raw_html: false }
+        ExportOptions {
+            title: None,
+            standalone: true,
+            extra_css: String::new(),
+            allow_raw_html: false,
+            katex_css: None,
+            katex_js: None,
+        }
     }
+}
+
+#[derive(Debug, Clone)]
+struct MathSlot {
+    block: bool,
+    display: bool,
+    tex: String,
+}
+
+const MATH_CSS: &str = "\n.pdf-math-block, .md-math-display { display: block; margin: 0.9em 0; text-align: center; overflow-x: auto; overflow-y: hidden; break-inside: avoid; page-break-inside: avoid; }\n.md-math-inline .katex { font-size: 1.05em; line-height: 1; }\n.pdf-math-block .katex-display, .md-math-display .katex-display { margin: 0; overflow-x: auto; overflow-y: hidden; }\n";
+
+const KATEX_RENDER_JS: &str = r#"if (window.katex) {
+  var maths = document.querySelectorAll("[data-math-display], [data-math-inline]");
+  for (var mi = 0; mi < maths.length; mi++) {
+    var mn = maths[mi];
+    var raw = (mn.textContent || "").trim();
+    var disp = mn.hasAttribute("data-math-display");
+    try {
+      mn.innerHTML = window.katex.renderToString(raw, { displayMode: disp, throwOnError: false, strict: false });
+    } catch (e) {}
+  }
+}"#;
+
+fn count_prev_backslashes(bytes: &[u8], idx: usize) -> usize {
+    let mut k = idx;
+    let mut n = 0;
+    while k > 0 && bytes[k - 1] == b'\\' {
+        k -= 1;
+        n += 1;
+    }
+    n
+}
+
+fn find_backtick_run(bytes: &[u8], mut i: usize, len: usize) -> Option<usize> {
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b'`' {
+                j += 1;
+            }
+            if j - i == len {
+                return Some(i);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn split_bq_prefix(line: &str) -> (&str, usize, &str) {
+    let b = line.as_bytes();
+    let mut pos = 0;
+    let mut depth = 0;
+    loop {
+        let mut p = pos;
+        let mut spaces = 0;
+        while p < b.len() && matches!(b[p], b' ' | b'\t') {
+            spaces += if b[p] == b'\t' { 4 } else { 1 };
+            p += 1;
+        }
+        if spaces < 4 && p < b.len() && b[p] == b'>' {
+            p += 1;
+            if p < b.len() && b[p] == b' ' {
+                p += 1;
+            }
+            pos = p;
+            depth += 1;
+        } else {
+            break;
+        }
+    }
+    (&line[..pos], depth, &line[pos..])
+}
+
+fn leading_ws_cols(s: &str) -> usize {
+    let mut cols = 0;
+    for b in s.bytes() {
+        match b {
+            b' ' => cols += 1,
+            b'\t' => cols += 4 - (cols % 4),
+            _ => break,
+        }
+    }
+    cols
+}
+
+fn find_unescaped_dollar_run(bytes: &[u8], mut i: usize, len: usize) -> Option<usize> {
+    while i < bytes.len() {
+        if bytes[i] == b'`' && count_prev_backslashes(bytes, i) % 2 == 0 {
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b'`' {
+                j += 1;
+            }
+            let run = j - i;
+            if let Some(close) = find_backtick_run(bytes, j, run) {
+                i = close + run;
+            } else {
+                i = j;
+            }
+            continue;
+        }
+        if bytes[i] == b'$' {
+            let bs = count_prev_backslashes(bytes, i);
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b'$' {
+                j += 1;
+            }
+            if bs % 2 == 0 && (j - i) == len {
+                return Some(i);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn ends_with_unescaped_double_dollar(s: &str) -> bool {
+    let t = s.trim_end();
+    if !t.ends_with("$$") {
+        return false;
+    }
+    let before = t.len() - 2;
+    if before > 0 && t.as_bytes()[before - 1] == b'$' {
+        return false;
+    }
+    count_prev_backslashes(t.as_bytes(), before) % 2 == 0
+}
+
+fn strip_bq_depth(mut s: &str, depth: usize) -> &str {
+    for _ in 0..depth {
+        let b = s.as_bytes();
+        let mut p = 0;
+        while p < b.len() && matches!(b[p], b' ' | b'\t') {
+            p += 1;
+        }
+        if p < b.len() && b[p] == b'>' {
+            p += 1;
+            if p < b.len() && b[p] == b' ' {
+                p += 1;
+            }
+            s = &s[p..];
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn parse_fence_open(after_bq: &str) -> Option<(char, usize)> {
+    if leading_ws_cols(after_bq) >= 4 {
+        return None;
+    }
+    let trim = after_bq.trim_start();
+    let fc = trim.chars().next()?;
+    if fc != '`' && fc != '~' {
+        return None;
+    }
+    let len = trim.chars().take_while(|&c| c == fc).count();
+    if len < 3 {
+        return None;
+    }
+    if fc == '`' && trim[len..].contains('`') {
+        return None;
+    }
+    Some((fc, len))
+}
+
+fn protect_inline_math(line: &str, prefix: &str, slots: &mut Vec<MathSlot>) -> String {
+    if !line.contains('$') {
+        return line.to_string();
+    }
+    let b = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'`' => {
+                let mut j = i;
+                while j < b.len() && b[j] == b'`' {
+                    j += 1;
+                }
+                let run = j - i;
+                if let Some(close) = find_backtick_run(b, j, run) {
+                    out.push_str(&line[i..close + run]);
+                    i = close + run;
+                } else {
+                    out.push_str(&line[i..j]);
+                    i = j;
+                }
+            }
+            b'\\' => {
+                let mut j = i;
+                while j < b.len() && b[j] == b'\\' {
+                    j += 1;
+                }
+                let bs_run = j - i;
+                out.push_str(&line[i..j]);
+                i = j;
+                if i < b.len() && (b[i] == b'$' || b[i] == b'`') && bs_run % 2 == 1 {
+                    out.push(b[i] as char);
+                    i += 1;
+                }
+            }
+            b'$' => {
+                let mut j = i;
+                while j < b.len() && b[j] == b'$' {
+                    j += 1;
+                }
+                let run = j - i;
+                if run == 2 {
+                    if let Some(close) = find_unescaped_dollar_run(b, j, 2) {
+                        if close > j {
+                            let idx = slots.len();
+                            slots.push(MathSlot {
+                                block: false,
+                                display: true,
+                                tex: line[j..close].to_string(),
+                            });
+                            out.push_str(&format!("{}D{}END", prefix, idx));
+                            i = close + 2;
+                            continue;
+                        }
+                    }
+                } else if run == 1 {
+                    if let Some(close) = find_unescaped_dollar_run(b, j, 1) {
+                        if close > j {
+                            let idx = slots.len();
+                            slots.push(MathSlot {
+                                block: false,
+                                display: false,
+                                tex: line[j..close].to_string(),
+                            });
+                            out.push_str(&format!("{}I{}END", prefix, idx));
+                            i = close + 1;
+                            continue;
+                        }
+                    }
+                }
+                out.push_str(&line[i..j]);
+                i = j;
+            }
+            _ => {
+                let start = i;
+                i += 1;
+                while i < b.len() && !matches!(b[i], b'`' | b'\\' | b'$') {
+                    i += 1;
+                }
+                out.push_str(&line[start..i]);
+            }
+        }
+    }
+    out
+}
+
+fn protect_math(markdown: &str) -> (String, String, Vec<MathSlot>) {
+    let mut prefix = String::from("MDRSMATHTOK");
+    while markdown.contains(&prefix) {
+        prefix.push('X');
+    }
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len());
+    let mut slots: Vec<MathSlot> = Vec::new();
+    let mut fence: Option<(usize, char, usize)> = None;
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let (bq_lead, bq_depth, after_bq) = split_bq_prefix(line);
+        if let Some((f_bq, fc, flen)) = fence {
+            out_lines.push(line.to_string());
+            let sub = strip_bq_depth(line, f_bq);
+            if leading_ws_cols(sub) < 4 {
+                let ts = sub.trim_start();
+                let run = ts.chars().take_while(|&c| c == fc).count();
+                if run >= flen && ts[run..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if let Some((fc, flen)) = parse_fence_open(after_bq) {
+            fence = Some((bq_depth, fc, flen));
+            out_lines.push(line.to_string());
+            i += 1;
+            continue;
+        }
+
+        let ws_len = after_bq.bytes().take_while(|&c| c == b' ' || c == b'\t').count();
+        let leading_ws = &after_bq[..ws_len];
+        let rest_trim = after_bq[ws_len..].trim_end();
+        if rest_trim.starts_with("$$") && rest_trim.as_bytes().get(2) != Some(&b'$') {
+            let after_open = &rest_trim[2..];
+            let next_after = |end_line: usize| -> bool {
+                lines
+                    .get(end_line + 1)
+                    .map(|nl| {
+                        let t = nl.trim_start();
+                        t.starts_with("---") || t.starts_with("===")
+                    })
+                    .unwrap_or(false)
+            };
+            if rest_trim.len() >= 4
+                && ends_with_unescaped_double_dollar(rest_trim)
+                && find_unescaped_dollar_run(after_open.as_bytes(), 0, 2)
+                    == Some(after_open.len() - 2)
+            {
+                let inner = &rest_trim[2..rest_trim.len() - 2];
+                let idx = slots.len();
+                slots.push(MathSlot {
+                    block: true,
+                    display: true,
+                    tex: inner.to_string(),
+                });
+                out_lines.push(format!("{}{}{}B{}END", bq_lead, leading_ws, prefix, idx));
+                if bq_depth == 0 && next_after(i) {
+                    out_lines.push(String::new());
+                }
+                i += 1;
+                continue;
+            }
+            if rest_trim == "$$" || find_unescaped_dollar_run(after_open.as_bytes(), 0, 2).is_none()
+            {
+                let mut body_parts: Vec<String> = Vec::new();
+                if !after_open.trim().is_empty() {
+                    body_parts.push(after_open.to_string());
+                }
+                let mut j = i + 1;
+                let mut closed = None;
+                while j < lines.len() {
+                    let sub = strip_bq_depth(lines[j], bq_depth);
+                    if ends_with_unescaped_double_dollar(sub) {
+                        let sub_trim = sub.trim_end();
+                        let before = sub_trim[..sub_trim.len() - 2].trim_end();
+                        if !before.is_empty() {
+                            body_parts.push(before.to_string());
+                        }
+                        closed = Some(j);
+                        break;
+                    }
+                    body_parts.push(sub.to_string());
+                    j += 1;
+                }
+                if let Some(end_idx) = closed {
+                    let idx = slots.len();
+                    slots.push(MathSlot {
+                        block: true,
+                        display: true,
+                        tex: body_parts.join("\n"),
+                    });
+                    out_lines.push(format!("{}{}{}B{}END", bq_lead, leading_ws, prefix, idx));
+                    if bq_depth == 0 && next_after(end_idx) {
+                        out_lines.push(String::new());
+                    }
+                    i = end_idx + 1;
+                    continue;
+                }
+            }
+        }
+
+        out_lines.push(protect_inline_math(line, &prefix, &mut slots));
+        i += 1;
+    }
+
+    let mut protected = out_lines.join("\n");
+    if markdown.ends_with('\n') {
+        protected.push('\n');
+    }
+    (protected, prefix, slots)
+}
+
+fn find_next_math_token(text: &str, prefix: &str) -> Option<(usize, usize, usize)> {
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(prefix) {
+        let start = search_from + rel;
+        let after_prefix = start + prefix.len();
+        let bytes = text.as_bytes();
+        if let Some(&kind) = bytes.get(after_prefix) {
+            if matches!(kind, b'B' | b'D' | b'I') {
+                let mut digit_end = after_prefix + 1;
+                while digit_end < bytes.len() && bytes[digit_end].is_ascii_digit() {
+                    digit_end += 1;
+                }
+                if digit_end > after_prefix + 1 && text[digit_end..].starts_with("END") {
+                    if let Ok(idx) = text[after_prefix + 1..digit_end].parse::<usize>() {
+                        return Some((start, digit_end + 3, idx));
+                    }
+                }
+            }
+        }
+        search_from = after_prefix;
+    }
+    None
+}
+
+fn restore_math_raw(text: &str, prefix: &str, slots: &[MathSlot]) -> String {
+    if slots.is_empty() || !text.contains(prefix) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some((start, end, idx)) = find_next_math_token(&text[pos..], prefix) {
+        out.push_str(&text[pos..pos + start]);
+        if let Some(slot) = slots.get(idx) {
+            if slot.block || slot.display {
+                out.push_str("$$");
+                out.push_str(&slot.tex);
+                out.push_str("$$");
+            } else {
+                out.push('$');
+                out.push_str(&slot.tex);
+                out.push('$');
+            }
+        } else {
+            out.push_str(&text[pos + start..pos + end]);
+        }
+        pos += end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+fn restore_math_html_inline(text: &str, prefix: &str, slots: &[MathSlot]) -> String {
+    if slots.is_empty() || !text.contains(prefix) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some((start, end, idx)) = find_next_math_token(&text[pos..], prefix) {
+        out.push_str(&text[pos..pos + start]);
+        if let Some(slot) = slots.get(idx) {
+            let escaped = escape_html(slot.tex.trim());
+            if slot.block || slot.display {
+                out.push_str("<span class=\"md-math-display\" data-math-display=\"1\">");
+                out.push_str(&escaped);
+                out.push_str("</span>");
+            } else {
+                out.push_str("<span class=\"md-math-inline\" data-math-inline=\"1\">");
+                out.push_str(&escaped);
+                out.push_str("</span>");
+            }
+        } else {
+            out.push_str(&text[pos + start..pos + end]);
+        }
+        pos += end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+fn match_single_block_token(text: &str, prefix: &str, slots: &[MathSlot]) -> Option<usize> {
+    let trim = text.trim();
+    let (start, end, idx) = find_next_math_token(trim, prefix)?;
+    if start == 0 && end == trim.len() && slots.get(idx).map(|s| s.block).unwrap_or(false) {
+        Some(idx)
+    } else {
+        None
+    }
+}
+
+fn restore_math_events<'a>(
+    events: Vec<Event<'a>>,
+    prefix: &str,
+    slots: &[MathSlot],
+) -> Vec<Event<'a>> {
+    if slots.is_empty() {
+        return events;
+    }
+    let mut out = Vec::with_capacity(events.len());
+    let mut in_image: usize = 0;
+    let mut in_code_block = false;
+    let mut idx = 0;
+    while idx < events.len() {
+        if !in_code_block && in_image == 0 {
+            if let Some(Event::Start(Tag::Paragraph)) = events.get(idx) {
+                if let (Some(Event::Text(t)), Some(Event::End(TagEnd::Paragraph))) =
+                    (events.get(idx + 1), events.get(idx + 2))
+                {
+                    if let Some(slot_idx) = match_single_block_token(t, prefix, slots) {
+                        let escaped = escape_html(slots[slot_idx].tex.trim());
+                        out.push(Event::Html(CowStr::from(format!(
+                            "<div class=\"pdf-math-block md-math-display\" data-math-display=\"1\">{}</div>\n",
+                            escaped
+                        ))));
+                        idx += 3;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let ev = events[idx].clone();
+        idx += 1;
+        match ev {
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+                in_image += 1;
+                let dest = restore_math_raw(&dest_url, prefix, slots);
+                let title_restored = restore_math_raw(&title, prefix, slots);
+                out.push(Event::Start(Tag::Image {
+                    link_type,
+                    dest_url: CowStr::from(dest),
+                    title: CowStr::from(title_restored),
+                    id,
+                }));
+            }
+            Event::End(TagEnd::Image) => {
+                in_image = in_image.saturating_sub(1);
+                out.push(Event::End(TagEnd::Image));
+            }
+            Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+                let dest = restore_math_raw(&dest_url, prefix, slots);
+                let title_restored = restore_math_raw(&title, prefix, slots);
+                out.push(Event::Start(Tag::Link {
+                    link_type,
+                    dest_url: CowStr::from(dest),
+                    title: CowStr::from(title_restored),
+                    id,
+                }));
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                in_code_block = true;
+                out.push(ev);
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                in_code_block = false;
+                out.push(ev);
+            }
+            Event::Code(c) => {
+                out.push(Event::Code(CowStr::from(restore_math_raw(&c, prefix, slots))));
+            }
+            Event::Text(t) => {
+                if !t.contains(prefix) {
+                    out.push(Event::Text(t));
+                    continue;
+                }
+                if in_code_block || in_image > 0 {
+                    out.push(Event::Text(CowStr::from(restore_math_raw(&t, prefix, slots))));
+                    continue;
+                }
+                let s = t.as_ref();
+                let mut pos = 0;
+                while let Some((start, end, slot_idx)) = find_next_math_token(&s[pos..], prefix) {
+                    if start > 0 {
+                        out.push(Event::Text(CowStr::from(s[pos..pos + start].to_string())));
+                    }
+                    if let Some(slot) = slots.get(slot_idx) {
+                        let escaped = escape_html(slot.tex.trim());
+                        let html_frag = if slot.block || slot.display {
+                            format!("<span class=\"md-math-display\" data-math-display=\"1\">{}</span>", escaped)
+                        } else {
+                            format!("<span class=\"md-math-inline\" data-math-inline=\"1\">{}</span>", escaped)
+                        };
+                        out.push(Event::Html(CowStr::from(html_frag)));
+                    } else {
+                        out.push(Event::Text(CowStr::from(s[pos + start..pos + end].to_string())));
+                    }
+                    pos += end;
+                }
+                if pos < s.len() {
+                    out.push(Event::Text(CowStr::from(s[pos..].to_string())));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn protect_pdf_wiki_images(markdown: &str) -> (String, String, Vec<(String, Option<String>)>) {
+    let mut wprefix = String::from("MDRSWIKITOK");
+    while markdown.contains(&wprefix) {
+        wprefix.push('X');
+    }
+    let lines: Vec<&str> = markdown.lines().collect();
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len());
+    let mut slots: Vec<(String, Option<String>)> = Vec::new();
+    let mut fence: Option<(usize, char, usize)> = None;
+
+    for line in &lines {
+        let (_bq_lead, bq_depth, after_bq) = split_bq_prefix(line);
+        if let Some((f_bq, fc, flen)) = fence {
+            out_lines.push((*line).to_string());
+            let sub = strip_bq_depth(line, f_bq);
+            if leading_ws_cols(sub) < 4 {
+                let ts = sub.trim_start();
+                let run = ts.chars().take_while(|&c| c == fc).count();
+                if run >= flen && ts[run..].trim().is_empty() {
+                    fence = None;
+                }
+            }
+            continue;
+        }
+        if let Some((fc, flen)) = parse_fence_open(after_bq) {
+            fence = Some((bq_depth, fc, flen));
+            out_lines.push((*line).to_string());
+            continue;
+        }
+        if leading_ws_cols(after_bq) >= 4 || !line.contains("![[") {
+            out_lines.push((*line).to_string());
+            continue;
+        }
+        let b = line.as_bytes();
+        let mut out = String::with_capacity(line.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'`' && count_prev_backslashes(b, i) % 2 == 0 {
+                let mut j = i;
+                while j < b.len() && b[j] == b'`' {
+                    j += 1;
+                }
+                let run = j - i;
+                if let Some(close) = find_backtick_run(b, j, run) {
+                    out.push_str(&line[i..close + run]);
+                    i = close + run;
+                    continue;
+                }
+            }
+            if line[i..].starts_with("![[") && count_prev_backslashes(b, i) % 2 == 0 {
+                if let Some(rel) = line[i + 3..].find("]]") {
+                    if rel > 0 && !line[i + 3..i + 3 + rel].contains('\n') {
+                        let raw_spec = line[i + 3..i + 3 + rel].trim();
+                        let (target, meta) = match raw_spec.split_once('|') {
+                            Some((t, m)) => (t.trim(), Some(m.trim().to_string())),
+                            None => (raw_spec, None),
+                        };
+                        let idx = slots.len();
+                        slots.push((target.to_string(), meta));
+                        out.push_str(&format!("{}{}END", wprefix, idx));
+                        i += 3 + rel + 2;
+                        continue;
+                    }
+                }
+            }
+            let ch_len = utf8_char_len(b[i]);
+            let end = (i + ch_len).min(b.len());
+            out.push_str(&line[i..end]);
+            i = end;
+        }
+        out_lines.push(out);
+    }
+
+    let mut protected = out_lines.join("\n");
+    if markdown.ends_with('\n') {
+        protected.push('\n');
+    }
+    (protected, wprefix, slots)
+}
+
+fn utf8_char_len(lead: u8) -> usize {
+    if lead < 0x80 {
+        1
+    } else if lead < 0xE0 {
+        2
+    } else if lead < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+fn restore_wiki_images_html(
+    mut html: String,
+    wprefix: &str,
+    slots: &[(String, Option<String>)],
+) -> String {
+    if slots.is_empty() || !html.contains(wprefix) {
+        return html;
+    }
+    for (idx, (target, meta)) in slots.iter().enumerate() {
+        let tok = format!("{}{}END", wprefix, idx);
+        if !html.contains(&tok) {
+            continue;
+        }
+        let rewritten = rewrite_pdf_image_url(target);
+        let meta_s = meta.as_deref().unwrap_or("");
+        let is_width = !meta_s.is_empty()
+            && meta_s
+                .strip_suffix("px")
+                .unwrap_or(meta_s)
+                .chars()
+                .all(|c| c.is_ascii_digit());
+        let alt = if !meta_s.is_empty() && !is_width {
+            meta_s
+        } else {
+            target.as_str()
+        };
+        let style_attr = if is_width {
+            let digits = meta_s.strip_suffix("px").unwrap_or(meta_s);
+            format!(" style=\"max-width:{}px\"", digits)
+        } else {
+            String::new()
+        };
+        let img = if rewritten.is_empty() {
+            format!("<img src=\"\" alt=\"{}\" />", escape_html(alt))
+        } else {
+            format!(
+                "<img src=\"{}\" alt=\"{}\"{} />",
+                escape_html(&rewritten),
+                escape_html(alt),
+                style_attr
+            )
+        };
+        html = html.replace(&tok, &img);
+    }
+    html
+}
+
+fn restore_math_plain(text: &str, prefix: &str, slots: &[MathSlot]) -> String {
+    if slots.is_empty() || !text.contains(prefix) {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    for (idx, slot) in slots.iter().enumerate() {
+        let kind = if slot.block {
+            'B'
+        } else if slot.display {
+            'D'
+        } else {
+            'I'
+        };
+        let tok = format!("{}{}{}END", prefix, kind, idx);
+        if out.contains(&tok) {
+            out = out.replace(&tok, slot.tex.trim());
+        }
+    }
+    out
 }
 
 fn cmark_options() -> Options {
@@ -74,20 +813,24 @@ pub fn fragment(markdown: &str) -> String {
 }
 
 pub fn fragment_with(markdown: &str, allow_raw_html: bool) -> String {
-    let parser = Parser::new_ext(markdown, cmark_options()).map(|ev| match ev {
-        Event::Html(raw) | Event::InlineHtml(raw) if !allow_raw_html => {
-            Event::Text(CowStr::from(raw.into_string()))
-        }
-        Event::Start(Tag::Link { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, true, false) => {
-            Event::Start(Tag::Link { link_type, dest_url: CowStr::from("#"), title, id })
-        }
-        Event::Start(Tag::Image { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, false, true) => {
-            Event::Start(Tag::Image { link_type, dest_url: CowStr::from(""), title, id })
-        }
-        other => other,
-    });
+    let (protected, prefix, slots) = protect_math(markdown);
+    let raw_events: Vec<Event> = Parser::new_ext(&protected, cmark_options())
+        .map(|ev| match ev {
+            Event::Html(raw) | Event::InlineHtml(raw) if !allow_raw_html => {
+                Event::Text(CowStr::from(raw.into_string()))
+            }
+            Event::Start(Tag::Link { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, true, false) => {
+                Event::Start(Tag::Link { link_type, dest_url: CowStr::from("#"), title, id })
+            }
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, false, true) => {
+                Event::Start(Tag::Image { link_type, dest_url: CowStr::from(""), title, id })
+            }
+            other => other,
+        })
+        .collect();
+    let restored = restore_math_events(raw_events, &prefix, &slots);
     let mut body = String::with_capacity(markdown.len() * 3 / 2);
-    html::push_html(&mut body, parser);
+    html::push_html(&mut body, restored.into_iter());
     body
 }
 
@@ -97,33 +840,105 @@ fn escape_html(s: &str) -> String {
 
 /// Render a markdown string to HTML, optionally as a full document.
 pub fn to_html(markdown: &str, opts: &ExportOptions) -> String {
-    let body = fragment_with(markdown, opts.allow_raw_html);
+    let (protected, prefix, slots) = protect_math(markdown);
+    let mut first_h1: Option<String> = None;
+    let mut in_h1 = false;
+    let mut h1_buf = String::new();
+    let raw_events: Vec<Event> = Parser::new_ext(&protected, cmark_options())
+        .map(|ev| match ev {
+            Event::Html(raw) | Event::InlineHtml(raw) if !opts.allow_raw_html => {
+                let s = raw.into_string();
+                if in_h1 {
+                    h1_buf.push_str(&s);
+                }
+                Event::Text(CowStr::from(s))
+            }
+            Event::Start(Tag::Heading { level: HeadingLevel::H1, .. }) => {
+                if first_h1.is_none() {
+                    in_h1 = true;
+                    h1_buf.clear();
+                }
+                ev
+            }
+            Event::End(TagEnd::Heading(HeadingLevel::H1)) => {
+                if in_h1 {
+                    in_h1 = false;
+                    let clean = h1_buf.trim().to_string();
+                    if !clean.is_empty() {
+                        first_h1 = Some(clean);
+                    }
+                }
+                ev
+            }
+            Event::Text(ref t) => {
+                if in_h1 {
+                    h1_buf.push_str(t);
+                }
+                ev
+            }
+            Event::Code(ref c) => {
+                if in_h1 {
+                    h1_buf.push_str(c);
+                }
+                ev
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if in_h1 {
+                    h1_buf.push(' ');
+                }
+                ev
+            }
+            Event::Start(Tag::Link { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, true, false) => {
+                Event::Start(Tag::Link { link_type, dest_url: CowStr::from("#"), title, id })
+            }
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) if !is_safe_url(&dest_url, false, true) => {
+                Event::Start(Tag::Image { link_type, dest_url: CowStr::from(""), title, id })
+            }
+            other => other,
+        })
+        .collect();
+    let restored = restore_math_events(raw_events, &prefix, &slots);
+    let mut body = String::with_capacity(markdown.len() * 3 / 2);
+    html::push_html(&mut body, restored.into_iter());
     if !opts.standalone {
         return body;
     }
-    let title = opts
+    let has_math = !slots.is_empty();
+    let title_raw = opts
         .title
         .clone()
-        .or_else(|| {
-            markdown
-                .lines()
-                .find(|l| l.trim_start().starts_with("# "))
-                .map(|l| l.trim_start_matches("# ").trim().to_string())
-        })
+        .or(first_h1)
         .unwrap_or_else(|| "Document".to_string());
+    let title = restore_math_plain(&title_raw, &prefix, &slots);
     let head = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>";
     let mid = "</title>\n<style>\n";
     let tail = "\n</style>\n</head>\n<body class=\"markdown-body\">\n<main>\n";
-    let end = "</main>\n</body>\n</html>\n";
     let mut out = String::new();
     out.push_str(head);
     out.push_str(&escape_html(&title));
     out.push_str(mid);
     out.push_str(EXPORT_CSS);
+    if has_math {
+        out.push_str(MATH_CSS);
+        if let Some(kcss) = opts.katex_css.as_deref() {
+            out.push('\n');
+            out.push_str(kcss);
+        }
+    }
     out.push_str(&opts.extra_css);
     out.push_str(tail);
     out.push_str(&body);
-    out.push_str(end);
+    out.push_str("</main>\n");
+    if has_math {
+        if let Some(kjs) = opts.katex_js.as_deref() {
+            out.push_str("<script>\n");
+            out.push_str(&kjs.replace("</script", "<\\/script"));
+            out.push_str("\n</script>\n<script>\n");
+            out.push_str(KATEX_RENDER_JS);
+            out.push_str("\n</script>\n");
+        }
+    }
+    out.push_str("</body>\n</html>\n");
     out
 }
 
@@ -253,12 +1068,14 @@ fn rewrite_pdf_image_url(url: &str) -> String {
 /// Render markdown to a print-grade light-paper HTML document ready for
 /// headless Chromium `--print-to-pdf` or Android `PdfDocument` rendering.
 pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
+    let (math_protected, prefix, slots) = protect_math(markdown);
+    let (protected, wprefix, wiki_slots) = protect_pdf_wiki_images(&math_protected);
     let mut headings: Vec<(u8, String, String)> = Vec::new();
     let mut in_heading: Option<(u8, String, String)> = None;
     let mut heading_seq: usize = 0;
 
     let mut events: Vec<Event> = Vec::new();
-    for ev in Parser::new_ext(markdown, cmark_options()) {
+    for ev in Parser::new_ext(&protected, cmark_options()) {
         match ev {
             Event::Html(raw) | Event::InlineHtml(raw) if !opts.allow_raw_html => {
                 let s = raw.into_string();
@@ -321,10 +1138,12 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
         }
     }
 
-    let mut body = String::with_capacity(markdown.len() * 3 / 2);
-    html::push_html(&mut body, events.into_iter());
+    let restored = restore_math_events(events, &prefix, &slots);
+    let mut raw_body = String::with_capacity(markdown.len() * 3 / 2);
+    html::push_html(&mut raw_body, restored.into_iter());
+    let body = restore_wiki_images_html(raw_body, &wprefix, &wiki_slots);
 
-    let doc_title = opts
+    let doc_title_raw = opts
         .title
         .as_deref()
         .map(str::trim)
@@ -337,6 +1156,7 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
                 .map(|(_, text, _)| text.clone())
         })
         .unwrap_or_else(|| "Document".to_string());
+    let doc_title = restore_math_plain(&doc_title_raw, &prefix, &slots);
 
     let page_size = sanitize_page_size(&opts.page_size);
     let orientation = if opts.landscape { "landscape" } else { "portrait" };
@@ -360,11 +1180,12 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
         toc_html.push_str("<nav class=\"pdf-toc\"><div class=\"pdf-toc-title\">目录</div><ul>");
         for (lvl, text, id) in &headings {
             let indent = lvl.saturating_sub(min_lvl).min(4);
+            let toc_label = restore_math_html_inline(&escape_html(text), &prefix, &slots);
             toc_html.push_str(&format!(
                 "<li class=\"toc-d{}\"><a href=\"#{}\">{}</a></li>",
                 indent,
                 escape_html(id),
-                escape_html(text)
+                toc_label
             ));
         }
         toc_html.push_str("</ul></nav>");
@@ -372,8 +1193,9 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
 
     let mut header_html = String::new();
     if opts.show_title {
+        let title_html = restore_math_html_inline(&escape_html(&doc_title_raw), &prefix, &slots);
         header_html.push_str("<header class=\"pdf-doc-header\"><h1 class=\"pdf-doc-title\">");
-        header_html.push_str(&escape_html(&doc_title));
+        header_html.push_str(&title_html);
         header_html.push_str("</h1>");
         if let Some(date) = opts.date_text.as_deref().filter(|d| !d.trim().is_empty()) {
             header_html.push_str("<div class=\"pdf-doc-meta\">");
@@ -565,7 +1387,9 @@ img {{ max-width: 100%; height: auto; border-radius: 4pt; break-inside: avoid; p
 del {{ color: #6b7280; }}
 mark {{ background: #fef08a; padding: 0 2pt; border-radius: 2pt; }}
 input[type=checkbox] {{ margin-right: 0.45em; }}
-.pdf-math-block {{ margin: 0.9em 0; text-align: center; break-inside: avoid; page-break-inside: avoid; }}
+.pdf-math-block, .md-math-display {{ display: block; margin: 0.85em 0; text-align: center; overflow-x: auto; overflow-y: hidden; break-inside: avoid; page-break-inside: avoid; }}
+.md-math-inline .katex {{ font-size: 1.05em; line-height: 1; }}
+.pdf-math-block .katex-display, .md-math-display .katex-display {{ margin: 0; overflow-x: auto; overflow-y: hidden; }}
 .hljs-keyword, .hljs-selector-tag {{ color: #cf222e; font-weight: 600; }}
 .hljs-string, .hljs-attr {{ color: #0a3069; }}
 .hljs-comment, .hljs-quote {{ color: #6e7781; font-style: italic; }}
@@ -574,25 +1398,26 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
 "#
     );
 
-    let enhance_script = r#"<script>
-(function () {
-  try {
-    if (window.hljs) {
+    let enhance_script = format!(
+        r#"<script>
+(function () {{
+  try {{
+    if (window.hljs) {{
       var codes = document.querySelectorAll("pre code");
-      for (var i = 0; i < codes.length; i++) {
-        try { window.hljs.highlightElement(codes[i]); } catch (e) {}
-      }
-    }
+      for (var i = 0; i < codes.length; i++) {{
+        try {{ window.hljs.highlightElement(codes[i]); }} catch (e) {{}}
+      }}
+    }}
     var wikiScope = document.querySelector(".pdf-sheet") || document.body;
-    if (wikiScope) {
+    if (wikiScope) {{
       var wWalker = document.createTreeWalker(wikiScope, NodeFilter.SHOW_TEXT, null);
       var wNodes = [];
-      while (wWalker.nextNode()) {
+      while (wWalker.nextNode()) {{
         var wt = wWalker.currentNode;
-        if (wt.parentElement && wt.parentElement.closest("code, pre, .katex")) continue;
+        if (wt.parentElement && wt.parentElement.closest("code, pre, .katex, [data-math-display], [data-math-inline]")) continue;
         if (wt.nodeValue && wt.nodeValue.indexOf("![[") >= 0) wNodes.push(wt);
-      }
-      for (var wi = 0; wi < wNodes.length; wi++) {
+      }}
+      for (var wi = 0; wi < wNodes.length; wi++) {{
         var wtn = wNodes[wi];
         var wval = wtn.nodeValue;
         var wre = /!\[\[([^\]\n]+?)\]\]/g;
@@ -600,7 +1425,7 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
         wre.lastIndex = 0;
         var wfrag = document.createDocumentFragment();
         var wlast = 0, wm;
-        while ((wm = wre.exec(wval)) !== null) {
+        while ((wm = wre.exec(wval)) !== null) {{
           if (wm.index > wlast) wfrag.appendChild(document.createTextNode(wval.slice(wlast, wm.index)));
           var rawSpec = wm[1].trim();
           var pipeIdx = rawSpec.indexOf("|");
@@ -611,68 +1436,24 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
             ? targetPath
             : "/api/asset?path=" + encodeURIComponent(targetPath);
           img.alt = (metaText && !/^\d+(?:px)?$/i.test(metaText)) ? metaText : targetPath;
-          if (/^\d+(?:px)?$/i.test(metaText)) {
+          if (/^\d+(?:px)?$/i.test(metaText)) {{
             img.style.maxWidth = parseInt(metaText, 10) + "px";
-          }
+          }}
           wfrag.appendChild(img);
           wlast = wre.lastIndex;
-        }
+        }}
         if (wlast < wval.length) wfrag.appendChild(document.createTextNode(wval.slice(wlast)));
         wtn.parentNode.replaceChild(wfrag, wtn);
-      }
-    }
-    if (window.katex) {
-      var paras = document.querySelectorAll("p, li, td, th, blockquote");
-      for (var j = 0; j < paras.length; j++) {
-        var el = paras[j];
-        var txt = (el.textContent || "").trim();
-        if (el.tagName === "P" && /^\$\$[\s\S]+\$\$$/.test(txt)) {
-          var body = txt.slice(2, -2).trim();
-          var box = document.createElement("div");
-          box.className = "pdf-math-block";
-          try {
-            box.innerHTML = window.katex.renderToString(body, { displayMode: true, throwOnError: false, strict: false });
-            el.replaceWith(box);
-          } catch (e) {}
-          continue;
-        }
-        var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
-        var nodes = [];
-        while (walker.nextNode()) {
-          var t = walker.currentNode;
-          if (t.parentElement && t.parentElement.closest("code, pre, .katex")) continue;
-          if (t.nodeValue && t.nodeValue.indexOf("$") >= 0) nodes.push(t);
-        }
-        for (var n = 0; n < nodes.length; n++) {
-          var tn = nodes[n];
-          var val = tn.nodeValue;
-          if (!/\$\$[^$\n]+?\$\$|\$[^$\n]+?\$/.test(val)) continue;
-          var frag = document.createDocumentFragment();
-          var re = /\$\$([^$\n]+?)\$\$|\$([^$\n]+?)\$/g;
-          var last = 0, m;
-          while ((m = re.exec(val)) !== null) {
-            if (m.index > last) frag.appendChild(document.createTextNode(val.slice(last, m.index)));
-            var span = document.createElement("span");
-            var isDisplay = typeof m[1] === "string";
-            var expr = isDisplay ? m[1].trim() : m[2];
-            try {
-              span.innerHTML = window.katex.renderToString(expr, { displayMode: isDisplay, throwOnError: false, strict: false });
-            } catch (e) {
-              span.textContent = m[0];
-            }
-            frag.appendChild(span);
-            last = re.lastIndex;
-          }
-          if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
-          tn.parentNode.replaceChild(frag, tn);
-        }
-      }
-    }
-  } finally {
+      }}
+    }}
+    {katex_render}
+  }} finally {{
     window.__pdfReady = true;
-  }
-})();
-</script>"#;
+  }}
+}})();
+</script>"#,
+        katex_render = KATEX_RENDER_JS
+    );
 
     let body_cls = if opts.preview { " class=\"is-preview\"" } else { "" };
     let preview_head = if opts.preview && opts.header_footer {
@@ -774,5 +1555,79 @@ mod tests {
         let pdf = to_pdf_html("# Ok", &opts);
         assert!(pdf.contains("\\3c \\2f style\\3e \\3c script\\3e "));
         assert!(!pdf.contains("content: \"</style>"));
+    }
+
+    #[test]
+    fn protects_inline_and_block_latex_from_markdown_mangling() {
+        let md = concat!(
+            "# $\\alpha_1$ Heading\n\n",
+            "设向量 $\\mathbf{x}_1, \\mathbf{y}_2 \\in \\mathbf{R}^n$ 且价格 \\$100。\n\n",
+            "- 添加参数：$$\\min_\\theta \\frac{1}{N}\\sum_{i=1}^N \\mathcal{L}(y_i,f_\\theta(x_i))+\\lambda\\Omega(\\theta)$$\n\n",
+            "$$\n\\begin{aligned}\na_1 &= b_1 \\\\\nc_2 &= \\{ d_2 \\}\n\\end{aligned}\n$$\n\n",
+            "`$not_math_1$`\n\n",
+            "```\n$not_math_2$\n```\n"
+        );
+        let frag = fragment(md);
+        assert!(!frag.contains("<em>1"));
+        assert!(!frag.contains("<em>2"));
+        assert!(!frag.contains("MDRSMATHTOK"));
+        assert!(frag.contains("<span class=\"md-math-inline\" data-math-inline=\"1\">\\mathbf{x}_1, \\mathbf{y}_2 \\in \\mathbf{R}^n</span>"));
+        assert!(frag.contains("<span class=\"md-math-display\" data-math-display=\"1\">\\min_\\theta \\frac{1}{N}\\sum_{i=1}^N \\mathcal{L}(y_i,f_\\theta(x_i))+\\lambda\\Omega(\\theta)</span>"));
+        assert!(frag.contains("<div class=\"pdf-math-block md-math-display\" data-math-display=\"1\">\\begin{aligned}\na_1 &amp;= b_1 \\\\\nc_2 &amp;= \\{ d_2 \\}\n\\end{aligned}</div>"));
+        assert!(frag.contains("<code>$not_math_1$</code>"));
+        assert!(frag.contains("<code>$not_math_2$\n</code>"));
+        assert!(frag.contains("$100"));
+
+        let pdf = to_pdf_html(md, &PdfHtmlOptions { include_toc: true, ..PdfHtmlOptions::default() });
+        assert!(!pdf.contains("MDRSMATHTOK"));
+        assert!(pdf.contains("<title>\\alpha_1 Heading</title>"));
+        assert!(pdf.contains("<span class=\"md-math-inline\" data-math-inline=\"1\">\\alpha_1</span>"));
+        assert!(pdf.contains("document.querySelectorAll(\"[data-math-display], [data-math-inline]\")"));
+    }
+
+    #[test]
+    fn standalone_html_embeds_katex_only_when_math_present() {
+        let with_katex = ExportOptions {
+            katex_css: Some("/*katex-css*/".to_string()),
+            katex_js: Some("window.katex={};".to_string()),
+            ..ExportOptions::default()
+        };
+        let plain_html = to_html("# Plain\n\nNo formulas here.", &with_katex);
+        assert!(!plain_html.contains("/*katex-css*/"));
+        assert!(!plain_html.contains("window.katex={};"));
+
+        let math_html = to_html("# $\\beta_0$\n\nValue $x_1^2 + y_2^2$.", &with_katex);
+        assert!(math_html.contains("/*katex-css*/"));
+        assert!(math_html.contains("window.katex={};"));
+        assert!(math_html.contains("<title>\\beta_0</title>"));
+        assert!(math_html.contains("data-math-inline=\"1\">x_1^2 + y_2^2</span>"));
+        assert!(!math_html.contains("MDRSMATHTOK"));
+    }
+
+    #[test]
+    fn math_protection_handles_attributes_code_setext_and_wiki_images() {
+        let md = concat!(
+            "```python\n# not the title\n```\n\n",
+            "# Real Title\n\n",
+            "![Plot of $f(x)$](plot.png) and [q](https://e.com/?a=$1&b=$2)\n\n",
+            "> ```bash\n> echo \"$A $B\"\n> ```\n\n",
+            "    $IND_A $IND_B\n\n",
+            "Price $5, code `$x$`, total $10.\n\n",
+            "$$\nx = 1\n$$\n---\n\n",
+            "$$$ literal triple\n\n",
+            "![[fig--1_note.png|300]]\n"
+        );
+        let html = to_html(md, &ExportOptions::default());
+        assert!(html.contains("<title>Real Title</title>"), "{}", html);
+        assert!(html.contains("<img src=\"plot.png\" alt=\"Plot of $f(x)$\""), "{}", html);
+        assert!(html.contains("href=\"https://e.com/?a=$1&amp;b=$2\""), "{}", html);
+        assert!(!html.contains("<code><span"), "{}", html);
+        assert!(html.contains("<hr />"), "{}", html);
+        assert!(!html.contains("<h2>"), "{}", html);
+        assert!(html.contains("$$$ literal triple"), "{}", html);
+
+        let pdf = to_pdf_html(md, &PdfHtmlOptions::default());
+        assert!(pdf.contains("src=\"/api/asset?path=fig--1_note.png\""), "{}", pdf);
+        assert!(pdf.contains("style=\"max-width:300px\""), "{}", pdf);
     }
 }

@@ -4,13 +4,14 @@
 use std::path::PathBuf;
 
 pub fn key(doc_path: Option<&str>) -> String {
-    match doc_path {
+    match doc_path.map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => {
             use std::collections::hash_map::DefaultHasher;
             use std::hash::{Hash, Hasher};
-            let canonical = std::fs::canonicalize(p)
-                .map(|x| x.display().to_string())
-                .unwrap_or_else(|_| p.to_string());
+            let canonical = crate::history::canonical_doc(p);
+            if canonical.is_empty() {
+                return "untitled".to_string();
+            }
             let mut h = DefaultHasher::new();
             canonical.hash(&mut h);
             format!("{:016x}", h.finish())

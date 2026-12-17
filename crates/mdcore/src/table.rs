@@ -39,15 +39,27 @@ pub fn split_row(line: &str) -> Vec<String> {
     while let Some(c) = chars.next() {
         match c {
             '\\' => {
-                if let Some(&n) = chars.peek() {
-                    if n == '|' {
-                        cur.push('|');
-                        chars.next();
-                        last_was_sep = false;
-                        continue;
-                    }
+                let mut bs = 1usize;
+                while matches!(chars.peek(), Some('\\')) {
+                    chars.next();
+                    bs += 1;
                 }
-                cur.push('\\');
+                if matches!(chars.peek(), Some('|')) {
+                    for _ in 0..(bs / 2) {
+                        cur.push('\\');
+                    }
+                    if bs % 2 == 1 {
+                        chars.next();
+                        cur.push('|');
+                        last_was_sep = false;
+                    } else {
+                        last_was_sep = false;
+                    }
+                    continue;
+                }
+                for _ in 0..bs {
+                    cur.push('\\');
+                }
                 last_was_sep = false;
             }
             '|' => {
@@ -64,8 +76,7 @@ pub fn split_row(line: &str) -> Vec<String> {
     if t.starts_with('|') && !cells.is_empty() {
         cells.remove(0);
     }
-    let _ = last_was_sep;
-    if t.ends_with('|') && !t.ends_with("\\|") && !cells.is_empty() {
+    if last_was_sep && !cells.is_empty() {
         cells.pop();
     }
     cells.into_iter().map(|c| c.trim().to_string()).collect()
@@ -134,7 +145,38 @@ pub fn width(s: &str) -> usize {
 }
 
 fn escape(cell: &str) -> String {
-    cell.replace('\r', " ").replace('\n', " ").replace('|', "\\|")
+    let cleaned = cell.replace('\r', " ").replace('\n', " ");
+    let mut out = String::with_capacity(cleaned.len());
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' {
+            let mut j = i;
+            while j < chars.len() && chars[j] == '\\' {
+                j += 1;
+            }
+            let bs = j - i;
+            if j < chars.len() && chars[j] == '|' {
+                for _ in 0..(bs * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('|');
+                i = j + 1;
+            } else {
+                for _ in 0..bs {
+                    out.push('\\');
+                }
+                i = j;
+            }
+        } else if chars[i] == '|' {
+            out.push_str("\\|");
+            i += 1;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 impl Table {

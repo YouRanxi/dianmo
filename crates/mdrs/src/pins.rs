@@ -96,13 +96,43 @@ pub fn is_pinned(target: &str) -> bool {
     !target.is_empty() && load().iter().any(|x| same(x, target))
 }
 
-/// Follow a rename, so a pinned note does not turn into a dead row.
+fn descendant_tail<'a>(item: &'a str, folder: &str) -> Option<String> {
+    let norm_item = item.trim().replace('\\', "/");
+    let norm_folder = folder.trim().replace('\\', "/");
+    let norm_folder = norm_folder.trim_end_matches('/');
+    if norm_folder.is_empty() {
+        return None;
+    }
+    let prefix = format!("{}/", norm_folder);
+    let matches_prefix = if cfg!(windows) {
+        norm_item
+            .to_ascii_lowercase()
+            .starts_with(&prefix.to_ascii_lowercase())
+    } else {
+        norm_item.starts_with(&prefix)
+    };
+    if matches_prefix {
+        Some(norm_item[prefix.len()..].to_string())
+    } else {
+        None
+    }
+}
+
+/// Follow a rename, so a pinned note (or pinned item inside a renamed folder)
+/// does not turn into a dead row.
 pub fn repath(old: &str, new: &str) -> Vec<String> {
     let mut list = load();
     let mut changed = false;
     for item in list.iter_mut() {
         if same(item, old) {
             *item = new.to_string();
+            changed = true;
+        } else if let Some(tail) = descendant_tail(item, old) {
+            let mut rebuilt = PathBuf::from(new);
+            for seg in tail.split('/').filter(|s| !s.is_empty()) {
+                rebuilt.push(seg);
+            }
+            *item = rebuilt.display().to_string();
             changed = true;
         }
     }
@@ -112,11 +142,11 @@ pub fn repath(old: &str, new: &str) -> Vec<String> {
     list
 }
 
-/// Drop the pin of a file the user deleted.
+/// Drop the pin of a deleted file or folder (and any pins inside that folder).
 pub fn forget(target: &str) -> Vec<String> {
     let mut list = load();
     let before = list.len();
-    list.retain(|x| !same(x, target));
+    list.retain(|x| !same(x, target) && descendant_tail(x, target).is_none());
     if list.len() != before {
         let _ = save(&list);
     }

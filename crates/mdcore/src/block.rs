@@ -64,20 +64,20 @@ pub fn is_fence_open(line: &str) -> Option<(char, usize, String)> {
     if len < 3 {
         return None;
     }
+    if c == TICK && t[len..].contains(TICK) {
+        return None;
+    }
     let info = t[len..].trim().to_string();
     Some((c, len, info))
 }
 
 pub fn is_rule(line: &str) -> bool {
     let t = line.trim();
-    if t.len() < 3 {
-        return false;
-    }
-    let c = t.chars().next().unwrap_or(' ');
-    if c != '-' && c != '*' && c != '_' {
-        return false;
-    }
-    t.chars().all(|x| x == c || x == ' ')
+    let c = match t.chars().next() {
+        Some(ch) if ch == '-' || ch == '*' || ch == '_' => ch,
+        _ => return false,
+    };
+    t.chars().all(|x| x == c || x == ' ') && t.chars().filter(|&x| x == c).count() >= 3
 }
 
 pub fn heading_level(line: &str) -> Option<u8> {
@@ -97,7 +97,7 @@ pub fn heading_level(line: &str) -> Option<u8> {
 pub fn task_marker(line: &str) -> Option<bool> {
     let t = line.trim_start();
     let rest = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ "))?;
-    if rest.len() < 3 {
+    if rest.len() < 3 || !matches!(rest.as_bytes().get(3), None | Some(b' ' | b'\t')) {
         return None;
     }
     let head: String = rest.chars().take(3).collect();
@@ -139,17 +139,44 @@ fn looks_like_html(line: &str) -> bool {
     if !t.starts_with('<') {
         return false;
     }
-    let mut it = t[1..].chars();
-    match it.next() {
-        Some('/') => it.next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false),
-        Some(c) if c.is_ascii_alphabetic() => {
-            let name: String = std::iter::once(c)
-                .chain(it.take_while(|c| c.is_ascii_alphanumeric() || *c == '-'))
-                .collect();
-            !name.is_empty() && !["http", "https", "mailto", "ftp"].contains(&name.as_str())
-        }
-        _ => false,
+    if t.starts_with("<!--") {
+        return true;
     }
+    let Some(close) = t[1..].find('>') else {
+        return false;
+    };
+    let inside = &t[1..1 + close];
+    let after = inside.strip_prefix('/').unwrap_or(inside);
+    let mut bytes = after.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    let name_len = 1 + after[1..]
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    let name = &after[..name_len];
+    if ["http", "https", "mailto", "ftp"].iter().any(|s| name.eq_ignore_ascii_case(s)) {
+        return false;
+    }
+    let rest = &after[name_len..];
+    if rest.is_empty() {
+        return true;
+    }
+    if inside.starts_with('/') {
+        return rest.trim().is_empty();
+    }
+    if rest.starts_with('@') {
+        return false;
+    }
+    let first_rest = rest.as_bytes()[0];
+    if matches!(first_rest, b' ' | b'\t') {
+        return true;
+    }
+    first_rest == b'/' && rest[1..].trim().is_empty()
 }
 
 pub fn is_footnote_def(line: &str) -> bool {
@@ -226,19 +253,23 @@ pub fn parse_block_at(lines: &[&str], i: usize) -> (Block, usize) {
     }
 
     if trim == "$$" || (trim.starts_with("$$") && trim.ends_with("$$") && trim.len() >= 4) {
-        if trim != "$$" {
+        if trim != "$$" && !trim[2..trim.len() - 2].contains("$$") {
             return (Block::newb(BlockKind::Math, i, indent), i + 1);
         }
-        let mut j = i + 1;
-        let mut end = n.saturating_sub(1).max(i);
-        while j < n {
-            if lines[j].trim_end().ends_with("$$") {
-                end = j;
-                break;
+        if trim != "$$" && trim[2..trim.len() - 2].contains("$$") {
+            // Multiple inline display formulas on one line (e.g. `$$a$$ + $$b$$`) belong to inline math.
+        } else {
+            let mut j = i + 1;
+            let mut end = n.saturating_sub(1).max(i);
+            while j < n {
+                if lines[j].trim_end().ends_with("$$") {
+                    end = j;
+                    break;
+                }
+                j += 1;
             }
-            j += 1;
+            return (Block { kind: BlockKind::Math, start: i, end, indent }, end + 1);
         }
-        return (Block { kind: BlockKind::Math, start: i, end, indent }, end + 1);
     }
 
     if is_rule(line) {

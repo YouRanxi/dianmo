@@ -53,6 +53,7 @@ fn utf8_lead_len(byte: u8) -> usize {
 }
 
 fn find_run(b: &[u8], from: usize, ch: u8, want: usize) -> Option<usize> {
+    let exact = ch == TICK || ch == b'$';
     let mut i = from;
     while i < b.len() {
         if b[i] == b'\\' && ch != TICK {
@@ -64,7 +65,7 @@ fn find_run(b: &[u8], from: usize, ch: u8, want: usize) -> Option<usize> {
         }
         if b[i] == ch {
             let n = run_len(b, i, ch);
-            if n >= want {
+            if if exact { n == want } else { n >= want } {
                 return Some(i);
             }
             i += n;
@@ -123,6 +124,9 @@ fn scan_emphasis(s: &str, b: &[u8], i: usize, ch: u8, spans: &mut Vec<Span>) -> 
     }
     match find_run(b, i + n, ch, n) {
         Some(c) if c > i + n => {
+            if ch == b'_' && c + n < b.len() && is_word_byte(b[c + n]) {
+                return i + n;
+            }
             let kind = if n >= 2 { SpanKind::Strong } else { SpanKind::Emph };
             spans.push(Span { start: i, end: i + n, kind: SpanKind::Marker });
             spans.push(Span { start: i + n, end: c, kind });
@@ -169,10 +173,7 @@ fn scan_bracket(s: &str, b: &[u8], i: usize, image: bool, spans: &mut Vec<Span>)
         spans.push(Span { start: end.saturating_sub(1), end, kind: SpanKind::Marker });
         return end;
     }
-    // Reference style or plain brackets: hide the brackets on inactive lines.
-    spans.push(Span { start: i, end: i + open_len, kind: SpanKind::Marker });
-    spans.push(Span { start: close, end: close + 1, kind: SpanKind::Marker });
-    close + 1
+    i + open_len
 }
 
 /// Scan one line of markdown for inline spans.
@@ -287,13 +288,19 @@ pub fn scan_line(s: &str) -> Vec<Span> {
                 if let Some(rel) = s[i..].find('>') {
                     let end = i + rel + 1;
                     let body = &s[i + 1..i + rel];
-                    let kind = if body.starts_with("http") || body.starts_with("mailto:") {
-                        SpanKind::Url
+                    let body_lower = body.to_ascii_lowercase();
+                    if body_lower.starts_with("http://")
+                        || body_lower.starts_with("https://")
+                        || body_lower.starts_with("mailto:")
+                    {
+                        spans.push(Span { start: i, end, kind: SpanKind::Url });
+                        i = end;
+                    } else if is_valid_inline_html(body) {
+                        spans.push(Span { start: i, end, kind: SpanKind::Html });
+                        i = end;
                     } else {
-                        SpanKind::Html
-                    };
-                    spans.push(Span { start: i, end, kind });
-                    i = end;
+                        i = advance(s, i);
+                    }
                 } else {
                     i = advance(s, i);
                 }
@@ -302,6 +309,39 @@ pub fn scan_line(s: &str) -> Vec<Span> {
         }
     }
     normalize(s, spans)
+}
+
+fn is_valid_inline_html(body: &str) -> bool {
+    if body.contains('<') || body.contains('\n') {
+        return false;
+    }
+    if let Some(rest) = body.strip_prefix("!--") {
+        return rest.ends_with("--");
+    }
+    let after = body.strip_prefix('/').unwrap_or(body);
+    let mut bytes = after.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    let name_len = 1 + after[1..]
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    let rest = &after[name_len..];
+    if body.starts_with('/') {
+        return rest.trim().is_empty();
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    if rest.starts_with('@') {
+        return false;
+    }
+    let b0 = rest.as_bytes()[0];
+    matches!(b0, b' ' | b'\t') || (b0 == b'/' && rest[1..].trim().is_empty())
 }
 
 fn normalize(s: &str, mut spans: Vec<Span>) -> Vec<Span> {
@@ -367,7 +407,9 @@ pub fn strip_markup(s: &str) -> String {
         if sp.start > cursor {
             out.push_str(&s[cursor..sp.start]);
         }
-        if !matches!(sp.kind, SpanKind::Marker | SpanKind::Html) {
+        let skip = matches!(sp.kind, SpanKind::Marker | SpanKind::Html)
+            || (sp.kind == SpanKind::Url && !s[sp.start..].starts_with('<'));
+        if !skip {
             out.push_str(&s[sp.start..sp.end]);
         }
         cursor = sp.end;

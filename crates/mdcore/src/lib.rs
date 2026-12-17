@@ -73,11 +73,12 @@ impl Engine {
     pub fn new(text: &str) -> Self {
         let doc = Doc::new(text);
         let blocks = block::parse_blocks(&doc.lines());
+        let saved_hash = digest(doc.text());
         Engine {
             doc,
             hist: history::History::new(200),
             path: None,
-            saved_hash: digest(text),
+            saved_hash,
             version: 0,
             dirty_cache: std::cell::Cell::new(Some(false)),
             blocks,
@@ -126,7 +127,14 @@ impl Engine {
     /// (`incremental::patch`). When that cannot be done safely it falls back to
     /// parsing the whole document.
     pub fn apply(&mut self, text: &str) {
-        if text == self.doc.text() {
+        let normalized;
+        let cmp = if text.contains('\r') {
+            normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            normalized.as_str()
+        } else {
+            text
+        };
+        if cmp == self.doc.text() {
             return;
         }
         let patched = incremental::patch_in_place(self.doc.text(), self.doc.line_starts(), &mut self.blocks, text);
@@ -222,8 +230,10 @@ impl Engine {
         let mut tmp_os = target.clone().into_os_string();
         tmp_os.push(".tmp");
         let tmp = std::path::PathBuf::from(tmp_os);
-        std::fs::write(&tmp, &text)?;
-        if let Ok(f) = std::fs::File::open(&tmp) {
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(text.as_bytes())?;
             let _ = f.sync_all();
         }
         if target.exists() {

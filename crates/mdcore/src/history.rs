@@ -38,6 +38,7 @@ impl History {
 
     pub fn record(&mut self, previous: &str) {
         if self.undo.back().map(|s| s.as_str()) == Some(previous) {
+            self.redo.clear();
             return;
         }
         self.used_bytes += previous.len();

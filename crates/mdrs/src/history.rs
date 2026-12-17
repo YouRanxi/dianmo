@@ -46,7 +46,7 @@ fn decode_percent(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn canonical_doc(doc: &str) -> String {
+pub(crate) fn canonical_doc(doc: &str) -> String {
     let trimmed = doc.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -60,12 +60,20 @@ fn canonical_doc(doc: &str) -> String {
         }
         return decode_percent(trimmed);
     }
-    std::fs::canonicalize(trimmed)
-        .map(|p| {
-            let s = p.display().to_string();
-            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
-        })
-        .unwrap_or_else(|_| trimmed.to_string())
+    let clean_fallback = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    let p = PathBuf::from(clean_fallback);
+    if let Ok(canon) = std::fs::canonicalize(&p) {
+        let s = canon.display().to_string();
+        return s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+    }
+    if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let joined = canon_parent.join(name);
+            let s = joined.display().to_string();
+            return s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+        }
+    }
+    clean_fallback.to_string()
 }
 
 fn key(doc: &str) -> String {

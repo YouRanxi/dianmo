@@ -27,17 +27,25 @@ pub struct Hit {
     pub after: String,
 }
 
+fn is_word_boundary_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 fn build(q: &str, o: &Options) -> Result<Regex, String> {
     let mut pat = if o.regex { q.to_string() } else { regex::escape(q) };
     if o.whole_word {
         // Wrapping a user pattern in a non-capturing group keeps group numbers
         // intact, so "whole word + regex" behaves like the switch says instead
         // of being silently ignored.
-        pat = if o.regex {
-            format!("\\b(?:{})\\b", pat)
-        } else {
-            format!("\\b{}\\b", pat)
-        };
+        let need_head = o.regex || q.chars().next().map(is_word_boundary_char).unwrap_or(false);
+        let need_tail = o.regex || q.chars().last().map(is_word_boundary_char).unwrap_or(false);
+        let core = if o.regex { format!("(?:{})", pat) } else { pat };
+        pat = format!(
+            "{}{}{}",
+            if need_head { "\\b" } else { "" },
+            core,
+            if need_tail { "\\b" } else { "" }
+        );
     }
     RegexBuilder::new(&pat)
         .case_insensitive(!o.case_sensitive)
@@ -99,23 +107,28 @@ pub fn replace_all(text: &str, q: &str, with: &str, o: &Options) -> Result<(Stri
     }
     let re = build(q, o)?;
     let mut count = 0usize;
-    let out = if o.regex {
-        re.replace_all(text, |caps: &regex::Captures| {
-            count += 1;
-            let mut rep = String::new();
-            caps.expand(with, &mut rep);
-            rep
-        })
-        .into_owned()
-    } else {
-        // Literal search: the replacement is plain text. Expanding it would eat
-        // any "$1" or "${name}" the user actually typed, and a literal query has
-        // no groups to expand in the first place.
-        re.replace_all(text, |_: &regex::Captures| {
-            count += 1;
-            with.to_string()
-        })
-        .into_owned()
-    };
-    Ok((out, count))
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let replaced = if o.regex {
+            re.replace_all(line, |caps: &regex::Captures| {
+                count += 1;
+                let mut rep = String::new();
+                caps.expand(with, &mut rep);
+                rep
+            })
+            .into_owned()
+        } else {
+            // Literal search: the replacement is plain text. Expanding it would eat
+            // any "$1" or "${name}" the user actually typed, and a literal query has
+            // no groups to expand in the first place.
+            re.replace_all(line, |_: &regex::Captures| {
+                count += 1;
+                with.to_string()
+            })
+            .into_owned()
+        };
+        out_lines.push(replaced);
+    }
+    Ok((out_lines.join("\n"), count))
 }

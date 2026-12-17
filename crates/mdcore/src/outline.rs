@@ -18,7 +18,7 @@ pub fn build(blocks: &[Block], lines: &[&str]) -> Vec<Heading> {
         if let BlockKind::Heading(level) = b.kind {
             let raw = lines.get(b.start).copied().unwrap_or("");
             let body = raw.trim_start().trim_start_matches('#');
-            let text = strip_markup(body.trim()).replace('|', "");
+            let text = strip_markup(body.trim());
             if text.is_empty() {
                 continue;
             }

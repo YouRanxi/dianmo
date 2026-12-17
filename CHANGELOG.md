@@ -6,6 +6,13 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.46 — 桌面端原生窗口
+
+- **桌面端改为原生窗口**（`tao` + `wry` 内嵌 WebView）：双击或拖动 `.md` 文件直接在本机窗口里打开编辑器，不再起浏览器；标题跟随文档、主题色同步窗口边框/标题栏（Windows DWM 暗色标题栏与配色），任务栏与窗口使用点墨品牌图标（`crates/mdrs/build.rs` 生成）
+- **原生文件对话框**（`rfd`）：`/api/dialog/open-file`、`/api/dialog/open-folder`、`/api/dialog/save-file`，桌面端不再依赖浏览器下载目录与 prompt 输入完整路径
+- **图片处理**：`/api/assets/refs`（列出文档引用到的资源）、`/api/assets/locate`（在文档同级 / 附件目录 / 库内定位裸文件名）、`/api/image/save-dir`（把粘贴的图片存到文档旁并写回引用）
+- 拖放文件/文件夹到窗口即可打开（`DropPaths`），`serve` 子命令仍可用于浏览器模式
+- 引擎与服务端同步加固（`mdcore` 55 项、`mdrs` 68 项，共 **140 项测试全绿**）
 ## 1.8.45 — 手机端删除进回收站、列表立即刷新
 
 - **删除进回收站**：SAF 没有回收站，原来 `deleteDocument` 是硬删除、不可恢复。现在删除文件先把内容拷进 `<filesDir>/dianmo/trash/<时间戳>-<文件名>`（与桌面端 `trash_root()` 同目录同命名，所以回收站面板直接能列出），并在 `<filesDir>/dianmo/trashmeta/` 记录原始 SAF 父目录；确认删除失败时把副本撤回，不会留下孤儿

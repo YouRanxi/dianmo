@@ -454,10 +454,19 @@ fn build_range_inner(
     // /api/meta serves it separately
     let outline = if windowed { Vec::new() } else { outline::build(blocks, lines) };
     let stats = stats::compute(doc);
-    let title = outline
+    let title = blocks
         .iter()
-        .find(|h| h.level == 1)
-        .map(|h| h.text.clone())
+        .find_map(|b| {
+            if matches!(b.kind, BlockKind::Heading(1)) {
+                let raw = lines.get(b.start).copied().unwrap_or("");
+                let body = raw.trim_start().trim_start_matches('#');
+                let cleaned = crate::inline::strip_markup(body.trim());
+                if !cleaned.is_empty() {
+                    return Some(cleaned);
+                }
+            }
+            None
+        })
         .unwrap_or_else(|| {
             // the tab title must not show raw markers from the first line
             crate::inline::strip_markup(doc.line(0)).chars().take(60).collect::<String>()
@@ -503,26 +512,40 @@ fn build_range_inner(
         let end = b.end.min(lines.len().saturating_sub(1));
         let text = if end == b.start && kind == "math" {
             let t = lines[b.start].trim();
-            t.strip_prefix("$$")
-                .and_then(|s| s.strip_suffix("$$"))
-                .unwrap_or(t)
-                .trim()
-                .to_string()
+            if t == "$$" {
+                String::new()
+            } else {
+                t.strip_prefix("$$")
+                    .and_then(|s| s.strip_suffix("$$"))
+                    .unwrap_or(t)
+                    .trim()
+                    .to_string()
+            }
         } else {
             let mut body: Vec<&str> = if end > b.start { lines[b.start + 1..=end].to_vec() } else { Vec::new() };
             // Drop a trailing closing fence / $ line.
-            if let Some(last) = body.last() {
+            if let Some(last) = body.last_mut() {
                 let t = last.trim();
-                let closes = match &b.kind {
+                match &b.kind {
                     BlockKind::Fence { fence, len, .. } => {
                         let run = t.chars().take_while(|&c| c == *fence).count();
-                        run >= *len && t[run..].trim().is_empty()
+                        if run >= *len && t[run..].trim().is_empty() {
+                            body.pop();
+                        }
                     }
-                    BlockKind::Math => t.len() >= 2 && t.chars().all(|c| c == '$'),
-                    _ => false,
-                };
-                if closes {
-                    body.pop();
+                    BlockKind::Math => {
+                        if t.len() >= 2 && t.chars().all(|c| c == '$') {
+                            body.pop();
+                        } else if let Some(stripped) = last.trim_end().strip_suffix("$$") {
+                            let s = stripped.trim_end();
+                            if s.is_empty() {
+                                body.pop();
+                            } else {
+                                *last = s;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
             body.join("\n")

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-ui-style="inkline" data-theme-style="paper" data-accent="crimson">
+<html lang="zh-CN" data-theme-style="everforest">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no">
@@ -69,6 +69,8 @@
     </div>
   </aside>
 
+  <div id="sidebar-resizer" class="sidebar-resizer" aria-hidden="true"></div>
+
   <main>
     <header id="bar">
       <button id="btn-side" class="icon svg-icon" title="折叠/展开侧栏 (Ctrl+Shift+L)">
@@ -102,11 +104,17 @@
           <span>PDF</span>
         </button>
       </div>
-      <select id="sel-style" class="bar-select" title="主题风格 (纸张 / 中性 / 海洋 / 高对比)">
-        <option value="paper">纸张</option>
-        <option value="neutral">中性</option>
-        <option value="ocean">海洋</option>
-        <option value="contrast">高对比</option>
+      <select id="sel-style" class="bar-select" title="主题风格">
+        <option value="everforest">森苔护眼</option>
+        <option value="flexoki">油墨纸本</option>
+        <option value="rosepine">松烟玫瑰</option>
+        <option value="catppuccin">拿铁摩卡</option>
+        <option value="lapis">青金石</option>
+        <option value="nord">极光冷灰</option>
+        <option value="paper">素笺暖白</option>
+        <option value="neutral">留白极简</option>
+        <option value="ocean">晴海蔚蓝</option>
+        <option value="contrast">曜紫星夜</option>
       </select>
       <button id="btn-settings" class="icon svg-icon" title="设置 (Ctrl+,)">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
@@ -119,6 +127,45 @@
       <button id="draft-discard" class="mini" type="button">忽略</button>
     </div>
     <div id="scroller">
+      <section id="welcome-hero" class="welcome-hero is-hidden" aria-label="欢迎面板">
+        <div class="wh-top">
+          <div class="wh-brand">
+            <span class="wh-logo" aria-hidden="true">
+              <svg viewBox="0 0 512 512"><rect width="512" height="512" rx="116" fill="#F5F4F0"/><path d="M256 106L354 254 318 368H194L158 254z" fill="#181B22"/><rect x="194" y="386" width="124" height="22" rx="11" fill="#181B22"/><rect x="249" y="104" width="14" height="142" fill="#F5F4F0"/><circle cx="256" cy="246" r="24" fill="#2F6FEB"/></svg>
+            </span>
+            <div>
+              <div class="wh-title-row">
+                <span class="wh-title">点墨</span>
+                <span id="welcome-ver" class="wh-ver">桌面版</span>
+              </div>
+              <div class="wh-sub">轻量、护眼、即时渲染的本地 Markdown 写作空间</div>
+            </div>
+          </div>
+          <button id="btn-welcome-hide" class="wh-hide" type="button" title="暂时收起欢迎卡片">收起引导</button>
+        </div>
+        <div class="wh-actions">
+          <button id="wh-open-folder" class="wh-act" type="button">
+            <span class="wh-act-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/></svg></span>
+            <span class="wh-act-txt"><b>打开笔记文件夹</b><small>浏览目录、搜索与管理附件</small></span>
+          </button>
+          <button id="wh-open-file" class="wh-act" type="button">
+            <span class="wh-act-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4.4 2.5h4.3L12 5.8v7.7a1 1 0 0 1-1 1H4.4a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1Z"/><path d="M8.6 2.6v3.2h3.2"/></svg></span>
+            <span class="wh-act-txt"><b>打开本地笔记</b><small>支持 .md / .markdown / .txt</small></span>
+          </button>
+          <button id="wh-new-note" class="wh-act" type="button">
+            <span class="wh-act-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></span>
+            <span class="wh-act-txt"><b>新建空白笔记</b><small>在新标签页立即开始写作</small></span>
+          </button>
+          <button id="wh-appearance" class="wh-act" type="button">
+            <span class="wh-act-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M8 2.2 12 6.2a5.5 5.5 0 1 1-8 0L8 2.2Z"/></svg></span>
+            <span class="wh-act-txt"><b>外观与护眼主题</b><small>6 套桌面端低疲劳配色切换</small></span>
+          </button>
+        </div>
+        <div id="welcome-recent" class="wh-recent is-hidden"></div>
+      </section>
+      <div id="doc-inline-title" class="doc-inline-title is-hidden" aria-label="当前笔记文件名">
+        <textarea id="doc-inline-input" class="dit-input" rows="1" spellcheck="false" autocomplete="off" placeholder="未命名" aria-label="笔记文件名"></textarea>
+      </div>
       <div id="write" contenteditable="true" spellcheck="false" autocapitalize="off" autocomplete="off"></div>
     </div>
     <div id="mobile-bar" class="mobile-bar" aria-hidden="true">
@@ -176,6 +223,37 @@
       <button id="settings-close" class="icon" type="button" title="关闭 (Esc)">✕</button>
     </div>
     <div class="settings-body">
+      <nav id="desktop-set-nav" class="desktop-set-nav" aria-label="设置分类">
+        <button class="dset-item is-on" type="button" data-dset="general">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>常规与导出</span>
+        </button>
+        <button class="dset-item" type="button" data-dset="appearance">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+          <span>外观与字体</span>
+        </button>
+        <button class="dset-item" type="button" data-dset="history">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>版本历史</span>
+        </button>
+        <button class="dset-item" type="button" data-dset="trash">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+          <span>回收站</span>
+        </button>
+        <button class="dset-item" type="button" data-dset="clean">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          <span>附件清理</span>
+        </button>
+        <button class="dset-item" type="button" data-dset="keymap">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+          <span>快捷键</span>
+        </button>
+        <button class="dset-item" type="button" data-dset="about">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+          <span>关于点墨</span>
+        </button>
+      </nav>
+      <div class="settings-pages">
 
       <!-- 根页：分组卡片，带 › 的行进二级页 -->
       <div id="set-root" class="set-scroll">
@@ -206,7 +284,7 @@
           </div>
         </div>
 
-        <div class="set-group">
+        <div class="set-group mobile-nav-only">
           <div class="set-glabel">外观</div>
           <div class="set-card">
             <button class="set-row set-nav" type="button" data-page="appearance" data-title="外观">
@@ -214,12 +292,12 @@
                 <div class="set-lab">外观</div>
                 <div class="set-sub">主题风格、配色与字体</div>
               </div>
-              <div class="set-val"><span id="val-appearance">跟随系统 · 墨刻 · 纸张 · 朱红</span><span class="set-chev">›</span></div>
+              <div class="set-val"><span id="val-appearance">跟随系统 · 森苔护眼</span><span class="set-chev">›</span></div>
             </button>
           </div>
         </div>
 
-        <div class="set-group">
+        <div class="set-group mobile-nav-only">
           <div class="set-glabel">数据</div>
           <div class="set-card">
             <button class="set-row set-nav" type="button" data-page="history" data-title="版本历史">
@@ -237,6 +315,67 @@
           </div>
         </div>
 
+        <div class="set-group paste-settings-group">
+          <div class="set-glabel-row">
+            <span class="set-glabel">图片粘贴与重命名</span>
+            <button id="btn-paste-reset" class="mini clean-reset-btn" type="button" title="恢复图片粘贴与重命名默认配置">恢复默认</button>
+          </div>
+          <div class="set-card clean-card">
+            <div class="set-row clean-row">
+              <div class="clean-row-meta">
+                <div class="set-lab">粘贴时弹窗重命名</div>
+                <div class="set-sub">参考 obsidian-paste-image-rename，粘贴/拖入图片时确认名称与保存目录</div>
+              </div>
+              <label class="set-sw"><input type="checkbox" id="opt-paste-modal" checked><i></i></label>
+            </div>
+            <div class="set-row clean-row">
+              <div class="clean-row-meta">
+                <div class="set-lab">保存位置</div>
+                <div class="set-sub">自动匹配当前目录或上级 attachment/assets 文件夹</div>
+              </div>
+              <div class="clean-ctrl">
+                <select id="opt-paste-mode" class="set-select">
+                  <option value="auto">自动检测附件目录</option>
+                  <option value="sub">当前笔记子目录</option>
+                  <option value="vault">工作区根目录子目录</option>
+                  <option value="custom" class="desktop-only-opt">自定义文件夹路径</option>
+                </select>
+              </div>
+            </div>
+            <div class="set-row clean-row is-hidden" id="paste-dir-row">
+              <div class="clean-row-meta">
+                <div class="set-lab" id="paste-dir-label">子目录 / 路径</div>
+                <div class="set-sub" id="paste-dir-sub">设置图片存放文件夹名称或完整路径</div>
+              </div>
+              <div class="clean-ctrl clean-ctrl-grow">
+                <input id="opt-paste-dir" class="clean-input" type="text" placeholder="attachment" autocomplete="off" spellcheck="false">
+                <button id="btn-paste-dir-browse" class="clean-btn desktop-only-ctrl is-hidden" type="button">浏览…</button>
+              </div>
+            </div>
+            <div class="set-row set-row-stack clean-dirs-row">
+              <div class="clean-dirs-bar">
+                <div class="clean-row-meta">
+                  <div class="set-lab">命名模板</div>
+                  <div class="set-sub">支持 {{fileName}}、{{firstHeading}}、{{imageNameKey}}、{{dirName}}、{{DATE:YYYYMMDDHHmmss}}</div>
+                </div>
+                <div class="clean-ctrl clean-ctrl-grow">
+                  <input id="opt-paste-pattern" class="clean-input is-mono" type="text" placeholder="{{fileName}}-{{DATE:YYYYMMDDHHmmss}}" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+            </div>
+            <div class="set-row clean-row">
+              <div class="clean-row-meta">
+                <div class="set-lab">插入格式</div>
+                <div class="set-sub">控制粘贴后写入笔记的图片语法</div>
+              </div>
+              <div class="seg" id="paste-link-style">
+                <button type="button" data-link-style="markdown" class="is-on">Markdown</button>
+                <button type="button" data-link-style="wiki">双链 ![[]]</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="set-group">
           <div class="set-glabel">导出</div>
           <div class="set-card">
@@ -251,7 +390,7 @@
           </div>
         </div>
 
-        <div class="set-group" id="group-keymap">
+        <div class="set-group mobile-nav-only" id="group-keymap">
           <div class="set-glabel">快捷键</div>
           <div class="set-card">
             <button class="set-row set-nav" type="button" data-page="keymap" data-title="快捷键">
@@ -261,7 +400,7 @@
           </div>
         </div>
 
-        <div class="set-group">
+        <div class="set-group mobile-nav-only">
           <div class="set-card">
             <button class="set-row set-nav" type="button" data-page="about" data-title="关于点墨">
               <div class="set-lab">关于</div>
@@ -287,7 +426,7 @@
             <div class="set-row set-row-stack">
               <div class="set-lab">界面风格</div>
               <div class="ui-showcase-grid" id="ui-style-modes" role="radiogroup" aria-label="界面风格">
-                <button type="button" class="ui-show-card" data-ui-style="classic" aria-checked="false">
+                <button type="button" class="ui-show-card is-on" data-ui-style="classic" aria-checked="true">
                   <div class="ui-show-stage stage-classic" aria-hidden="true">
                     <div class="ms-sheet">
                       <div class="ms-bar">
@@ -310,7 +449,7 @@
                     <span class="ui-show-desc">柔和留白</span>
                   </div>
                 </button>
-                <button type="button" class="ui-show-card is-on" data-ui-style="inkline" aria-checked="true">
+                <button type="button" class="ui-show-card" data-ui-style="inkline" aria-checked="false">
                   <div class="ui-show-stage stage-inkline" aria-hidden="true">
                     <div class="ms-sheet">
                       <div class="ms-bar">
@@ -407,14 +546,68 @@
             <div class="set-row set-row-stack">
               <div class="set-lab">配色风格</div>
               <div class="style-grid" id="style-modes">
-                <button type="button" data-style="paper" class="is-on">
+                <button type="button" data-style="everforest" class="desktop-only-style is-on">
+                  <span class="style-preview sp-everforest" aria-hidden="true">
+                    <span class="sp-top"></span>
+                    <span class="sp-line sp-l1"></span>
+                    <span class="sp-line sp-l2"></span>
+                    <span class="sp-bar"></span>
+                  </span>
+                  <span class="style-name">森苔护眼</span>
+                </button>
+                <button type="button" data-style="flexoki" class="desktop-only-style">
+                  <span class="style-preview sp-flexoki" aria-hidden="true">
+                    <span class="sp-top"></span>
+                    <span class="sp-line sp-l1"></span>
+                    <span class="sp-line sp-l2"></span>
+                    <span class="sp-bar"></span>
+                  </span>
+                  <span class="style-name">油墨纸本</span>
+                </button>
+                <button type="button" data-style="rosepine" class="desktop-only-style">
+                  <span class="style-preview sp-rosepine" aria-hidden="true">
+                    <span class="sp-top"></span>
+                    <span class="sp-line sp-l1"></span>
+                    <span class="sp-line sp-l2"></span>
+                    <span class="sp-bar"></span>
+                  </span>
+                  <span class="style-name">松烟玫瑰</span>
+                </button>
+                <button type="button" data-style="catppuccin" class="desktop-only-style">
+                  <span class="style-preview sp-catppuccin" aria-hidden="true">
+                    <span class="sp-top"></span>
+                    <span class="sp-line sp-l1"></span>
+                    <span class="sp-line sp-l2"></span>
+                    <span class="sp-bar"></span>
+                  </span>
+                  <span class="style-name">拿铁摩卡</span>
+                </button>
+                <button type="button" data-style="lapis" class="desktop-only-style">
+                  <span class="style-preview sp-lapis" aria-hidden="true">
+                    <span class="sp-top"></span>
+                    <span class="sp-line sp-l1"></span>
+                    <span class="sp-line sp-l2"></span>
+                    <span class="sp-bar"></span>
+                  </span>
+                  <span class="style-name">青金石</span>
+                </button>
+                <button type="button" data-style="nord" class="desktop-only-style">
+                  <span class="style-preview sp-nord" aria-hidden="true">
+                    <span class="sp-top"></span>
+                    <span class="sp-line sp-l1"></span>
+                    <span class="sp-line sp-l2"></span>
+                    <span class="sp-bar"></span>
+                  </span>
+                  <span class="style-name">极光冷灰</span>
+                </button>
+                <button type="button" data-style="paper">
                   <span class="style-preview sp-paper" aria-hidden="true">
                     <span class="sp-top"></span>
                     <span class="sp-line sp-l1"></span>
                     <span class="sp-line sp-l2"></span>
                     <span class="sp-bar"></span>
                   </span>
-                  <span class="style-name">纸张</span>
+                  <span class="style-name">素笺暖白</span>
                 </button>
                 <button type="button" data-style="neutral">
                   <span class="style-preview sp-neutral" aria-hidden="true">
@@ -423,7 +616,7 @@
                     <span class="sp-line sp-l2"></span>
                     <span class="sp-bar"></span>
                   </span>
-                  <span class="style-name">中性</span>
+                  <span class="style-name">留白极简</span>
                 </button>
                 <button type="button" data-style="ocean">
                   <span class="style-preview sp-ocean" aria-hidden="true">
@@ -432,7 +625,7 @@
                     <span class="sp-line sp-l2"></span>
                     <span class="sp-bar"></span>
                   </span>
-                  <span class="style-name">海洋</span>
+                  <span class="style-name">晴海蔚蓝</span>
                 </button>
                 <button type="button" data-style="contrast">
                   <span class="style-preview sp-contrast" aria-hidden="true">
@@ -441,7 +634,7 @@
                     <span class="sp-line sp-l2"></span>
                     <span class="sp-bar"></span>
                   </span>
-                  <span class="style-name">高对比</span>
+                  <span class="style-name">曜紫星夜</span>
                 </button>
               </div>
             </div>
@@ -451,9 +644,9 @@
                 <div class="set-sub">按钮、开关与高亮主题色</div>
               </div>
               <div class="accent-strip">
-                <button type="button" id="btn-accent-auto" class="accent-auto-pill">自动</button>
+                <button type="button" id="btn-accent-auto" class="accent-auto-pill is-on">自动</button>
                 <div class="accent-dots" id="accent-modes" role="radiogroup" aria-label="强调色">
-                  <button type="button" class="accent-dot acc-crimson is-on" data-accent="crimson" title="朱红" aria-label="朱红" aria-checked="true"><span class="acc-tick">✓</span></button>
+                  <button type="button" class="accent-dot acc-crimson" data-accent="crimson" title="朱红" aria-label="朱红" aria-checked="false"><span class="acc-tick">✓</span></button>
                   <button type="button" class="accent-dot acc-cobalt" data-accent="cobalt" title="钴蓝" aria-label="钴蓝"><span class="acc-tick">✓</span></button>
                   <button type="button" class="accent-dot acc-amber" data-accent="amber" title="琥珀黄" aria-label="琥珀黄"><span class="acc-tick">✓</span></button>
                   <button type="button" class="accent-dot acc-teal" data-accent="teal" title="青蓝" aria-label="青蓝"><span class="acc-tick">✓</span></button>
@@ -495,6 +688,18 @@
                 <button type="button" data-scale="1" class="is-on">标准</button>
                 <button type="button" data-scale="1.15">大</button>
                 <button type="button" data-scale="1.3">特大</button>
+              </div>
+            </div>
+            <div class="set-row desktop-only-row">
+              <div>
+                <div class="set-lab">正文宽度</div>
+                <div class="set-sub">减少宽屏下左右留白范围</div>
+              </div>
+              <div class="seg" id="doc-width-modes">
+                <button type="button" data-width="46rem">紧凑</button>
+                <button type="button" data-width="60rem" class="is-on">舒适</button>
+                <button type="button" data-width="74rem">宽屏</button>
+                <button type="button" data-width="100%">铺满</button>
               </div>
             </div>
           </div>
@@ -574,12 +779,56 @@
             <div class="data-hero-meta">
               <div class="data-hero-title-row">
                 <span class="data-hero-title">附件空间清理</span>
+                <button id="btn-clean-reset" class="mini clean-reset-btn" type="button" title="恢复默认路径、附件目录与回收目录">恢复默认</button>
               </div>
-              <div class="data-hero-sub">扫描当前笔记同级 <code>assets/</code> 目录，清理未被任何笔记引用的孤立图片</div>
+              <div class="data-hero-sub">扫描未被引用的孤立图片，移入回收目录或永久删除</div>
             </div>
           </div>
           <button id="btn-clean-assets" class="data-primary-btn" type="button">扫描并清理无用图片</button>
         </div>
+
+        <div class="set-group clean-config-group">
+          <div class="set-glabel">清理配置</div>
+          <div class="set-card clean-card">
+            <div class="set-row clean-row desktop-only-row">
+              <div class="clean-row-meta">
+                <div class="set-lab">扫描路径</div>
+                <div class="set-sub">留空默认当前工作区或笔记目录</div>
+              </div>
+              <div class="clean-ctrl clean-ctrl-grow">
+                <input id="clean-target-path" class="clean-input" type="text" placeholder="默认当前工作区" autocomplete="off" spellcheck="false">
+                <button id="btn-clean-browse" class="clean-btn" type="button">浏览…</button>
+                <button id="btn-clean-use-ws" class="clean-btn" type="button" title="填入当前打开的工作区路径">工作区</button>
+              </div>
+            </div>
+            <div class="set-row set-row-stack clean-row clean-trash-row">
+              <div class="clean-row-pair">
+                <div class="clean-row-meta">
+                  <div class="set-lab">回收目录</div>
+                  <div class="set-sub">留空则永久删除，不经过回收站</div>
+                </div>
+                <div class="clean-ctrl">
+                  <input id="clean-trash-dir" class="clean-input is-mono clean-trash-input" type="text" placeholder="留空则永久删除" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+              <div id="clean-perm-warn" class="clean-perm-warn is-hidden">未设置回收目录：清理时将<strong>永久删除</strong>未被引用的孤立图片且无法恢复，请谨慎操作。</div>
+            </div>
+            <div class="set-row set-row-stack clean-dirs-row">
+              <div class="clean-dirs-bar">
+                <div class="clean-row-meta">
+                  <div class="set-lab">附件目录</div>
+                  <div class="set-sub">扫描这些名称的子目录（点击 × 移除）</div>
+                </div>
+                <div class="clean-ctrl">
+                  <input id="clean-dir-input" class="clean-input is-sm" type="text" placeholder="添加目录名，如 pics…" autocomplete="off" spellcheck="false">
+                  <button id="btn-clean-dir-add" class="clean-btn is-sm" type="button">添加</button>
+                </div>
+              </div>
+              <div id="clean-dirs-list" class="clean-dirs-list"></div>
+            </div>
+          </div>
+        </div>
+
         <div id="clean-result" class="clean-result is-hidden"></div>
       </div>
 
@@ -812,6 +1061,7 @@ SOFTWARE.</pre>
           </div>
         </div>
       </div>
+      </div><!-- /.settings-pages -->
 
     </div>
   </div>
@@ -910,7 +1160,10 @@ SOFTWARE.</pre>
 
         <div class="pdf-sec">
           <div class="pdf-sec-head" id="pdf-path-label">文件名</div>
-          <input id="pdf-out-path" class="pdf-path-input" type="text" placeholder="export.pdf" autocomplete="off" spellcheck="false">
+          <div class="pdf-path-row">
+            <input id="pdf-out-path" class="pdf-path-input" type="text" placeholder="export.pdf" autocomplete="off" spellcheck="false">
+            <button id="btn-pdf-browse" class="mini pdf-browse-btn" type="button">浏览…</button>
+          </div>
         </div>
       </div>
 
@@ -942,6 +1195,67 @@ SOFTWARE.</pre>
     <div id="dialog-body" class="dialog-body"></div>
     <div id="dialog-progress" class="dialog-progress is-hidden"><i></i></div>
     <div id="dialog-actions" class="dialog-actions"></div>
+  </div>
+</div>
+
+<div id="img-modal" class="img-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="img-modal-title">
+  <div class="img-modal-card">
+    <div class="img-modal-head">
+      <div id="img-modal-title" class="img-modal-title">图片预览</div>
+      <button id="img-modal-close" class="icon" type="button" title="关闭 (Esc)" aria-label="关闭">✕</button>
+    </div>
+    <div class="img-modal-stage">
+      <img id="img-modal-pic" class="img-modal-pic" alt="">
+      <div id="img-modal-err" class="img-modal-err is-hidden">无法加载该图片</div>
+    </div>
+    <div id="img-modal-refs" class="img-modal-refs"></div>
+    <div class="img-modal-foot">
+      <span id="img-modal-meta" class="img-modal-meta"></span>
+      <div class="img-modal-acts">
+        <button id="img-modal-copy" class="dialog-btn" type="button">复制引用</button>
+        <button id="img-modal-insert" class="dialog-btn is-primary" type="button">插入到当前笔记</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="paste-img-modal" class="img-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="paste-img-title">
+  <div class="img-modal-card paste-modal-card">
+    <div class="img-modal-head">
+      <div id="paste-img-title" class="img-modal-title">粘贴图片重命名</div>
+      <button id="paste-img-close" class="icon" type="button" title="取消 (Esc)" aria-label="关闭">✕</button>
+    </div>
+    <div class="paste-modal-stage">
+      <img id="paste-img-preview" class="paste-modal-pic" alt="待粘贴图片预览">
+      <div id="paste-img-info" class="paste-modal-info"></div>
+    </div>
+    <div class="paste-form">
+      <div class="paste-field">
+        <label class="clean-path-label" for="paste-img-name">图片名称（支持直接编辑；回车保存）</label>
+        <div class="paste-name-row">
+          <input id="paste-img-name" class="clean-input is-mono" type="text" autocomplete="off" spellcheck="false">
+          <span id="paste-img-ext" class="paste-ext">.png</span>
+        </div>
+      </div>
+      <div class="paste-field">
+        <label class="clean-path-label" for="paste-img-dir">保存位置</label>
+        <div class="clean-path-row">
+          <input id="paste-img-dir" class="clean-input" type="text" readonly autocomplete="off" spellcheck="false">
+          <button id="paste-img-dir-pick" class="clean-btn desktop-only-ctrl" type="button">更改…</button>
+        </div>
+      </div>
+      <div class="paste-field">
+        <span class="clean-path-label">写入笔记内容预览</span>
+        <div id="paste-img-link-preview" class="paste-link-preview"></div>
+      </div>
+    </div>
+    <div class="img-modal-foot">
+      <span class="img-modal-meta">自动去重冲突后缀 · 支持 Ctrl+V / 拖拽</span>
+      <div class="img-modal-acts">
+        <button id="paste-img-cancel" class="dialog-btn" type="button">取消</button>
+        <button id="paste-img-ok" class="dialog-btn is-primary" type="button">保存并插入</button>
+      </div>
+    </div>
   </div>
 </div>
 <div id="ctx-menu" class="ctx-menu is-hidden" aria-hidden="true"></div>

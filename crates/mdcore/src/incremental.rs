@@ -241,6 +241,13 @@ pub fn patch_in_place(
     if bi > 0 {
         bi -= 1;
     }
+    if !blocks.is_empty()
+        && blocks[0].start == 0
+        && !matches!(blocks[0].kind, crate::block::BlockKind::FrontMatter)
+        && new_lines_vec.first().map(|l| l.trim() == "---").unwrap_or(false)
+    {
+        bi = 0;
+    }
     let s_line = blocks.get(bi)?.start;
     if s_line > new_lines {
         return None;
