@@ -11,7 +11,11 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 #[cfg(windows)]
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+#[cfg(target_os = "linux")]
+use tao::platform::unix::WindowExtUnix;
 use tao::window::{Icon, Theme, WindowBuilder};
+#[cfg(target_os = "linux")]
+use wry::WebViewBuilderExtUnix;
 use wry::{DragDropEvent, WebViewBuilder};
 
 enum UserEvent {
@@ -91,6 +95,10 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
     }
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+
+    #[cfg(target_os = "macos")]
+    let _macos_menu = init_macos_menu();
+
     let proxy_title = event_loop.create_proxy();
     let proxy_drop = event_loop.create_proxy();
     let proxy_ipc = event_loop.create_proxy();
@@ -158,8 +166,9 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
         (0xfd, 0xf6, 0xe3, 255)
     };
 
-    let webview = WebViewBuilder::new()
+    let webview_builder = WebViewBuilder::new()
         .with_url(&start_url)
+        .with_clipboard(true)
         .with_background_color(init_bg)
         .with_initialization_script("window.__DIANMO_DESKTOP__ = true;")
         .with_ipc_handler(move |req| {
@@ -208,14 +217,22 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
                 _ => {}
             }
             true
-        })
-        .build(&window)
-        .map_err(|e| {
-            format!(
-                "无法初始化桌面 WebView2 视图: {}（可尝试运行 `mdrs serve` 在浏览器中使用）",
-                e
-            )
-        })?;
+        });
+
+    #[cfg(target_os = "linux")]
+    let webview_res = match window.default_vbox() {
+        Some(vbox) => webview_builder.build_gtk(vbox),
+        None => webview_builder.build(&window),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let webview_res = webview_builder.build(&window);
+
+    let webview = webview_res.map_err(|e| {
+        format!(
+            "无法初始化桌面 WebView 视图: {}（可尝试运行 `mdrs serve` 在浏览器中使用）",
+            e
+        )
+    })?;
 
     // Guarantee the window reveals promptly even if the first chrome IPC is delayed.
     std::thread::spawn(move || {
@@ -226,8 +243,11 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
     let mut revealed = false;
     let mut dialog_open = false;
     let mut close_pending = false;
+    let mut pending_open: Option<(String, bool)> = None;
 
     event_loop.run(move |event, _, control_flow| {
+        #[cfg(target_os = "macos")]
+        let _ = &_macos_menu;
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(UserEvent::TitleChanged(title)) => {
@@ -237,6 +257,13 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
                 if !revealed {
                     revealed = true;
                     window.set_visible(true);
+                    if let Some((p_json, is_dir)) = pending_open.take() {
+                        let script = format!(
+                            "if (window.__dianmoOpenDropped) window.__dianmoOpenDropped({}, {});",
+                            p_json, is_dir
+                        );
+                        let _ = webview.evaluate_script(&script);
+                    }
                 }
             }
             Event::UserEvent(UserEvent::ChromeChanged {
@@ -256,6 +283,37 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
                 let _ = (caption, text, border);
                 if !revealed {
                     revealed = true;
+                    window.set_visible(true);
+                    if let Some((p_json, is_dir)) = pending_open.take() {
+                        let script = format!(
+                            "if (window.__dianmoOpenDropped) window.__dianmoOpenDropped({}, {});",
+                            p_json, is_dir
+                        );
+                        let _ = webview.evaluate_script(&script);
+                    }
+                }
+            }
+            Event::Opened { urls } => {
+                if let Some(path) = urls.iter().find_map(|u| u.to_file_path().ok()) {
+                    let p_json =
+                        serde_json::to_string(&path.display().to_string()).unwrap_or_default();
+                    let is_dir = path.is_dir();
+                    if revealed {
+                        let script = format!(
+                            "if (window.__dianmoOpenDropped) window.__dianmoOpenDropped({}, {});",
+                            p_json, is_dir
+                        );
+                        let _ = webview.evaluate_script(&script);
+                    } else {
+                        pending_open = Some((p_json, is_dir));
+                    }
+                }
+            }
+            Event::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                if !has_visible_windows {
                     window.set_visible(true);
                 }
             }
@@ -337,6 +395,44 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
             _ => {}
         }
     });
+}
+
+#[cfg(target_os = "macos")]
+fn init_macos_menu() -> Option<muda::Menu> {
+    use muda::{Menu, PredefinedMenuItem, Submenu};
+
+    // macOS WKWebView routes Cmd+C / Cmd+V / Cmd+X / Cmd+A through AppKit's
+    // main menu responder chain. Undo/Redo are intentionally omitted here so
+    // Cmd+Z / Cmd+Shift+Z reach the editor's Rust-backed undo stack directly.
+    let menu = Menu::new();
+    let app_menu = Submenu::new("点墨", true);
+    let _ = app_menu.append_items(&[
+        &PredefinedMenuItem::about(Some("关于点墨"), None),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::hide(Some("隐藏点墨")),
+        &PredefinedMenuItem::hide_others(Some("隐藏其他")),
+        &PredefinedMenuItem::show_all(Some("全部显示")),
+        &PredefinedMenuItem::separator(),
+        &PredefinedMenuItem::quit(Some("退出点墨")),
+    ]);
+
+    let edit_menu = Submenu::new("编辑", true);
+    let _ = edit_menu.append_items(&[
+        &PredefinedMenuItem::cut(Some("剪切")),
+        &PredefinedMenuItem::copy(Some("拷贝")),
+        &PredefinedMenuItem::paste(Some("粘贴")),
+        &PredefinedMenuItem::select_all(Some("全选")),
+    ]);
+
+    let window_menu = Submenu::new("窗口", true);
+    let _ = window_menu.append_items(&[
+        &PredefinedMenuItem::minimize(Some("最小化")),
+        &PredefinedMenuItem::close_window(Some("关闭窗口")),
+    ]);
+
+    let _ = menu.append_items(&[&app_menu, &edit_menu, &window_menu]);
+    menu.init_for_nsapp();
+    Some(menu)
 }
 
 #[cfg(windows)]

@@ -76,11 +76,8 @@ jobs:
           path: dist/dianmo-windows-*.exe
           if-no-files-found: error
 
-  # Unix desktop builds are opt-in: enable the repository variable
-  # ENABLE_UNIX_BUILDS=true once their packaging has been checked.
   build-linux:
     needs: verify
-    if: ${{ vars.ENABLE_UNIX_BUILDS == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -90,45 +87,65 @@ jobs:
       - name: System libraries for tao / wry / rfd
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-      - run: cargo build --release
-      - name: Package
+          sudo apt-get install -y pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: cargo test (Linux)
+        run: cargo test --workspace
+      - name: cargo build --release (Linux x86_64)
+        run: cargo build --release
+      - name: Smoke test & package (.deb + .tar.gz)
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          mkdir -p dist
-          tar -czf "dist/dianmo-linux-x86_64-${VERSION}.tar.gz" -C target/release mdrs
+          ./target/release/mdrs --version
+          ./target/release/mdrs stats README.md
+          bash scripts/package-linux.sh "${VERSION}" target/release/mdrs x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: dianmo-linux
-          path: dist/dianmo-linux-*.tar.gz
+          path: |
+            dist/dianmo-linux-*.tar.gz
+            dist/dianmo-linux-*.deb
           if-no-files-found: error
 
   build-macos:
     needs: verify
-    if: ${{ vars.ENABLE_UNIX_BUILDS == 'true' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release
-      - name: Package
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: cargo test (macOS)
+        run: cargo test --workspace
+      - name: cargo build --release (Universal arm64 + x86_64)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          lipo -create \
+            target/aarch64-apple-darwin/release/mdrs \
+            target/x86_64-apple-darwin/release/mdrs \
+            -output target/release/dianmo-universal
+          chmod +x target/release/dianmo-universal
+          file target/release/dianmo-universal
+      - name: Smoke test & package (.dmg + .tar.gz)
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          mkdir -p dist
-          tar -czf "dist/dianmo-macos-arm64-${VERSION}.tar.gz" -C target/release mdrs
+          ./target/release/dianmo-universal --version
+          ./target/release/dianmo-universal stats README.md
+          bash scripts/package-macos.sh "${VERSION}" target/release/dianmo-universal universal
       - uses: actions/upload-artifact@v4
         with:
           name: dianmo-macos
-          path: dist/dianmo-macos-*.tar.gz
+          path: |
+            dist/dianmo-macos-*.dmg
+            dist/dianmo-macos-*.tar.gz
           if-no-files-found: error
 
   publish:
     needs: [verify, build-windows, build-linux, build-macos]
-    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -142,6 +159,6 @@ jobs:
           TAG: ${{ needs.verify.outputs.tag }}
           GH_REPO: ${{ github.repository }}
         run: |
-          ls -l release-assets
+          ls -lh release-assets
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "点墨 ${TAG#v}" --notes "点墨 ${TAG#v}"
           gh release upload "$TAG" release-assets/* --clobber

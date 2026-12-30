@@ -209,7 +209,15 @@ fn pick_desktop_asset(v: &Value, os: &str) -> (String, String) {
                 asset_info(v, ".exe")
             }
         }
-        "macos" => asset_info_matching(v, |u| u.ends_with(".tar.gz") && u.contains("-macos-")),
+        "macos" => {
+            let (dmg, dmg_sha) =
+                asset_info_matching(v, |u| u.ends_with(".dmg") && u.contains("-macos-"));
+            if !dmg.is_empty() {
+                (dmg, dmg_sha)
+            } else {
+                asset_info_matching(v, |u| u.ends_with(".tar.gz") && u.contains("-macos-"))
+            }
+        }
         _ => asset_info_matching(v, |u| u.ends_with(".tar.gz") && u.contains("-linux-")),
     }
 }
@@ -339,11 +347,18 @@ mod tests {
     #[test]
     fn macos_and_linux_pick_their_own_tarball() {
         let v = release(&[
+            "dianmo-linux-amd64-1.8.50.deb",
             "dianmo-linux-x86_64-1.8.50.tar.gz",
-            "dianmo-macos-arm64-1.8.50.tar.gz",
+            "dianmo-macos-universal-1.8.50.tar.gz",
             "dianmo-windows-1.8.50.exe",
         ]);
-        assert!(super::pick_desktop_asset(&v, "macos").0.ends_with("dianmo-macos-arm64-1.8.50.tar.gz"));
+        assert!(super::pick_desktop_asset(&v, "macos").0.ends_with("dianmo-macos-universal-1.8.50.tar.gz"));
         assert!(super::pick_desktop_asset(&v, "linux").0.ends_with("dianmo-linux-x86_64-1.8.50.tar.gz"));
+
+        let with_dmg = release(&[
+            "dianmo-macos-universal-1.8.50.dmg",
+            "dianmo-macos-universal-1.8.50.tar.gz",
+        ]);
+        assert!(super::pick_desktop_asset(&with_dmg, "macos").0.ends_with("dianmo-macos-universal-1.8.50.dmg"));
     }
 }

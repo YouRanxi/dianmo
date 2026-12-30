@@ -1,6 +1,6 @@
 # 点墨（mdrs）
 
-一个用 **Rust 编写的本地优先、全离线、内联所见即所得 Markdown 编辑器**，同时提供 **Windows 桌面原生窗口** 与 **Android 完整可编辑客户端**。
+一个用 **Rust 编写的本地优先、全离线、内联所见即所得 Markdown 编辑器**，同时提供 **Windows / macOS / Linux 桌面原生窗口** 与 **Android 完整可编辑客户端**。
 
 文档模型、块级增量解析、即时渲染指令、全文与全库搜索、撤销栈、版本历史与导出管线全部运行在 Rust（`mdcore` + `mdrs`）中，前端无 npm/打包依赖，零外链即可离线工作。
 
@@ -46,14 +46,14 @@
 
 同一套 Rust 核心与前端界面，桌面端与移动端各自深度适配原生能力：
 
-| 能力 | Windows 桌面端（`mdrs.exe`） | Android 客户端（`mdrs.apk`） |
+| 能力 | 桌面端（Windows / macOS / Linux） | Android 客户端（`mdrs.apk`） |
 |---|---|---|
-| 外壳与引擎 | `tao` + `wry`（WebView2）原生窗口 + 本地回环引擎（CSRF Token + Host/Origin 校验） | `WebView` + JNI 直连 `libmdrs.so`（无本地端口暴露） |
-| 文件管理 | 原生系统文件/文件夹框、文件树拖拽、多标签页、外部修改自动跟随 | SAF 目录树持久化授权、单文件打开/另存为、支持从其他 App 打开或分享 `.md`（`ACTION_VIEW` / `ACTION_SEND`） |
-| 输入体验 | 全量快捷键 + 可改键、`Ctrl + 滚轮` 缩放、斜杠菜单 | 键盘上方快捷工具条（H1–H5 / 粗斜体 / 代码 / 引用 / 列表 / 链接 / 撤销重做）、系统返回手势适配 |
+| 外壳与引擎 | `tao` + `wry` 原生窗口（WebView2 / WKWebView / WebKitGTK，兼容 Wayland & X11）+ 本地回环引擎 | `WebView` + JNI 直连 `libmdrs.so`（无本地端口暴露） |
+| 文件管理 | 原生系统文件/文件夹框、文件树拖拽、多标签页、外部修改自动跟随、macOS Finder 打开 `.md` | SAF 目录树持久化授权、单文件打开/另存为、支持从其他 App 打开或分享 `.md`（`ACTION_VIEW` / `ACTION_SEND`） |
+| 输入体验 | 全量快捷键 + 可改键、`Ctrl/Cmd + 滚轮` 缩放、斜杠菜单、macOS 原生编辑菜单 | 键盘上方快捷工具条（H1–H5 / 粗斜体 / 代码 / 引用 / 列表 / 链接 / 撤销重做）、系统返回手势适配 |
 | 导出格式 | HTML / 直接 PDF / PNG 长图 / Word (`.docx`) | HTML / 直接 PDF / PNG 长图 / Word (`.docx`) |
-| 离线包体 | 约 **5.4 MB** 单个 exe（MSVC 静态链接 WebView2Loader，含内嵌 KaTeX、字体、highlight.js、gzip Mermaid） | 通用包约 **8.9 MB**（四架构合一）；精简包 `dianmo-android-slim-arm64-<版本>.apk` 约 **3.6 MB**（仅 `arm64-v8a`），两者同签名可互换 |
-| 更新机制 | 设置 → 关于检查 GitHub Release | 启动低频自动检查 + 应用内下载进度通知 + 签名校验拉起安装器 |
+| 发行包 | Windows 单文件 `.exe`（约 5.4 MB）；macOS Universal（arm64+x86_64）`.dmg` / `.tar.gz`；Linux `.deb` / `.tar.gz` | 通用包约 **8.9 MB**（四架构合一）；精简包 `dianmo-android-slim-arm64-<版本>.apk` 约 **3.6 MB**（仅 `arm64-v8a`），两者同签名可互换 |
+| 更新机制 | 设置 → 关于检查 GitHub Release（按当前平台自动匹配对应包） | 启动低频自动检查 + 按设备 ABI 智能选包 + 通知栏下载与 SHA-256 校验 |
 
 ---
 
@@ -114,6 +114,10 @@ cargo build --release
 ```
 
 > **Windows 运行时依赖**：桌面端是原生窗口（WebView2）。发布页的 exe 由 GitHub Actions 在 `windows-latest`（MSVC 工具链）上构建，`WebView2LoaderStatic` 静态链接，**单个 exe 即可运行**，旁边不需要任何 DLL。本地若用 GNU 工具链（`x86_64-pc-windows-gnu`）构建，产物是动态链接的，必须从 `webview2-com-sys` 的 `x64` 目录取一份 `WebView2Loader.dll` 放到 exe 旁边，否则启动会报 `0xC0000135`。系统需要 WebView2 Runtime（Win11 及打过补丁的 Win10 自带）。
+>
+> **macOS 安装说明**：发布页提供 **Universal（Apple Silicon + Intel 通用）** `.dmg`（内含 `点墨.app`）与 `.tar.gz`。当前使用 ad-hoc 签名，首次打开若系统提示“无法验证开发者”，拖入 `/Applications` 后在终端执行一次 `xattr -cr /Applications/点墨.app` 即可正常双击启动。
+>
+> **Linux 安装说明**：Ubuntu / Debian 可直接安装 `dianmo-linux-amd64-<版本>.deb`（`sudo apt install ./dianmo-linux-amd64-<版本>.deb`）；其他发行版可解压 `dianmo-linux-x86_64-<版本>.tar.gz` 后运行 `./install.sh` 注册到 `~/.local/bin` 与桌面应用菜单。系统需安装 `libgtk-3` 与 `libwebkit2gtk-4.1`。
 ### Android APK（无需 Gradle）
 
 需要 JDK 17、Android SDK（`build-tools` + `android-34`）、NDK，以及四个 Rust 目标：
