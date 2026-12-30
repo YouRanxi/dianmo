@@ -14,8 +14,11 @@
 
 - **Android 全架构**：APK 同时打包 `arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86` 四份 `libmdrs.so`（系统按设备自动选一份，包体 3.57 → 8.85 MB）；`android/build.ps1` 按 ABI 表逐个交叉编译，新增 `-Abis arm64-v8a,x86_64` 裁剪，`-NoRust` 复用已编好的库
 
-- **Windows 发行包补齐 `WebView2Loader.dll`**：1.8.46 起桌面端改用 `tao` + `wry` 原生窗口，当前 GNU 工具链下 `webview2-com-sys` 对非 MSVC 目标走动态链接，单独下载 exe 会因缺 `WebView2Loader.dll` 启动失败（0xC0000135）。现额外发布 `dianmo-windows-<版本>.zip`（`dianmo.exe` + `WebView2Loader.dll`），解压即用；README 补充说明
-- 测试 145 → **146 项**（mdcore 58 + 增量 8 + 不变量 5 + 搜索 4 + mdrs 71）
+- **Windows 单文件 exe（GitHub Actions）**：1.8.46 起桌面端是 `tao` + `wry` 原生窗口；GNU 工具链下 `webview2-com-sys` 动态链接 `WebView2Loader.dll`，裸 exe 启动报 `0xC0000135`。新增 `.github/workflows/release.yml`：tag push 或手动触发 → 校验 tag 与 `version.rs` 一致 → `node --check` + `cargo test` → `windows-latest`（MSVC）`cargo build --release`（静态链接 `WebView2LoaderStatic`）→ 空目录冒烟（`stats README.md` 退出码 0，PE 中不得出现 `WebView2Loader.dll`）→ 上传并 `gh release upload --clobber`；Linux / macOS 任务由仓库变量 `ENABLE_UNIX_BUILDS=true` 开启（产出 `dianmo-linux-x86_64-<ver>.tar.gz` / `dianmo-macos-arm64-<ver>.tar.gz`）。本地 GNU 构建仍可配 zip（exe + DLL）兜底
+- **更新检查按平台 / ABI 选包**（`update.rs`）：Windows 上 zip 与 exe 同时存在时优先 zip（保证能跑），只有 exe 时用 exe；macOS / Linux 匹配 `-macos-` / `-linux-` 的 `.tar.gz`；`.apk` 永远挑通用包、跳过名字含 `arm64`/`aarch64` 的精简包
+- **Android 双包**：`dianmo-android-<ver>.apk`（四架构通用，约 8.9 MB）与 `dianmo-android-slim-arm64-<ver>.apk`（仅 arm64-v8a，约 3.6 MB），同 versionCode / 同签名可互换；精简名在字典序上排在通用名之后，老版本客户端取第一个 `.apk` 仍拿到通用包。`build.ps1` 新增 `-OutFile`；修复 PowerShell 变量不区分大小写导致 `-Abis` 被默认值覆盖的问题（`$abis` 与参数 `$Abis` 同名）
+- **Android 客户端按设备选包**（`MainActivity.fetchUpdateJson`）：设备 `SUPPORTED_ABIS` 含 `arm64-v8a` 且发布里有精简包 → 取精简包（少下约 60%）；其余设备取通用包；两者都带 GitHub 报告的 `digest` 作 SHA-256 校验
+- 测试 145 → **151 项**（新增 update 选包 5 项：zip 优先、仅 exe、仅可信域名、跳过 slim、mac/linux tarball）
 ## 1.8.49 — 修复 Android 11+ 启动闪退（`getInsetsController` 在 `setContentView` 之前被调用）
 
 - 根因：1.8.47 为了让系统栏颜色跟随页面主题，在 `onCreate` 里、`setContentView()` **之前**调用 `applyThemeColors() → applySystemBars()`；其中 Android 11+ 分支直接调 `getWindow().getInsetsController()`，此时 `DecorView` 尚未安装，`PhoneWindow.getInsetsController()` 抛未捕获的 `NullPointerException`，一点图标就闪退。1.8.46 同位置先调 `getDecorView()` 再走 `setSystemUiVisibility`，所以没事
