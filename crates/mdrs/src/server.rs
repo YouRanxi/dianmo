@@ -3369,15 +3369,38 @@ fn find_headless_browser() -> Option<PathBuf> {
     }
 }
 
+/// Chromium's sandbox needs a setuid helper or unprivileged user namespaces.
+/// Containers and hardened distros (AppArmor-restricted userns, GitHub's
+/// ubuntu runners) deny both, and headless Chromium aborts with "The SUID
+/// sandbox helper binary was found, but is not configured correctly". We only
+/// render our own staged pages on loopback, so when that specific failure is
+/// reported the caller retries once with `--no-sandbox`. Set
+/// `MDRS_CHROME_NO_SANDBOX=1` to use it from the first attempt.
+fn browser_no_sandbox_default() -> bool {
+    matches!(std::env::var("MDRS_CHROME_NO_SANDBOX"), Ok(v) if v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+fn is_sandbox_failure(msg: &str) -> bool {
+    msg.contains("SUID sandbox")
+        || msg.contains("sandbox helper")
+        || msg.contains("No usable sandbox")
+        || msg.contains("namespace sandbox")
+}
+
 fn run_browser_with_timeout(
     browser: &std::path::Path,
     headless_flag: &str,
     profile_dir: &std::path::Path,
     pdf_out: &std::path::Path,
     url: &str,
+    no_sandbox: bool,
 ) -> Result<(), String> {
-    let mut child = std::process::Command::new(browser)
-        .arg(headless_flag)
+    let mut cmd = std::process::Command::new(browser);
+    cmd.arg(headless_flag);
+    if no_sandbox {
+        cmd.arg("--no-sandbox");
+    }
+    let mut child = cmd
         .arg("--disable-gpu")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
@@ -3444,37 +3467,53 @@ fn render_pdf_via_browser(
     let tmp_out = PathBuf::from(tmp_os);
     let url = format!("http://127.0.0.1:{}/api/pdf-stage/{}", port, stage_id);
 
-    let profile_1 = std::env::temp_dir().join(format!("mdrs-pdf-{}", generate_token()));
-    let _ = std::fs::create_dir_all(&profile_1);
-    let first = run_browser_with_timeout(&browser, "--headless=new", &profile_1, &tmp_out, &url);
-    let _ = std::fs::remove_dir_all(&profile_1);
-
-    let ok = first.is_ok()
-        && std::fs::File::open(&tmp_out)
-            .and_then(|mut f| {
-                let mut hdr = [0u8; 5];
-                std::io::Read::read_exact(&mut f, &mut hdr).map(|_| hdr == *b"%PDF-")
-            })
-            .unwrap_or(false);
+    // Attempts, in order: new headless, legacy headless, then (only if the
+    // sandbox itself is what failed) new headless without the sandbox.
+    let forced = browser_no_sandbox_default();
+    let mut attempts: Vec<(&str, bool)> = vec![("--headless=new", forced), ("--headless", forced)];
+    let mut last_err = String::new();
+    let mut ok = false;
+    let mut sandbox_hit = false;
+    let mut i = 0;
+    while i < attempts.len() {
+        let (flag, no_sandbox) = attempts[i];
+        let profile = std::env::temp_dir().join(format!("mdrs-pdf-{}", generate_token()));
+        let _ = std::fs::create_dir_all(&profile);
+        let res = run_browser_with_timeout(&browser, flag, &profile, &tmp_out, &url, no_sandbox);
+        let _ = std::fs::remove_dir_all(&profile);
+        let valid = res.is_ok()
+            && std::fs::File::open(&tmp_out)
+                .and_then(|mut f| {
+                    let mut hdr = [0u8; 5];
+                    std::io::Read::read_exact(&mut f, &mut hdr).map(|_| hdr == *b"%PDF-")
+                })
+                .unwrap_or(false);
+        if valid {
+            ok = true;
+            break;
+        }
+        if let Err(msg) = res {
+            if is_sandbox_failure(&msg) {
+                sandbox_hit = true;
+            }
+            if !msg.is_empty() {
+                last_err = msg;
+            }
+        }
+        let _ = std::fs::remove_file(&tmp_out);
+        // Sandbox unusable here: one more try with it disabled.
+        if i + 1 == attempts.len() && sandbox_hit && !forced {
+            attempts.push(("--headless=new", true));
+        }
+        i += 1;
+    }
     if !ok {
         let _ = std::fs::remove_file(&tmp_out);
-        let profile_2 = std::env::temp_dir().join(format!("mdrs-pdf-{}", generate_token()));
-        let _ = std::fs::create_dir_all(&profile_2);
-        let second = run_browser_with_timeout(&browser, "--headless", &profile_2, &tmp_out, &url);
-        let _ = std::fs::remove_dir_all(&profile_2);
-        if let Err(msg2) = second {
-            let _ = std::fs::remove_file(&tmp_out);
-            let msg = if msg2.is_empty() {
-                first.err().unwrap_or_default()
-            } else {
-                msg2
-            };
-            return Err(if msg.is_empty() {
-                "浏览器生成 PDF 失败".to_string()
-            } else {
-                format!("生成 PDF 失败: {}", msg)
-            });
-        }
+        return Err(if last_err.is_empty() {
+            "浏览器生成 PDF 失败".to_string()
+        } else {
+            format!("生成 PDF 失败: {}", last_err)
+        });
     }
 
     let bytes = std::fs::read(&tmp_out).map_err(|e| format!("读取生成文件失败: {}", e))?;
@@ -3497,9 +3536,14 @@ fn measure_png_height_via_browser(
     profile_dir: &std::path::Path,
     width_px: u32,
     url: &str,
+    no_sandbox: bool,
 ) -> Option<u32> {
-    let mut child = std::process::Command::new(browser)
-        .arg("--headless=new")
+    let mut cmd = std::process::Command::new(browser);
+    cmd.arg("--headless=new");
+    if no_sandbox {
+        cmd.arg("--no-sandbox");
+    }
+    let mut child = cmd
         .arg("--disable-gpu")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
@@ -3555,9 +3599,14 @@ fn run_browser_png_with_timeout(
     height_px: u32,
     png_out: &std::path::Path,
     url: &str,
+    no_sandbox: bool,
 ) -> Result<(), String> {
-    let mut child = std::process::Command::new(browser)
-        .arg("--headless=new")
+    let mut cmd = std::process::Command::new(browser);
+    cmd.arg("--headless=new");
+    if no_sandbox {
+        cmd.arg("--no-sandbox");
+    }
+    let mut child = cmd
         .arg("--disable-gpu")
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
@@ -3627,15 +3676,32 @@ fn render_png_via_browser(
     let tmp_out = PathBuf::from(tmp_os);
     let url = format!("http://127.0.0.1:{}/api/pdf-stage/{}", port, stage_id);
 
-    let profile_m = std::env::temp_dir().join(format!("mdrs-png-m-{}", generate_token()));
-    let _ = std::fs::create_dir_all(&profile_m);
-    let height_px = measure_png_height_via_browser(&browser, &profile_m, width_px, &url).unwrap_or(1600);
-    let _ = std::fs::remove_dir_all(&profile_m);
+    let forced = browser_no_sandbox_default();
+    let mut no_sandbox = forced;
+    let mut height_px: u32;
+    let mut shot: Result<(), String>;
+    loop {
+        let profile_m = std::env::temp_dir().join(format!("mdrs-png-m-{}", generate_token()));
+        let _ = std::fs::create_dir_all(&profile_m);
+        height_px = measure_png_height_via_browser(&browser, &profile_m, width_px, &url, no_sandbox).unwrap_or(1600);
+        let _ = std::fs::remove_dir_all(&profile_m);
 
-    let profile_s = std::env::temp_dir().join(format!("mdrs-png-s-{}", generate_token()));
-    let _ = std::fs::create_dir_all(&profile_s);
-    let shot = run_browser_png_with_timeout(&browser, &profile_s, width_px, height_px, &tmp_out, &url);
-    let _ = std::fs::remove_dir_all(&profile_s);
+        let profile_s = std::env::temp_dir().join(format!("mdrs-png-s-{}", generate_token()));
+        let _ = std::fs::create_dir_all(&profile_s);
+        shot = run_browser_png_with_timeout(&browser, &profile_s, width_px, height_px, &tmp_out, &url, no_sandbox);
+        let _ = std::fs::remove_dir_all(&profile_s);
+        if shot.is_ok() {
+            break;
+        }
+        let msg = shot.as_ref().err().cloned().unwrap_or_default();
+        // Same sandbox fallback as for PDF: one more pass without the sandbox.
+        if !no_sandbox && is_sandbox_failure(&msg) {
+            no_sandbox = true;
+            let _ = std::fs::remove_file(&tmp_out);
+            continue;
+        }
+        break;
+    }
     if let Err(msg) = shot {
         let _ = std::fs::remove_file(&tmp_out);
         return Err(if msg.is_empty() {
@@ -3796,6 +3862,18 @@ fn with_json(body: &str, f: impl FnOnce(Value) -> (u16, &'static str, String)) -
 #[cfg(test)]
 mod asset_tests {
     use super::*;
+
+    #[test]
+    fn recognises_only_the_sandbox_failure_as_a_retry_reason() {
+        // what Chromium prints on GitHub ubuntu runners and inside containers
+        assert!(is_sandbox_failure(
+            "[1:1:1230/133702.567308:FATAL:sandbox/linux/suid/client/setuid_sandbox_host.cc:172] The SUID sandbox helper binary was found, but is not configured correctly."
+        ));
+        assert!(is_sandbox_failure("No usable sandbox! Update your kernel"));
+        // ordinary failures must not silently disable the sandbox
+        assert!(!is_sandbox_failure("浏览器生成 PDF 超时"));
+        assert!(!is_sandbox_failure(""));
+    }
 
     #[test]
     fn assets_are_confined_to_the_document_directory() {
