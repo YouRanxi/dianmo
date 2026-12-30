@@ -6,6 +6,12 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.51 — Android 全架构适配：arm64-v8a / armeabi-v7a / x86_64 / x86
+
+- 之前 APK 只带 `arm64-v8a`（`-AllAbis` 时加 `x86_64`），32 位 ARM 老手机、x86 设备装上会缺原生库
+- `android/build.ps1` 改为按 ABI 表逐个交叉编译 `libmdrs.so` 并打包：默认四种 ABI 全带；`-Abis arm64-v8a,x86_64` 可裁剪；`-AllAbis` 保留兼容（等同默认）；`-NoRust` 复用 `target/` 下已编好的库
+- 每个 ABI 显式指定 NDK clang wrapper 与 rustc target：aarch64-linux-android / armv7-linux-androideabi / x86_64-linux-android / i686-linux-android
+- 启动失败提示改为列出四种 ABI；Java / Rust 侧无其它架构相关代码
 ## 1.8.50 — 手机设置页排版、长图导出被裁、\(…\) 数学定界符
 
 - **手机端设置页 5 处排版**：①「命名模板」输入框上下一大块空白——`.clean-ctrl-grow` 的 `flex: 1 1 240px` 在竖排下把 240px 的 basis 当成高度，改为 `flex: 0 0 auto; width: 100%`（附件清理页同样受益）；②「粘贴时弹窗重命名」开关行加 `.clean-row-switch`，手机端保持文案在左、开关在右；③「保存位置」下拉框 `width: 100%; min-height: 38px` 与输入框对齐；④「插入格式」分段按钮 `flex: 1 1 0; text-align: center` 等宽铺满；⑤ 命名模板输入框等宽 `12px`、高 `38px`，默认模板不再被截断
@@ -311,23 +317,3 @@
 - **构建脚本不再降级版本号**：`build.ps1` 的默认 `0.3.0-mobile / 3` 会覆盖清单里的值，导致不带参数构建出的包无法升级、更新比较也失真；现在只在显式传参时覆盖，并在与 `version.rs` 不一致时告警
 
 ## 1.8.6 — SAF 文件夹浏览修复
-
-- `documentId` 按路径单独解析（`docIdForPath`），不再用整棵树的根 id 拼子路径
-- 新建/重命名走 `createTreeItemJson`，带名称校验
-- `content://` 路径正确取名
-
-## 1.8.5 — 设置里的链接交给系统浏览器
-
-- 之前只有正文里的链接会交给浏览器，**设置页的 GitHub 链接没被覆盖**，点它等于在 WebView 里开新窗口（被静默丢弃，看起来像没反应）。现在改成文档级委托，任何 `http(s)` 链接都走 `openExternal`
-- WebView 侧再加一层 `shouldOverrideUrlLoading` 兜底，漏网的链接也不会把编辑器导航走
-- `openExternal` 的实现从桥接类提到 Activity（`launchExternal`），两条路径共用同一套 http/https 校验
-
-## 1.8.4 — 下载走镜像 + 校验完整性
-
-- **下载地址带镜像**：检查更新的返回里新增 `apkMirrors` / `exeMirrors`（`gh-proxy.com`、`ghfast.top`），一并返回 `apkSha256` / `exeSha256`
-- **下载自动重试镜像**：安卓端依次尝试直链与镜像，**任何一份哈希对不上或长度不足就丢弃重下**，全部失败才报错。之前遇到的情况是下载被截断，装的时候才报“签名有问题”
-- 旧的 `installUpdate(url, name)` 桥接保留，新逻辑走 `installUpdateUrls(urls, name, sha256)`
-
-## 1.8.3 — 安全审计修复
-
-- **`/api/fs/rename` 与 `/api/fs/delete` 各有两份路由**：后一份永远不可达，导致「重命名的是当前打开的文档时同步引擎路径」这段逻辑从未执行。删除死分支，把同步逻辑并入可达分支

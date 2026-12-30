@@ -52,7 +52,7 @@
 | 文件管理 | 原生系统文件/文件夹框、文件树拖拽、多标签页、外部修改自动跟随 | SAF 目录树持久化授权、单文件打开/另存为、支持从其他 App 打开或分享 `.md`（`ACTION_VIEW` / `ACTION_SEND`） |
 | 输入体验 | 全量快捷键 + 可改键、`Ctrl + 滚轮` 缩放、斜杠菜单 | 键盘上方快捷工具条（H1–H5 / 粗斜体 / 代码 / 引用 / 列表 / 链接 / 撤销重做）、系统返回手势适配 |
 | 导出格式 | HTML / 直接 PDF / PNG 长图 / Word (`.docx`) | HTML / 直接 PDF / PNG 长图 / Word (`.docx`) |
-| 离线包体 | 约 **5.0 MB**（含内嵌 KaTeX、字体、highlight.js、gzip Mermaid） | 约 **3.6 MB**（纯 `arm64-v8a`，含全套离线渲染资源） |
+| 离线包体 | 约 **5.0 MB**（含内嵌 KaTeX、字体、highlight.js、gzip Mermaid） | 约 **8.9 MB**（`arm64-v8a` + `armeabi-v7a` + `x86_64` + `x86` 四架构合一，含全套离线渲染资源） |
 | 更新机制 | 设置 → 关于检查 GitHub Release | 启动低频自动检查 + 应用内下载进度通知 + 签名校验拉起安装器 |
 
 ---
@@ -115,17 +115,21 @@ cargo build --release
 
 ### Android APK（无需 Gradle）
 
-需要 JDK 17、Android SDK（`build-tools` + `android-34`）、NDK 与 Rust `aarch64-linux-android` 目标：
+需要 JDK 17、Android SDK（`build-tools` + `android-34`）、NDK，以及四个 Rust 目标：
 
 ```powershell
-# 编译 Rust arm64 动态库 + Java + 资源并签名输出到 dist/mdrs.apk
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+```
+
+```powershell
+# 默认：为 arm64-v8a / armeabi-v7a / x86_64 / x86 各编一份 libmdrs.so，再打 Java + 资源并签名输出到 dist/mdrs.apk
 powershell -File android\build.ps1
 
-# 仅重打前端/Java（复用现有 libmdrs.so）
-powershell -File android\build.ps1 -NoRust
+# 只打包指定 ABI（例如只给手机出包）
+powershell -File android\build.ps1 -Abis arm64-v8a,armeabi-v7a
 
-# 同时打包 arm64-v8a 与 x86_64（供模拟器使用）
-powershell -File android\build.ps1 -AllAbis
+# 仅重打前端/Java（复用 target/ 下已编好的 libmdrs.so）
+powershell -File android\build.ps1 -NoRust
 ```
 
 版本号单一来源为 [`crates/mdrs/src/version.rs`](crates/mdrs/src/version.rs)，`build.ps1` 会自动计算 `versionCode = major*10000 + minor*100 + patch` 并写入清单。

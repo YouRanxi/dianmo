@@ -1,17 +1,24 @@
 # Build mdrs.apk without Gradle.
 #
-#   .\android\build.ps1                 # reuse the existing libmdrs.so
-#   .\android\build.ps1 -Rust           # rebuild the native library first
-#   .\android\build.ps1 -Rust -AllAbis  # also ship x86_64 (emulators)
+#   .\android\build.ps1                 # build native libs for every ABI, then the APK
+#   .\android\build.ps1 -Abis arm64-v8a,x86_64   # only these ABIs
+#   .\android\build.ps1 -NoRust         # reuse libs already built under target\
+#   .\android\build.ps1 -Rust           # kept for old scripts (a rebuild is the default)
 #
-# Needs: JDK 17, Android SDK build-tools + platform android-34, and (for -Rust)
-# the NDK plus the aarch64-linux-android rust target.
+# Default ABIs: arm64-v8a (phones), armeabi-v7a (32-bit ARM phones),
+# x86_64 and x86 (emulators / Chromebooks).
+# Needs: JDK 17, Android SDK build-tools + platform android-34, and (for the
+# Rust libs) the NDK plus these rustup targets:
+#   rustup target add aarch64-linux-android armv7-linux-androideabi \
+#                     x86_64-linux-android i686-linux-android
 
 param(
     # The bundled libmdrs.so carries the version string; skipping a rebuild left
     # the About panel showing an old version. Rebuild unless told otherwise.
     [switch]$NoRust,
     [switch]$AllAbis,
+    # Comma separated list, e.g. -Abis arm64-v8a,x86_64. Empty = every ABI.
+    [string[]]$Abis = @(),
     # Both default to what crates/mdrs/src/version.rs declares: the name is the
     # version string and the code is derived from it (1.8.7 -> 10807), so a
     # release can never ship a number lower than the last one. Pass them
@@ -77,20 +84,41 @@ $dexOut = Join-Path $build "dex"
 Remove-Item -Recurse -Force $classes, $dexOut, (Join-Path $build "res.zip"), (Join-Path $build "unsigned.apk"), (Join-Path $build "aligned.apk") -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $classes, $dexOut | Out-Null
 
+# One row per Android ABI: the rustc target-triple and the NDK clang wrapper.
+$abiTable = [ordered]@{
+    "arm64-v8a"   = @{ rust = "aarch64-linux-android";   cc = "aarch64-linux-android21-clang.cmd" }
+    "armeabi-v7a" = @{ rust = "armv7-linux-androideabi"; cc = "armv7a-linux-androideabi21-clang.cmd" }
+    "x86_64"      = @{ rust = "x86_64-linux-android";    cc = "x86_64-linux-android21-clang.cmd" }
+    "x86"         = @{ rust = "i686-linux-android";      cc = "i686-linux-android21-clang.cmd" }
+}
+# Default = every ABI, so a release runs on phones (arm64 / 32-bit ARM) and on
+# emulators or Chromebooks (x86_64 / x86) alike. Narrow it with -Abis.
+$abis = @()
+if ($Abis -and $Abis.Count -gt 0) {
+    $abis = @($Abis | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+} else {
+    $abis = @($abiTable.Keys)
+}
+foreach ($abi in $abis) {
+    if (-not $abiTable.Contains($abi)) { throw "unknown ABI: $abi (supported: $($abiTable.Keys -join ", "))" }
+}
+
 if (-not $NoRust) {
     $ndk = Get-ChildItem "$sdk\ndk" -Directory | Sort-Object Name -Descending | Select-Object -First 1
     if (-not $ndk) { throw "no NDK under $sdk" }
     $bin = Join-Path $ndk.FullName "toolchains\llvm\prebuilt\windows-x86_64\bin"
-    $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $bin "aarch64-linux-android21-clang.cmd"
-    $env:CC_aarch64_linux_android = $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER
-    $env:AR_aarch64_linux_android = Join-Path $bin "llvm-ar.exe"
     Push-Location $root
-    cargo build --release --target aarch64-linux-android -p mdrs --lib
-    if ($AllAbis) {
-        $env:CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = Join-Path $bin "x86_64-linux-android21-clang.cmd"
-        $env:CC_x86_64_linux_android = $env:CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER
-        $env:AR_x86_64_linux_android = $env:AR_aarch64_linux_android
-        cargo build --release --target x86_64-linux-android -p mdrs --lib
+    foreach ($abi in $abis) {
+        $t = $abiTable[$abi]
+        $linker = Join-Path $bin $t.cc
+        if (-not (Test-Path $linker)) { Pop-Location; throw "missing NDK wrapper: $linker" }
+        $tripleUpper = $t.rust.ToUpper().Replace("-", "_")
+        [Environment]::SetEnvironmentVariable("CARGO_TARGET_${tripleUpper}_LINKER", $linker, "Process")
+        [Environment]::SetEnvironmentVariable("CC_$($t.rust.Replace("-", "_"))", $linker, "Process")
+        [Environment]::SetEnvironmentVariable("AR_$($t.rust.Replace("-", "_"))", (Join-Path $bin "llvm-ar.exe"), "Process")
+        Write-Host "== cargo build $abi ($($t.rust))"
+        cargo build --release --target $t.rust -p mdrs --lib
+        if ($LASTEXITCODE -ne 0) { Pop-Location; throw "cargo build failed for $abi" }
     }
     Pop-Location
 }
@@ -130,8 +158,7 @@ Write-Host "== package dex + native lib"
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $apkPath = Join-Path $build "unsigned.apk"
-$abis = @("arm64-v8a")
-if ($AllAbis) { $abis += "x86_64" }
+# $abis was resolved at the top of the script (every ABI unless -Abis narrows it).
 $zip = [System.IO.Compression.ZipFile]::Open($apkPath, "Update")
 try {
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $dexOut "classes.dex"), "classes.dex", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
@@ -142,7 +169,7 @@ try {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, "assets/$rel", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
     }
     foreach ($abi in $abis) {
-        $rustTarget = if ($abi -eq "x86_64") { "x86_64-linux-android" } else { "aarch64-linux-android" }
+        $rustTarget = $abiTable[$abi].rust
         $so = Join-Path $root "target\$rustTarget\release\libmdrs.so"
         if (-not (Test-Path $so)) { throw "missing native lib: $so (run with -Rust)" }
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $so, "lib/$abi/libmdrs.so", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null

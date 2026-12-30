@@ -72,7 +72,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 
 public class MainActivity extends Activity {
-    /// The APK ships arm64-v8a only (x86_64 with -AllAbis). On anything else,
+    /// The APK ships arm64-v8a, armeabi-v7a, x86_64 and x86. On anything else,
     //  loadLibrary throws during class initialisation and every native call
     //  becomes ExceptionInInitializerError — a white screen with no explanation.
     //  Record the failure instead and show it.
@@ -2289,8 +2289,8 @@ public class MainActivity extends Activity {
         title.setTextSize(20);
         title.setTextColor(0xFFF2F4F8);
         TextView body = new TextView(this);
-        body.setText("当前设备缺少这个版本的原生库（当前只提供 arm64-v8a）。\n\n"
-                + "请从发布页下载对应架构的安装包，或换一台 arm64 设备。");
+        body.setText("当前设备缺少这个版本的原生库（安装包支持 arm64-v8a / armeabi-v7a / x86_64 / x86）。\n\n"
+                + "请确认安装的是完整安装包，而不是只含单一架构的版本。");
         body.setTextSize(15);
         body.setTextColor(0xFFB9C0CC);
         body.setPadding(0, dp(12), 0, 0);
