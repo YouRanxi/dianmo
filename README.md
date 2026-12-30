@@ -52,7 +52,7 @@
 | 文件管理 | 原生系统文件/文件夹框、文件树拖拽、多标签页、外部修改自动跟随 | SAF 目录树持久化授权、单文件打开/另存为、支持从其他 App 打开或分享 `.md`（`ACTION_VIEW` / `ACTION_SEND`） |
 | 输入体验 | 全量快捷键 + 可改键、`Ctrl + 滚轮` 缩放、斜杠菜单 | 键盘上方快捷工具条（H1–H5 / 粗斜体 / 代码 / 引用 / 列表 / 链接 / 撤销重做）、系统返回手势适配 |
 | 导出格式 | HTML / 直接 PDF / PNG 长图 / Word (`.docx`) | HTML / 直接 PDF / PNG 长图 / Word (`.docx`) |
-| 离线包体 | 约 **5.0 MB**（含内嵌 KaTeX、字体、highlight.js、gzip Mermaid） | 约 **8.9 MB**（`arm64-v8a` + `armeabi-v7a` + `x86_64` + `x86` 四架构合一，含全套离线渲染资源） |
+| 离线包体 | 约 **5.0 MB**（含内嵌 KaTeX、字体、highlight.js、gzip Mermaid；另需 160 KB 的 `WebView2Loader.dll`） | 约 **8.9 MB**（`arm64-v8a` + `armeabi-v7a` + `x86_64` + `x86` 四架构合一，含全套离线渲染资源） |
 | 更新机制 | 设置 → 关于检查 GitHub Release | 启动低频自动检查 + 应用内下载进度通知 + 签名校验拉起安装器 |
 
 ---
@@ -113,6 +113,7 @@ cargo build --release
 .\target\release\mdrs.exe stats note.md               # 输出字数与阅读时间统计
 ```
 
+> **Windows 运行时依赖**：桌面端是原生窗口（WebView2）。用 GNU 工具链构建的 exe 会动态加载 `WebView2Loader.dll`，该文件必须与 exe 放在同一目录，否则启动即报「找不到 DLL」。发布页的 `dianmo-windows-<版本>.zip` 已把 `dianmo.exe` 和这个 DLL 打在一起，下载解压即用；自编译时请从 `webview2-com-sys` 的 `x64` 目录取一份放到 exe 旁边。系统需要 WebView2 Runtime（Win11 及打过补丁的 Win10 自带）。
 ### Android APK（无需 Gradle）
 
 需要 JDK 17、Android SDK（`build-tools` + `android-34`）、NDK，以及四个 Rust 目标：

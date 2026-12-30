@@ -13,6 +13,8 @@
 - **LaTeX `\(...\)` 与 `\[...\]` 定界符**：`protect_math` 补上行内 `\(...\)` 与块级 `\[...\]`（DeepSeek / ChatGPT 常用写法），HTML / PDF / PNG / DOCX 四种导出同时生效，并新增单元测试
 
 - **Android 全架构**：APK 同时打包 `arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86` 四份 `libmdrs.so`（系统按设备自动选一份，包体 3.57 → 8.85 MB）；`android/build.ps1` 按 ABI 表逐个交叉编译，新增 `-Abis arm64-v8a,x86_64` 裁剪，`-NoRust` 复用已编好的库
+
+- **Windows 发行包补齐 `WebView2Loader.dll`**：1.8.46 起桌面端改用 `tao` + `wry` 原生窗口，当前 GNU 工具链下 `webview2-com-sys` 对非 MSVC 目标走动态链接，单独下载 exe 会因缺 `WebView2Loader.dll` 启动失败（0xC0000135）。现额外发布 `dianmo-windows-<版本>.zip`（`dianmo.exe` + `WebView2Loader.dll`），解压即用；README 补充说明
 - 测试 145 → **146 项**（mdcore 58 + 增量 8 + 不变量 5 + 搜索 4 + mdrs 71）
 ## 1.8.49 — 修复 Android 11+ 启动闪退（`getInsetsController` 在 `setContentView` 之前被调用）
 
