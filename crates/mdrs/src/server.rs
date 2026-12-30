@@ -3943,6 +3943,7 @@ mod asset_tests {
 }
     #[test]
     fn tabs_keep_their_own_text() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::{Arc, Mutex};
         let s = Arc::new(Mutex::new(Session::new(Engine::new("one"))));
         let payload = |p: &str| serde_json::from_str::<Value>(p).expect("json");
@@ -3966,6 +3967,7 @@ mod asset_tests {
 
     #[test]
     fn table_edit_with_a_stale_range_is_refused() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::{Arc, Mutex};
         let s = Arc::new(Mutex::new(Session::new(Engine::new("| a | b |\n|---|---|\n| 1 | 2 |\ntail\n"))));
         let body = r#"{"start":0,"end":2,"table":{"align":["none","none"],"header":["a","b"],"rows":[["9","9"]]}}"#;
@@ -3983,6 +3985,7 @@ mod asset_tests {
     }
     #[test]
     fn mark_saved_route_reports_a_clean_state() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::{Arc, Mutex};
         let s = Arc::new(Mutex::new(Session::new(Engine::new("one"))));
         route("POST", "/api/edit", r#"{"text":"one two"}"#, &s);
@@ -3998,6 +4001,7 @@ mod asset_tests {
 
     #[test]
     fn repath_and_detach_keep_foreground_and_parked_tabs_aligned() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::{Arc, Mutex};
         let base = std::env::temp_dir().join(format!("mdrs-repath-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -4025,6 +4029,7 @@ mod asset_tests {
 
     #[test]
     fn tab_new_deduplicates_already_open_path() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::{Arc, Mutex};
         let base = std::env::temp_dir().join(format!("mdrs-tabdup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -4048,6 +4053,7 @@ mod asset_tests {
 
     #[test]
     fn pdf_preview_and_direct_pdf_generation() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut eng = Engine::new("# PDF Test\n\n## Section\n\nBody with `code`.\n");
         let base = std::env::temp_dir().join(format!("mdrs-pdf-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -4188,6 +4194,7 @@ mod asset_tests {
 
     #[test]
     fn search_all_route_walks_the_folder_and_reports_the_root() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::{Arc, Mutex};
         let base = std::env::temp_dir().join(format!("mdrs-searchall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -4230,6 +4237,7 @@ mod asset_tests {
 
     #[test]
     fn saf_content_uri_decodes_to_readable_doc_title() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut eng = Engine::new("body");
         eng.attach_path("content://com.android.externalstorage.documents/tree/primary%3A%E7%AC%94%E8%AE%B0/document/primary%3A%E7%AC%94%E8%AE%B0%2F%E5%BC%82%E5%B8%B8%E5%80%BC%E5%A4%84%E7%90%86.md");
         assert_eq!(Session::doc_title(&eng), "异常值处理.md");
@@ -4315,6 +4323,7 @@ mod asset_tests {
 
     #[test]
     fn export_inline_returns_html_without_writing_disk() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let session = Arc::new(Mutex::new(Session::new(Engine::new("# Hello HTML"))));
         let (code, _, payload) = route(
             "POST",
@@ -4330,6 +4339,7 @@ mod asset_tests {
 
     #[test]
     fn close_tab_out_of_bounds_does_not_panic() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = Session::new(Engine::new("one"));
         s.new_tab(Engine::new("two"));
         assert!(!s.close_tab(99));
@@ -4339,6 +4349,7 @@ mod asset_tests {
 
     #[test]
     fn repath_handles_unicode_folders_without_panicking() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = Session::new(Engine::new("hi"));
         s.engine.set_path_preserving_state(Some(PathBuf::from("C:/笔记İ/folder/doc.md")));
         s.repath_open_tabs("C:/笔记İ/folder", "C:/笔记/newfolder");
@@ -4364,6 +4375,7 @@ mod asset_tests {
 
     #[test]
     fn asset_locate_refs_and_custom_clean_routes_work() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let vault = std::env::temp_dir().join(format!("mdrs-api-assets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&vault);
         let att = vault.join("机器学习").join("attachment");
@@ -4428,6 +4440,7 @@ mod asset_tests {
 
     #[test]
     fn image_save_supports_auto_attachment_rename_collision_and_wiki_link() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let vault = std::env::temp_dir().join(format!("mdrs-img-paste-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&vault);
         let att = vault.join("机器学习").join("attachment");
@@ -4521,6 +4534,7 @@ mod asset_tests {
 
     #[test]
     fn clean_route_supports_custom_dirs_trash_and_permanent_delete() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let vault = std::env::temp_dir().join(format!("mdrs-api-clean-opts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&vault);
         let figs = vault.join("figures");
@@ -4596,6 +4610,7 @@ mod asset_tests {
 
     #[test]
     fn export_route_embeds_offline_katex_and_protects_math() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut s = Session::new(Engine::new(
             "# 公式测试\n\n设 $\\mathbf{x}_1, \\mathbf{y}_2 \\in \\mathbf{R}^n$。\n\n$$\na_1 &= b_1 \\\\\n$$\n",
         ));
@@ -4619,6 +4634,7 @@ mod audit_regression_tests {
 
     #[test]
     fn save_no_overwrite_returns_409_and_dedups_parked_tabs() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("mdrs-save-noow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -4663,6 +4679,7 @@ mod audit_regression_tests {
 
     #[test]
     fn clean_preserves_unsaved_open_tab_refs_and_non_image_files() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("mdrs-clean-extra-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let att = dir.join("assets");
@@ -4770,6 +4787,7 @@ mod audit_regression_tests {
 
     #[test]
     fn fs_watch_auto_reloads_clean_and_guards_dirty_buffer() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("mdrs-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -4821,6 +4839,7 @@ mod audit_regression_tests {
 
     #[test]
     fn export_docx_and_png_html_and_backlinks_routes_work() {
+        let _env_guard = crate::history::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("mdrs-tier12-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
