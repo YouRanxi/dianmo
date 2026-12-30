@@ -193,8 +193,41 @@ fn parse_fence_open(after_bq: &str) -> Option<(char, usize)> {
     Some((fc, len))
 }
 
+fn find_unescaped_latex_close(bytes: &[u8], mut i: usize, close_ch: u8) -> Option<usize> {
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'`' && count_prev_backslashes(bytes, i) % 2 == 0 {
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b'`' {
+                j += 1;
+            }
+            let run = j - i;
+            if let Some(close) = find_backtick_run(bytes, j, run) {
+                i = close + run;
+            } else {
+                i = j;
+            }
+            continue;
+        }
+        if bytes[i] == b'\\' && bytes[i + 1] == close_ch && count_prev_backslashes(bytes, i) % 2 == 0
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn ends_with_unescaped_bracket_close(s: &str) -> bool {
+    let t = s.trim_end();
+    if !t.ends_with(r"\]") {
+        return false;
+    }
+    let before = t.len() - 2;
+    count_prev_backslashes(t.as_bytes(), before) % 2 == 0
+}
+
 fn protect_inline_math(line: &str, prefix: &str, slots: &mut Vec<MathSlot>) -> String {
-    if !line.contains('$') {
+    if !line.contains('$') && !line.contains(r"\(") && !line.contains(r"\[") {
         return line.to_string();
     }
     let b = line.as_bytes();
@@ -222,6 +255,27 @@ fn protect_inline_math(line: &str, prefix: &str, slots: &mut Vec<MathSlot>) -> S
                     j += 1;
                 }
                 let bs_run = j - i;
+                if bs_run % 2 == 1 && j < b.len() && (b[j] == b'(' || b[j] == b'[') {
+                    let is_disp = b[j] == b'[';
+                    let close_ch = if is_disp { b']' } else { b')' };
+                    if let Some(close) = find_unescaped_latex_close(b, j + 1, close_ch) {
+                        if close > j + 1 {
+                            if bs_run > 1 {
+                                out.push_str(&line[i..j - 1]);
+                            }
+                            let idx = slots.len();
+                            slots.push(MathSlot {
+                                block: false,
+                                display: is_disp,
+                                tex: line[j + 1..close].to_string(),
+                            });
+                            let tag = if is_disp { 'D' } else { 'I' };
+                            out.push_str(&format!("{}{}{}END", prefix, tag, idx));
+                            i = close + 2;
+                            continue;
+                        }
+                    }
+                }
                 out.push_str(&line[i..j]);
                 i = j;
                 if i < b.len() && (b[i] == b'$' || b[i] == b'`') && bs_run % 2 == 1 {
@@ -326,6 +380,74 @@ fn protect_math(markdown: &str) -> (String, String, Vec<MathSlot>) {
         let ws_len = after_bq.bytes().take_while(|&c| c == b' ' || c == b'\t').count();
         let leading_ws = &after_bq[..ws_len];
         let rest_trim = after_bq[ws_len..].trim_end();
+        if rest_trim.starts_with(r"\[") {
+            let after_open = &rest_trim[2..];
+            let next_after = |end_line: usize| -> bool {
+                lines
+                    .get(end_line + 1)
+                    .map(|nl| {
+                        let t = nl.trim_start();
+                        t.starts_with("---") || t.starts_with("===")
+                    })
+                    .unwrap_or(false)
+            };
+            if rest_trim.len() >= 4
+                && ends_with_unescaped_bracket_close(rest_trim)
+                && find_unescaped_latex_close(after_open.as_bytes(), 0, b']')
+                    == Some(after_open.len() - 2)
+            {
+                let inner = &rest_trim[2..rest_trim.len() - 2];
+                let idx = slots.len();
+                slots.push(MathSlot {
+                    block: true,
+                    display: true,
+                    tex: inner.to_string(),
+                });
+                out_lines.push(format!("{}{}{}B{}END", bq_lead, leading_ws, prefix, idx));
+                if bq_depth == 0 && next_after(i) {
+                    out_lines.push(String::new());
+                }
+                i += 1;
+                continue;
+            }
+            if rest_trim == r"\[" || find_unescaped_latex_close(after_open.as_bytes(), 0, b']').is_none() {
+                let mut body_parts: Vec<String> = Vec::new();
+                if !after_open.trim().is_empty() {
+                    body_parts.push(after_open.to_string());
+                }
+                let mut j = i + 1;
+                let mut closed = None;
+                while j < lines.len() {
+                    let sub = strip_bq_depth(lines[j], bq_depth);
+                    if ends_with_unescaped_bracket_close(sub) {
+                        let sub_trim = sub.trim_end();
+                        let before = sub_trim[..sub_trim.len() - 2].trim_end();
+                        if !before.is_empty() {
+                            body_parts.push(before.to_string());
+                        }
+                        closed = Some(j);
+                        break;
+                    }
+                    body_parts.push(sub.to_string());
+                    j += 1;
+                }
+                if let Some(end_idx) = closed {
+                    let idx = slots.len();
+                    slots.push(MathSlot {
+                        block: true,
+                        display: true,
+                        tex: body_parts.join("\n"),
+                    });
+                    out_lines.push(format!("{}{}{}B{}END", bq_lead, leading_ws, prefix, idx));
+                    if bq_depth == 0 && next_after(end_idx) {
+                        out_lines.push(String::new());
+                    }
+                    i = end_idx + 1;
+                    continue;
+                }
+            }
+        }
+
         if rest_trim.starts_with("$$") && rest_trim.as_bytes().get(2) != Some(&b'$') {
             let after_open = &rest_trim[2..];
             let next_after = |end_line: usize| -> bool {
@@ -1694,7 +1816,12 @@ pub fn to_png_html(markdown: &str, opts: &PngHtmlOptions) -> String {
         date_text: opts.date_text.clone(),
     };
     let mut html = to_pdf_html(markdown, &pdf_opts);
-    let w = opts.width_px.clamp(420, 1400);
+    let w = opts.width_px.clamp(360, 1400);
+    let (outer_pad, card_pad) = if w <= 620 {
+        ("14px", "22px 22px 18px")
+    } else {
+        ("24px", "36px 40px 28px")
+    };
     let dark_css = if opts.dark {
         r#"
 html, body { background: #161a20 !important; color: #e2e8f0 !important; }
@@ -1721,12 +1848,17 @@ main.pdf-sheet { background: #ffffff; border-color: #e5e7eb; }
     };
     let png_css = format!(
         r#"<style id="mdrs-png-override">
-html, body {{
+html {{
   width: {w}px;
-  min-width: {w}px;
-  max-width: {w}px;
+  max-width: 100%;
   margin: 0;
-  padding: 24px;
+  padding: 0;
+  overflow: hidden;
+}}
+body {{
+  width: 100%;
+  margin: 0;
+  padding: {outer_pad};
   overflow: hidden;
   font-size: {fs:.2}px !important;
   line-height: 1.75;
@@ -1735,9 +1867,10 @@ main.pdf-sheet {{
   width: 100%;
   max-width: 100%;
   margin: 0;
-  padding: 36px 40px 28px;
+  padding: {card_pad};
   border: 1px solid #e5e7eb;
   border-radius: 14px;
+  overflow-wrap: break-word;
 }}
 img {{ max-height: none !important; }}
 pre {{ white-space: pre-wrap; word-break: break-word; overflow: visible !important; }}
@@ -1753,6 +1886,8 @@ table {{ table-layout: auto; width: 100%; }}
 {dark_css}
 </style>"#,
         w = w,
+        outer_pad = outer_pad,
+        card_pad = card_pad,
         fs = 15.5_f32 * opts.scale.clamp(0.75, 1.5),
         dark_css = dark_css
     );
@@ -1937,5 +2072,14 @@ mod tests {
         let pdf = to_pdf_html(md, &PdfHtmlOptions::default());
         assert!(pdf.contains("src=\"/api/asset?path=fig--1_note.png\""), "{}", pdf);
         assert!(pdf.contains("style=\"width:300px;max-width:100%\""), "{}", pdf);
+    }
+
+    #[test]
+    fn protects_latex_paren_and_bracket_delimiters() {
+        let md = "哈密顿算子 \\(\\hat{H}\\) 与公式：\n\n\\[\n\\hat{H}\\psi = E\\psi\n\\]\n\n行内代码 `\\(x\\)` 不变。\n";
+        let html = to_html(md, &ExportOptions::default());
+        assert!(html.contains("data-math-inline=\"1\">\\hat{H}</span>"), "{}", html);
+        assert!(html.contains("data-math-display=\"1\">\\hat{H}\\psi = E\\psi</div>"), "{}", html);
+        assert!(html.contains("<code>\\(x\\)</code>"), "{}", html);
     }
 }

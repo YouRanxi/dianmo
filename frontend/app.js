@@ -3200,7 +3200,7 @@
       closeSettings(true);
       if (typeof showToast === "function") showToast("正在渲染 PNG 长图…");
       nativeBridge.exportPng(JSON.stringify({
-        widthPx: 760,
+        widthPx: 540,
         dark: isDark,
         showTitle: true,
         fileName: stem + ".png"

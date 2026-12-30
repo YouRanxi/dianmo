@@ -5472,14 +5472,14 @@ public class MainActivity extends Activity {
 
     private void renderDirectPng(String optsJson) {
         String html = "";
-        int widthPx = 760;
+        int widthPx = 540;
         boolean dark = false;
         String fileName = ((currentDocName == null || currentDocName.isEmpty())
                 ? "点墨文档"
                 : currentDocName.replaceAll("\\.[^.]+$", "")) + ".png";
         try {
             JSONObject opts = new JSONObject(optsJson);
-            widthPx = Math.max(420, Math.min(1080, opts.optInt("widthPx", 760)));
+            widthPx = Math.max(380, Math.min(820, opts.optInt("widthPx", 540)));
             dark = opts.optBoolean("dark", false);
             opts.put("widthPx", widthPx);
             String customFile = opts.optString("fileName", "").trim();
@@ -5497,7 +5497,10 @@ public class MainActivity extends Activity {
             notifyExportDone(false, "长图内容为空");
             return;
         }
-        final float density = Math.max(1f, Math.min(2f, getResources().getDisplayMetrics().density));
+        // IMPORTANT: WebView always lays out CSS pixels at the real display density.
+        // Clamping density below displayMetrics.density makes the WebView narrower/shorter
+        // than the CSS page and clips both the right and bottom edges.
+        final float density = Math.max(1f, getResources().getDisplayMetrics().density);
         final int cssW = widthPx;
         final int viewW = Math.round(cssW * density);
         final int initH = Math.round(900 * density);
@@ -5551,7 +5554,8 @@ public class MainActivity extends Activity {
                                 @Override public void run() {
                                     if (!alive()) { cleanupExportView(exportView); return; }
                                     exportView.evaluateJavascript(
-                                            "(function(){return Math.max(300,Math.ceil(Math.max(document.documentElement.scrollHeight,document.body.scrollHeight)));})();",
+                                            "(function(){var r=document.body.getBoundingClientRect();"
+                                                    + "return Math.max(300,Math.ceil(Math.max(r.height,document.documentElement.scrollHeight,document.body.scrollHeight)));})();",
                                             new ValueCallback<String>() {
                                                 @Override public void onReceiveValue(String val) {
                                                     int cssH = 900;
@@ -5594,15 +5598,22 @@ public class MainActivity extends Activity {
     private void drawWebViewToPng(
             WebView exportView, int viewW, int totalCssH, float density, boolean dark, final String fileName) {
         try {
-            int rawH = Math.max(200, Math.round(totalCssH * density));
-            int maxPixels = 16 * 1024 * 1024;
+            int rawH = Math.max(200, Math.round((totalCssH + 4) * density));
+            int maxPixels = 20 * 1024 * 1024;
+            int maxDim = 16000;
             float scaleDown = 1f;
             long area = (long) viewW * (long) rawH;
             if (area > maxPixels) {
-                scaleDown = (float) Math.sqrt((double) maxPixels / (double) area);
+                scaleDown = Math.min(scaleDown, (float) Math.sqrt((double) maxPixels / (double) area));
+            }
+            if (rawH > maxDim) {
+                scaleDown = Math.min(scaleDown, (float) maxDim / (float) rawH);
+            }
+            if (viewW > maxDim) {
+                scaleDown = Math.min(scaleDown, (float) maxDim / (float) viewW);
             }
             int bmpW = Math.max(100, Math.round(viewW * scaleDown));
-            int bmpH = Math.max(100, Math.min(16000, Math.round(rawH * scaleDown)));
+            int bmpH = Math.max(100, Math.round(rawH * scaleDown));
 
             int wSpec = View.MeasureSpec.makeMeasureSpec(viewW, View.MeasureSpec.EXACTLY);
             int hSpec = View.MeasureSpec.makeMeasureSpec(rawH, View.MeasureSpec.EXACTLY);

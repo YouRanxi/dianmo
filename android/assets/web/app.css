@@ -4331,15 +4331,55 @@ body.embed .desktop-only-ctrl {
   .clean-dirs-bar {
     flex-direction: column;
     align-items: stretch;
+    gap: 10px;
+  }
+  .clean-row {
+    padding: 13px 14px;
+    min-height: 0;
+  }
+  .clean-dirs-row {
+    padding: 13px 14px;
+    gap: 10px;
+  }
+  .clean-row.clean-row-switch {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .clean-row-meta {
+    min-width: 0;
   }
   .clean-ctrl-grow,
   .clean-trash-input,
   .clean-input.is-sm {
+    flex: 0 0 auto;
     width: 100%;
     max-width: none;
   }
+  .clean-row .clean-ctrl,
   .clean-dirs-bar .clean-ctrl {
     width: 100%;
+  }
+  .clean-row .set-select {
+    width: 100%;
+    min-height: 38px;
+  }
+  .clean-row .clean-input,
+  .clean-dirs-bar .clean-input {
+    height: 38px;
+  }
+  .clean-row .clean-input.is-mono,
+  .clean-dirs-bar .clean-input.is-mono {
+    font-size: 12px;
+  }
+  .clean-row .seg {
+    width: 100%;
+  }
+  .clean-row .seg button {
+    flex: 1 1 0;
+    text-align: center;
+    padding: 7px 10px;
   }
   .clean-dirs-bar .clean-input.is-sm {
     flex: 1 1 auto;

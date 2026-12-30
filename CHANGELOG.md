@@ -6,6 +6,12 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.50 — 手机设置页排版、长图导出被裁、\(…\) 数学定界符
+
+- **手机端设置页 5 处排版**：①「命名模板」输入框上下一大块空白——`.clean-ctrl-grow` 的 `flex: 1 1 240px` 在竖排下把 240px 的 basis 当成高度，改为 `flex: 0 0 auto; width: 100%`（附件清理页同样受益）；②「粘贴时弹窗重命名」开关行加 `.clean-row-switch`，手机端保持文案在左、开关在右；③「保存位置」下拉框 `width: 100%; min-height: 38px` 与输入框对齐；④「插入格式」分段按钮 `flex: 1 1 0; text-align: center` 等宽铺满；⑤ 命名模板输入框等宽 `12px`、高 `38px`，默认模板不再被截断
+- **PNG 长图右侧/底部被裁掉约 1/3**：Android `renderDirectPng` 之前把 `density` 截断为 `min(2, density)`，而真机是 3.0，`exportView` 按真实密度排版导致宽高比实际内容小 1/3；同时 `to_png_html` 把 `width` 与 `padding: 24px` 同时写在 `html, body` 上造成双重内边距向右溢出。现在改用真实密度精确算 `viewW`/`rawH`，超长文档按同比例缩放宽高与画布（不截断）；移动端长图 CSS 宽度 `540px`（3× 屏出 1620px 宽），`html` 清零内边距、`body` 单层留白
+- **LaTeX `\(...\)` 与 `\[...\]` 定界符**：`protect_math` 补上行内 `\(...\)` 与块级 `\[...\]`（DeepSeek / ChatGPT 常用写法），HTML / PDF / PNG / DOCX 四种导出同时生效，并新增单元测试
+- 测试 145 → **146 项**（mdcore 58 + 增量 8 + 不变量 5 + 搜索 4 + mdrs 71）
 ## 1.8.49 — 修复 Android 11+ 启动闪退（`getInsetsController` 在 `setContentView` 之前被调用）
 
 - 根因：1.8.47 为了让系统栏颜色跟随页面主题，在 `onCreate` 里、`setContentView()` **之前**调用 `applyThemeColors() → applySystemBars()`；其中 Android 11+ 分支直接调 `getWindow().getInsetsController()`，此时 `DecorView` 尚未安装，`PhoneWindow.getInsetsController()` 抛未捕获的 `NullPointerException`，一点图标就闪退。1.8.46 同位置先调 `getDecorView()` 再走 `setSystemUiVisibility`，所以没事
@@ -325,15 +331,3 @@
 ## 1.8.3 — 安全审计修复
 
 - **`/api/fs/rename` 与 `/api/fs/delete` 各有两份路由**：后一份永远不可达，导致「重命名的是当前打开的文档时同步引擎路径」这段逻辑从未执行。删除死分支，把同步逻辑并入可达分支
-- **`openExternal` 只放行 http/https**：Markdown 里的 `file://`、`intent://`、`content://` 不再交给系统
-- **`downloadUpdate` 只接受 https**：并拒绝无效地址，文件名仍做字符白名单
-- **构建脚本自动同步前端**：`android/build.ps1` 打包前从 `frontend/` 复制 `index.html`、`app.js`、`app.css` 到 `android/assets/web/`，不再依赖手工复制
-
-## 1.8.2 — 重新打包（含大纲与 textZoom）
-
-这一版把 1.8.1 之后提交的两项改动打进安装包：
-
-- **大纲支持展开/收起并重做样式**：顶部「全部展开 / 全部收起」与条目计数，逐条折叠开关，按标题级别缩进，当前标题高亮，空文档占位文案
-- **`setTextZoom(100)`**：Android WebView 自带的文字缩放层在覆盖页面 `font-size`，这是「正文大小设置无效」的真正原因（上一版加的 `text-size-adjust` 只抑制自动放大）
-
-## 1.8.0 — 更新走国内镜像、外链用浏览器、左滑收侧栏

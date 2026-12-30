@@ -3314,7 +3314,7 @@ fn png_opts_from_json(v: &Value, s: &Session) -> mdcore::export::PngHtmlOptions 
         .or(Some(stem));
     mdcore::export::PngHtmlOptions {
         title,
-        width_px: v.get("widthPx").and_then(Value::as_u64).unwrap_or(860).clamp(420, 1400) as u32,
+        width_px: v.get("widthPx").and_then(Value::as_u64).unwrap_or(860).clamp(360, 1400) as u32,
         dark: v.get("dark").and_then(Value::as_bool).unwrap_or(false),
         show_title: v.get("showTitle").and_then(Value::as_bool).unwrap_or(true),
         scale: v.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
