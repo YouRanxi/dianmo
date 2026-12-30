@@ -20,6 +20,11 @@ const APP_JS: &str = include_str!("../../../frontend/app.js");
 const KATEX_JS: &str = include_str!("../../../frontend/vendor/katex.min.js");
 const KATEX_CSS: &str = include_str!("../../../frontend/vendor/katex.min.css");
 const HLJS_JS: &str = include_str!("../../../frontend/vendor/hljs.min.js");
+/// Desktop embeds gzip-compressed Mermaid (~970 KB) and serves it with
+/// `Content-Encoding: gzip`. Android ships `assets/web/vendor/mermaid.min.js`
+/// inside the APK (DEFLATE-compressed) so `libmdrs.so` does not carry a duplicate copy.
+#[cfg(not(target_os = "android"))]
+const MERMAID_JS_GZ: &[u8] = include_bytes!("../../../frontend/vendor/mermaid.min.js.gz");
 
 /// KaTeX needs its own fonts: without them the browser falls back to a system
 /// serif and every em-based metric in a formula drifts apart.
@@ -123,12 +128,39 @@ pub struct SnapshotEntry {
     pub text: String,
 }
 
+/// Lightweight disk fingerprint so the server can detect external edits
+/// (e.g. from Cursor / VS Code / CLI tools) without holding OS watch handles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiskStamp {
+    modified_ns: u128,
+    len: u64,
+}
+
+fn read_disk_stamp(path: Option<&std::path::Path>) -> Option<DiskStamp> {
+    let p = path?;
+    if p.to_string_lossy().contains("://") {
+        return None;
+    }
+    let meta = std::fs::metadata(p).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(DiskStamp {
+        modified_ns,
+        len: meta.len(),
+    })
+}
+
 /// A document that is not in the foreground. The active document lives in the
 /// Session fields themselves, so every existing route keeps working unchanged.
 struct ParkedDoc {
     engine: Engine,
     snapshots: Vec<SnapshotEntry>,
     next_snap_id: u64,
+    disk_stamp: Option<DiskStamp>,
 }
 
 struct PdfStageEntry {
@@ -163,6 +195,8 @@ pub struct Session {
     pub workspace_root: Option<PathBuf>,
     /// User-configured custom image directories authorized during this session.
     custom_image_dirs: Vec<PathBuf>,
+    /// Last known on-disk metadata for the active document (external-edit detection).
+    disk_stamp: Option<DiskStamp>,
 }
 
 fn generate_token() -> String {
@@ -202,7 +236,9 @@ impl Session {
             pdf_stage: std::collections::HashMap::new(),
             workspace_root: None,
             custom_image_dirs: Vec::new(),
+            disk_stamp: None,
         };
+        s.refresh_disk_stamp();
         s.hydrate_history();
         s.record_snapshot();
         if let Some(path) = s.engine.path().map(|p| p.display().to_string()) {
@@ -218,8 +254,13 @@ impl Session {
             .unwrap_or_default()
     }
 
+    pub fn refresh_disk_stamp(&mut self) {
+        self.disk_stamp = read_disk_stamp(self.engine.path());
+    }
+
     pub fn load_document(&mut self, engine: Engine) {
         self.engine = engine;
+        self.refresh_disk_stamp();
         self.hydrate_history();
         self.record_snapshot();
         if let Some(path) = self.engine.path().map(|p| p.display().to_string()) {
@@ -288,10 +329,12 @@ impl Session {
         }
         let engine = std::mem::replace(&mut self.engine, Engine::new(""));
         let snapshots = std::mem::take(&mut self.snapshots);
+        let disk_stamp = self.disk_stamp.take();
         self.parked[i] = Some(ParkedDoc {
             engine,
             snapshots,
             next_snap_id: self.next_snap_id,
+            disk_stamp,
         });
     }
 
@@ -307,22 +350,26 @@ impl Session {
         self.engine = parked.engine;
         self.snapshots = parked.snapshots;
         self.next_snap_id = parked.next_snap_id;
+        self.disk_stamp = parked.disk_stamp;
         self.active = index;
         true
     }
 
     pub fn new_tab(&mut self, engine: Engine) -> usize {
         self.park_active();
+        let stamp = read_disk_stamp(engine.path());
         let index = self.parked.len();
         self.parked.push(Some(ParkedDoc {
             engine,
             snapshots: Vec::new(),
             next_snap_id: 1,
+            disk_stamp: stamp,
         }));
         let parked = self.parked[index].take().expect("just pushed");
         self.engine = parked.engine;
         self.snapshots = parked.snapshots;
         self.next_snap_id = parked.next_snap_id;
+        self.disk_stamp = parked.disk_stamp;
         self.active = index;
         index
     }
@@ -1454,6 +1501,17 @@ fn handle(mut stream: TcpStream, session: Arc<Mutex<Session>>) -> std::io::Resul
             Some((p, q)) => (p, q),
             None => (path.as_str(), ""),
         };
+        #[cfg(not(target_os = "android"))]
+        if clean == "/vendor/mermaid.min.js" {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/javascript; charset=utf-8\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nCache-Control: max-age=31536000\r\nConnection: close\r\n\r\n",
+                MERMAID_JS_GZ.len()
+            );
+            stream.write_all(head.as_bytes())?;
+            stream.write_all(MERMAID_JS_GZ)?;
+            stream.flush()?;
+            return Ok(());
+        }
         if let Some(name) = clean.strip_prefix("/vendor/fonts/") {
             if let Some(bytes) = font_bytes(name) {
                 let head = format!(
@@ -1474,7 +1532,7 @@ fn handle(mut stream: TcpStream, session: Arc<Mutex<Session>>) -> std::io::Resul
         } else if !clean.starts_with("/api/pdf-stage/")
             && !matches!(
                 clean,
-                "/" | "/index.html" | "/app.css" | "/app.js" | "/vendor/katex.min.js" | "/vendor/katex.min.css" | "/vendor/hljs.min.js" | "/api/boot"
+                "/" | "/index.html" | "/app.css" | "/app.js" | "/vendor/katex.min.js" | "/vendor/katex.min.css" | "/vendor/hljs.min.js" | "/vendor/mermaid.min.js" | "/api/boot"
             )
         {
             Some(clean.trim_start_matches('/').to_string())
@@ -1672,6 +1730,7 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                     } else {
                         s.new_tab(e);
                     }
+                    s.refresh_disk_stamp();
                     s.hydrate_history();
                     s.record_snapshot();
                     s.remember_recent(path);
@@ -1730,6 +1789,7 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                         }
                         s.hydrate_history();
                     }
+                    s.refresh_disk_stamp();
                     s.record_snapshot();
                     s.remember_recent(&new_path_str);
                     let key = crate::draft::key(Some(&new_path_str));
@@ -1952,6 +2012,7 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                             } else {
                                 s.new_tab(e);
                             }
+                            s.refresh_disk_stamp();
                             s.hydrate_history();
                             s.record_snapshot();
                             s.remember_recent(&p_str);
@@ -2124,6 +2185,140 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 .unwrap_or_default();
             (200, "application/json", json!({ "path": located }).to_string())
         }),
+        ("POST", "/api/fs/watch") => {
+            let auto_reload = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("autoReload").and_then(Value::as_bool))
+                .unwrap_or(true);
+            let mut s = lock_session(&session);
+            let Some(path) = s.engine.path().map(|p| p.to_path_buf()) else {
+                return (200, "application/json", json!({ "changed": false }).to_string());
+            };
+            let path_str = path.display().to_string();
+            if path_str.contains("://") {
+                return (200, "application/json", json!({ "changed": false }).to_string());
+            }
+            let Some(cur_stamp) = read_disk_stamp(Some(&path)) else {
+                return (
+                    200,
+                    "application/json",
+                    json!({
+                        "changed": true,
+                        "deleted": true,
+                        "dirty": s.engine.dirty(),
+                        "path": path_str,
+                    })
+                    .to_string(),
+                );
+            };
+            if s.disk_stamp == Some(cur_stamp) {
+                return (200, "application/json", json!({ "changed": false }).to_string());
+            }
+            let disk_text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(_) => return (200, "application/json", json!({ "changed": false }).to_string()),
+            };
+            if disk_text == s.engine.text() {
+                s.disk_stamp = Some(cur_stamp);
+                return (200, "application/json", json!({ "changed": false }).to_string());
+            }
+            if !s.engine.dirty() && auto_reload {
+                s.record_snapshot();
+                s.engine.apply(&disk_text);
+                s.engine.mark_saved();
+                s.disk_stamp = Some(cur_stamp);
+                crate::draft::clear(&crate::draft::key(Some(&path_str)));
+                let mut payload = s.snapshot(None);
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("changed".into(), json!(true));
+                    obj.insert("reloaded".into(), json!(true));
+                    obj.insert("deleted".into(), json!(false));
+                }
+                return (200, "application/json", payload.to_string());
+            }
+            (
+                200,
+                "application/json",
+                json!({
+                    "changed": true,
+                    "conflict": true,
+                    "deleted": false,
+                    "dirty": s.engine.dirty(),
+                    "diskBytes": cur_stamp.len,
+                    "path": path_str,
+                })
+                .to_string(),
+            )
+        }
+        ("POST", "/api/fs/reload") => with_json(body, |v| {
+            let action = v.get("action").and_then(Value::as_str).unwrap_or("reload");
+            let mut s = lock_session(&session);
+            let Some(path) = s.engine.path().map(|p| p.to_path_buf()) else {
+                return (400, "application/json", json!({ "error": "当前文档未关联本地文件" }).to_string());
+            };
+            let path_str = path.display().to_string();
+            if action == "keep" {
+                s.refresh_disk_stamp();
+                return (
+                    200,
+                    "application/json",
+                    json!({ "kept": true, "state": s.state_json() }).to_string(),
+                );
+            }
+            let disk_text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    return (
+                        400,
+                        "application/json",
+                        json!({ "error": format!("读取磁盘文件失败: {}", e) }).to_string(),
+                    );
+                }
+            };
+            if s.engine.text() != disk_text {
+                s.record_snapshot();
+            }
+            s.engine.apply(&disk_text);
+            s.engine.mark_saved();
+            s.refresh_disk_stamp();
+            crate::draft::clear(&crate::draft::key(Some(&path_str)));
+            let mut payload = s.snapshot(Some(0));
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("reloaded".into(), json!(true));
+            }
+            (200, "application/json", payload.to_string())
+        }),
+        ("POST", "/api/fs/backlinks") => {
+            let root_arg = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("root").and_then(Value::as_str).map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty());
+            let (doc_path, search_root) = {
+                let s = lock_session(&session);
+                let doc = s
+                    .engine
+                    .path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                let root = root_arg
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_dir())
+                    .or_else(|| s.workspace_root.clone().filter(|p| p.is_dir()))
+                    .unwrap_or_else(|| doc_base_dir(&s));
+                (doc, root)
+            };
+            let backlinks = crate::files::find_backlinks(&doc_path, &search_root);
+            (
+                200,
+                "application/json",
+                json!({
+                    "target": doc_path,
+                    "root": crate::files::clean_display_path(&search_root),
+                    "backlinks": backlinks,
+                })
+                .to_string(),
+            )
+        }
         ("POST", "/api/fs/list") => with_json(body, |v| {
             let path = v.get("path").and_then(Value::as_str).unwrap_or("");
             let is_root = v.get("isRoot").and_then(Value::as_bool) == Some(true);
@@ -2473,6 +2668,129 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
                 .to_string(),
             )
         }),
+        ("POST", "/api/image/import-path") => with_json(body, |v| {
+            let src_raw = v.get("path").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            if src_raw.is_empty() {
+                return (400, "application/json", json!({ "error": "缺少图片路径" }).to_string());
+            }
+            let src_path = PathBuf::from(src_raw);
+            if !src_path.is_file() || !crate::files::is_image(&src_path) {
+                return (400, "application/json", json!({ "error": "不是有效的图片文件" }).to_string());
+            }
+            let bytes = match std::fs::read(&src_path) {
+                Ok(b) if !b.is_empty() => b,
+                Ok(_) => return (400, "application/json", json!({ "error": "图片文件为空" }).to_string()),
+                Err(e) => return (500, "application/json", json!({ "error": format!("读取图片失败: {}", e) }).to_string()),
+            };
+            let raw_name = src_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("image.png");
+            let ext = sniff_image_ext(&bytes).unwrap_or_else(|| {
+                src_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .filter(|e| image_mime(e).is_some())
+                    .unwrap_or("png")
+            });
+            let save_mode = v
+                .get("saveMode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("auto");
+            let save_dir = v.get("saveDir").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let ws_arg = v
+                .get("workspaceRoot")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let link_style = v
+                .get("linkStyle")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("markdown");
+            let (base, ws) = {
+                let s = lock_session(&session);
+                (doc_base_dir(&s), s.workspace_root.clone())
+            };
+            let effective_ws = ws_arg.map(PathBuf::from).filter(|p| p.is_dir()).or(ws);
+            let target_dir = match resolve_image_save_dir(&base, effective_ws.as_deref(), save_mode, save_dir) {
+                Ok(d) => d,
+                Err(e) => return (400, "application/json", json!({ "error": e }).to_string()),
+            };
+            if let Err(e) = std::fs::create_dir_all(&target_dir) {
+                return (500, "application/json", json!({ "error": format!("无法创建图片目录: {}", e) }).to_string());
+            }
+            let raw_stem = src_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(raw_name);
+            let base_stem = sanitize_image_stem(raw_stem);
+            let base_stem = if base_stem.is_empty() {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                format!("img-{}", ts)
+            } else {
+                base_stem
+            };
+            let mut final_name = String::new();
+            let mut full_path = PathBuf::new();
+            let mut created_file = None;
+            let mut last_err = None;
+            for seq in 0u32..10_000 {
+                let cand_name = if seq == 0 {
+                    format!("{}.{}", base_stem, ext)
+                } else {
+                    format!("{}-{}.{}", base_stem, seq, ext)
+                };
+                let cand_path = target_dir.join(&cand_name);
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&cand_path) {
+                    Ok(f) => {
+                        final_name = cand_name;
+                        full_path = cand_path;
+                        created_file = Some(f);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        last_err = Some(e);
+                        break;
+                    }
+                }
+            }
+            let Some(mut file) = created_file else {
+                let msg = last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "无法生成唯一图片文件名".to_string());
+                return (500, "application/json", json!({ "error": format!("保存图片失败: {}", msg) }).to_string());
+            };
+            if let Err(e) = file.write_all(&bytes) {
+                let _ = std::fs::remove_file(&full_path);
+                return (500, "application/json", json!({ "error": format!("保存图片失败: {}", e) }).to_string());
+            }
+            let rel = relative_posix_path(&base, &full_path).unwrap_or_else(|| final_name.clone());
+            let md_url = encode_markdown_url_path(&rel);
+            let (url, markdown) = if link_style.eq_ignore_ascii_case("wiki") {
+                (final_name.clone(), format!("![[{}]]", final_name))
+            } else {
+                (md_url.clone(), format!("![]({})", md_url))
+            };
+            (
+                200,
+                "application/json",
+                json!({
+                    "url": url,
+                    "markdown": markdown,
+                    "path": crate::files::clean_display_path(&full_path),
+                    "dir": crate::files::clean_display_path(&target_dir),
+                    "fileName": final_name
+                })
+                .to_string(),
+            )
+        }),
         ("POST", "/api/keymap") => {
             let s = lock_session(&session);
             let payload = crate::keymap::Payload {
@@ -2676,6 +2994,141 @@ pub(crate) fn route(method: &str, path: &str, body: &str, session: &Arc<Mutex<Se
             let suggested = default_pdf_path(&s);
             (200, "application/json", json!({ "html": html, "suggestedPath": suggested }).to_string())
         }),
+        ("POST", "/api/export/png-html") => with_json(body, |v| {
+            let s = lock_session(&session);
+            let opts = png_opts_from_json(&v, &s);
+            let html = s.engine.png_html(&opts);
+            let suggested = default_export_path(&s, "png");
+            (
+                200,
+                "application/json",
+                json!({
+                    "html": html,
+                    "suggestedPath": suggested,
+                    "widthPx": opts.width_px,
+                    "dark": opts.dark,
+                })
+                .to_string(),
+            )
+        }),
+        ("POST", "/api/export/png") => with_json(body, |v| {
+            let (port, out_path, stage_id, width_px) = {
+                let mut s = lock_session(&session);
+                if s.port == 0 {
+                    return (
+                        400,
+                        "application/json",
+                        json!({ "error": "当前环境不支持服务端长图导出" }).to_string(),
+                    );
+                }
+                let opts = png_opts_from_json(&v, &s);
+                let width_px = opts.width_px;
+                let html = s.engine.png_html(&opts);
+                let raw_path = v
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| default_export_path(&s, "png"));
+                let mut out = PathBuf::from(&raw_path);
+                if out.is_relative() {
+                    out = doc_base_dir(&s).join(out);
+                }
+                if out.extension().is_none() {
+                    out.set_extension("png");
+                }
+                let stage_id = generate_token();
+                let entry = PdfStageEntry {
+                    html,
+                    base_dir: doc_base_dir(&s),
+                    workspace_root: s.workspace_root.clone(),
+                };
+                s.pdf_stage.insert(stage_id.clone(), entry);
+                (s.port, out, stage_id, width_px)
+            };
+            let res = render_png_via_browser(port, &stage_id, width_px, &out_path);
+            lock_session(&session).pdf_stage.remove(&stage_id);
+            match res {
+                Ok((bytes_len, height_px)) => (
+                    200,
+                    "application/json",
+                    json!({
+                        "exported": out_path.display().to_string(),
+                        "size": bytes_len,
+                        "width": width_px,
+                        "height": height_px,
+                    })
+                    .to_string(),
+                ),
+                Err(err) => (400, "application/json", json!({ "error": err }).to_string()),
+            }
+        }),
+        ("POST", "/api/export/docx") => with_json(body, |v| {
+            let inline = v.get("inline").and_then(Value::as_bool).unwrap_or(false);
+            let show_title = v.get("showTitle").and_then(Value::as_bool).unwrap_or(false);
+            let s = lock_session(&session);
+            let raw_title = Session::doc_title(&s.engine);
+            let stem = raw_title
+                .strip_suffix(".md")
+                .or_else(|| raw_title.strip_suffix(".markdown"))
+                .or_else(|| raw_title.strip_suffix(".mdown"))
+                .or_else(|| raw_title.strip_suffix(".txt"))
+                .unwrap_or(&raw_title)
+                .to_string();
+            let title = v
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| t.to_string())
+                .or(Some(stem));
+            let base = doc_base_dir(&s);
+            let ws = s.workspace_root.clone();
+            let extras = s.custom_image_dirs.clone();
+            let resolver = |src: &str| {
+                resolve_local_image_in_workspace_with_extras(&base, ws.as_deref(), &extras, src)
+            };
+            let opts = mdcore::docx::DocxOptions { title, show_title };
+            let bytes = s.engine.to_docx(&opts, Some(&resolver));
+            if inline || s.port == 0 {
+                return (
+                    200,
+                    "application/json",
+                    json!({
+                        "docxBase64": encode_base64(&bytes),
+                        "size": bytes.len(),
+                        "suggestedPath": default_export_path(&s, "docx"),
+                    })
+                    .to_string(),
+                );
+            }
+            let raw_path = v
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| default_export_path(&s, "docx"));
+            let mut out = PathBuf::from(&raw_path);
+            if out.is_relative() {
+                out = doc_base_dir(&s).join(out);
+            }
+            if out.extension().is_none() {
+                out.set_extension("docx");
+            }
+            if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::write(&out, &bytes) {
+                Ok(_) => (
+                    200,
+                    "application/json",
+                    json!({ "exported": out.display().to_string(), "size": bytes.len() }).to_string(),
+                ),
+                Err(e) => (400, "application/json", json!({ "error": e.to_string() }).to_string()),
+            }
+        }),
         ("POST", "/api/export/pdf") => with_json(body, |v| {
             let (port, out_path, stage_id) = {
                 let mut s = lock_session(&session);
@@ -2811,13 +3264,13 @@ fn pdf_opts_from_json(v: &Value, s: &Session) -> mdcore::export::PdfHtmlOptions 
     }
 }
 
-fn default_pdf_path(s: &Session) -> String {
+fn default_export_path(s: &Session, ext: &str) -> String {
     if let Some(p) = s.engine.path() {
         let raw = p.to_string_lossy();
         if !raw.contains("://") {
-            let mut pdf = p.to_path_buf();
-            pdf.set_extension("pdf");
-            return pdf.display().to_string();
+            let mut out = p.to_path_buf();
+            out.set_extension(ext);
+            return out.display().to_string();
         }
     }
     let name = Session::doc_title(&s.engine);
@@ -2831,8 +3284,49 @@ fn default_pdf_path(s: &Session) -> String {
         .chars()
         .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .collect();
-    let file = if safe.trim().is_empty() { "export.pdf".to_string() } else { format!("{}.pdf", safe.trim()) };
+    let file = if safe.trim().is_empty() {
+        format!("export.{}", ext)
+    } else {
+        format!("{}.{}", safe.trim(), ext)
+    };
     doc_base_dir(s).join(file).display().to_string()
+}
+
+fn default_pdf_path(s: &Session) -> String {
+    default_export_path(s, "pdf")
+}
+
+fn png_opts_from_json(v: &Value, s: &Session) -> mdcore::export::PngHtmlOptions {
+    let raw_title = Session::doc_title(&s.engine);
+    let stem = raw_title
+        .strip_suffix(".md")
+        .or_else(|| raw_title.strip_suffix(".markdown"))
+        .or_else(|| raw_title.strip_suffix(".mdown"))
+        .or_else(|| raw_title.strip_suffix(".txt"))
+        .unwrap_or(&raw_title)
+        .to_string();
+    let title = v
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_string())
+        .or(Some(stem));
+    mdcore::export::PngHtmlOptions {
+        title,
+        width_px: v.get("widthPx").and_then(Value::as_u64).unwrap_or(860).clamp(420, 1400) as u32,
+        dark: v.get("dark").and_then(Value::as_bool).unwrap_or(false),
+        show_title: v.get("showTitle").and_then(Value::as_bool).unwrap_or(true),
+        scale: v.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+        allow_raw_html: v.get("allowRawHtml").and_then(Value::as_bool).unwrap_or(false),
+        vendor_prefix: "/vendor".to_string(),
+        date_text: v
+            .get("date")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(|d| d.to_string()),
+    }
 }
 
 fn find_headless_browser() -> Option<PathBuf> {
@@ -2998,6 +3492,174 @@ fn render_pdf_via_browser(
     Ok(bytes.len() as u64)
 }
 
+fn measure_png_height_via_browser(
+    browser: &std::path::Path,
+    profile_dir: &std::path::Path,
+    width_px: u32,
+    url: &str,
+) -> Option<u32> {
+    let mut child = std::process::Command::new(browser)
+        .arg("--headless=new")
+        .arg("--disable-gpu")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--hide-scrollbars")
+        .arg("--virtual-time-budget=5000")
+        .arg(format!("--window-size={},1200", width_px))
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg("--dump-dom")
+        .arg(url)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut stdout_pipe = child.stdout.take();
+    let reader_handle = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut p) = stdout_pipe.take() {
+            let _ = std::io::Read::read_to_string(&mut p, &mut s);
+        }
+        s
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let dom = reader_handle.join().ok()?;
+    let marker = "MDRS_PNG_H:";
+    let pos = dom.find(marker)?;
+    let tail = &dom[pos + marker.len()..];
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u32>().ok().map(|h| h.clamp(320, 16000))
+}
+
+fn run_browser_png_with_timeout(
+    browser: &std::path::Path,
+    profile_dir: &std::path::Path,
+    width_px: u32,
+    height_px: u32,
+    png_out: &std::path::Path,
+    url: &str,
+) -> Result<(), String> {
+    let mut child = std::process::Command::new(browser)
+        .arg("--headless=new")
+        .arg("--disable-gpu")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--hide-scrollbars")
+        .arg("--force-device-scale-factor=2")
+        .arg("--virtual-time-budget=5000")
+        .arg(format!("--window-size={},{}", width_px, height_px))
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(format!("--screenshot={}", png_out.display()))
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() && png_out.is_file() {
+                    return Ok(());
+                }
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+                }
+                return Err(stderr.trim().to_string());
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("浏览器生成长图超时".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+
+fn render_png_via_browser(
+    port: u16,
+    stage_id: &str,
+    width_px: u32,
+    out_path: &std::path::Path,
+) -> Result<(u64, u32), String> {
+    let browser = find_headless_browser()
+        .ok_or_else(|| "未检测到 Edge 或 Chrome，无法直接生成 PNG 长图".to_string())?;
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建输出目录: {}", e))?;
+        }
+    }
+    let abs_out = if out_path.is_absolute() {
+        out_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(out_path)
+    };
+    let mut tmp_os = abs_out.clone().into_os_string();
+    tmp_os.push(format!(".{}.tmp", generate_token()));
+    let tmp_out = PathBuf::from(tmp_os);
+    let url = format!("http://127.0.0.1:{}/api/pdf-stage/{}", port, stage_id);
+
+    let profile_m = std::env::temp_dir().join(format!("mdrs-png-m-{}", generate_token()));
+    let _ = std::fs::create_dir_all(&profile_m);
+    let height_px = measure_png_height_via_browser(&browser, &profile_m, width_px, &url).unwrap_or(1600);
+    let _ = std::fs::remove_dir_all(&profile_m);
+
+    let profile_s = std::env::temp_dir().join(format!("mdrs-png-s-{}", generate_token()));
+    let _ = std::fs::create_dir_all(&profile_s);
+    let shot = run_browser_png_with_timeout(&browser, &profile_s, width_px, height_px, &tmp_out, &url);
+    let _ = std::fs::remove_dir_all(&profile_s);
+    if let Err(msg) = shot {
+        let _ = std::fs::remove_file(&tmp_out);
+        return Err(if msg.is_empty() {
+            "浏览器生成长图失败".to_string()
+        } else {
+            format!("生成长图失败: {}", msg)
+        });
+    }
+
+    let bytes = std::fs::read(&tmp_out).map_err(|e| format!("读取长图失败: {}", e))?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let _ = std::fs::remove_file(&tmp_out);
+        return Err("生成的输出不是有效的 PNG 图片".to_string());
+    }
+    if abs_out.exists() {
+        let _ = std::fs::remove_file(&abs_out);
+    }
+    std::fs::rename(&tmp_out, &abs_out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_out);
+        format!("写入目标 PNG 失败: {}", e)
+    })?;
+    Ok((bytes.len() as u64, height_px))
+}
+
 #[cfg(not(target_os = "android"))]
 fn dialog_start_dir(v: &Value, session: &Arc<Mutex<Session>>) -> PathBuf {
     if let Some(raw) = v.get("dir").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
@@ -3014,13 +3676,42 @@ fn dialog_start_dir(v: &Value, session: &Arc<Mutex<Session>>) -> PathBuf {
 }
 
 #[cfg(not(target_os = "android"))]
+pub enum DesktopDialogKind {
+    OpenFile { dir: PathBuf },
+    OpenFolder { dir: PathBuf },
+    SaveFile {
+        dir: PathBuf,
+        default_name: String,
+        kind: String,
+    },
+}
+
+#[cfg(not(target_os = "android"))]
+type DesktopDialogHook = Box<dyn Fn(DesktopDialogKind) -> Option<PathBuf> + Send + Sync>;
+
+#[cfg(not(target_os = "android"))]
+static DESKTOP_DIALOG_HOOK: std::sync::OnceLock<DesktopDialogHook> = std::sync::OnceLock::new();
+
+#[cfg(not(target_os = "android"))]
+pub fn register_desktop_dialog_hook<F>(hook: F)
+where
+    F: Fn(DesktopDialogKind) -> Option<PathBuf> + Send + Sync + 'static,
+{
+    let _ = DESKTOP_DIALOG_HOOK.set(Box::new(hook));
+}
+
+#[cfg(not(target_os = "android"))]
 fn handle_dialog_open_file(v: &Value, session: &Arc<Mutex<Session>>) -> (u16, &'static str, String) {
     let dir = dialog_start_dir(v, session);
-    let picked = rfd::FileDialog::new()
-        .set_directory(&dir)
-        .add_filter("Markdown 笔记", &["md", "markdown", "mdown", "txt"])
-        .add_filter("所有文件", &["*"])
-        .pick_file();
+    let picked = if let Some(hook) = DESKTOP_DIALOG_HOOK.get() {
+        hook(DesktopDialogKind::OpenFile { dir })
+    } else {
+        rfd::FileDialog::new()
+            .set_directory(&dir)
+            .add_filter("Markdown 笔记", &["md", "markdown", "mdown", "txt"])
+            .add_filter("所有文件", &["*"])
+            .pick_file()
+    };
     match picked {
         Some(p) => (200, "application/json", json!({ "path": p.display().to_string() }).to_string()),
         None => (200, "application/json", json!({ "cancelled": true }).to_string()),
@@ -3030,7 +3721,11 @@ fn handle_dialog_open_file(v: &Value, session: &Arc<Mutex<Session>>) -> (u16, &'
 #[cfg(not(target_os = "android"))]
 fn handle_dialog_open_folder(v: &Value, session: &Arc<Mutex<Session>>) -> (u16, &'static str, String) {
     let dir = dialog_start_dir(v, session);
-    let picked = rfd::FileDialog::new().set_directory(&dir).pick_folder();
+    let picked = if let Some(hook) = DESKTOP_DIALOG_HOOK.get() {
+        hook(DesktopDialogKind::OpenFolder { dir })
+    } else {
+        rfd::FileDialog::new().set_directory(&dir).pick_folder()
+    };
     match picked {
         Some(p) => {
             lock_session(session).workspace_root =
@@ -3051,15 +3746,26 @@ fn handle_dialog_save_file(v: &Value, session: &Arc<Mutex<Session>>) -> (u16, &'
         .filter(|s| !s.is_empty())
         .unwrap_or("note.md");
     let kind = v.get("kind").and_then(Value::as_str).unwrap_or("md");
-    let mut dlg = rfd::FileDialog::new()
-        .set_directory(&dir)
-        .set_file_name(default_name);
-    dlg = match kind {
-        "html" => dlg.add_filter("HTML 网页文档", &["html", "htm"]),
-        "pdf" => dlg.add_filter("PDF 文档", &["pdf"]),
-        _ => dlg.add_filter("Markdown 笔记", &["md", "markdown", "txt"]),
+    let picked = if let Some(hook) = DESKTOP_DIALOG_HOOK.get() {
+        hook(DesktopDialogKind::SaveFile {
+            dir,
+            default_name: default_name.to_string(),
+            kind: kind.to_string(),
+        })
+    } else {
+        let mut dlg = rfd::FileDialog::new()
+            .set_directory(&dir)
+            .set_file_name(default_name);
+        dlg = match kind {
+            "html" => dlg.add_filter("HTML 网页文档", &["html", "htm"]),
+            "pdf" => dlg.add_filter("PDF 文档", &["pdf"]),
+            "png" => dlg.add_filter("PNG 长图", &["png"]),
+            "docx" => dlg.add_filter("Word 文档", &["docx"]),
+            _ => dlg.add_filter("Markdown 笔记", &["md", "markdown", "txt"]),
+        };
+        dlg.save_file()
     };
-    match dlg.save_file() {
+    match picked {
         Some(p) => (200, "application/json", json!({ "path": p.display().to_string() }).to_string()),
         None => (200, "application/json", json!({ "cancelled": true }).to_string()),
     }
@@ -3980,6 +4686,101 @@ mod audit_regression_tests {
         let hit = resolve_local_image_in_workspace(&dir, Some(&dir), "assets/pic.png?v=2#center");
         assert!(hit.is_some());
         assert_eq!(hit.unwrap().0, b"PNGDATA");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_watch_auto_reloads_clean_and_guards_dirty_buffer() {
+        let dir = std::env::temp_dir().join(format!("mdrs-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("watch.md");
+        std::fs::write(&file, "# v1\n").unwrap();
+
+        let engine = Engine::open(&file).unwrap();
+        let session = Arc::new(Mutex::new(Session::new(engine)));
+
+        // Unchanged initially
+        let (code, _, body) = route("POST", "/api/fs/watch", "{}", &session);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["changed"], false);
+
+        // External edit while buffer is clean -> auto-reloads
+        std::fs::write(&file, "# v2 external longer content\n").unwrap();
+        let (code, _, body) = route("POST", "/api/fs/watch", "{}", &session);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["changed"], true);
+        assert_eq!(v["reloaded"], true);
+        assert_eq!(v["text"], "# v2 external longer content\n");
+
+        // Local edit makes buffer dirty, then external write happens -> conflict, NOT overwritten
+        route("POST", "/api/edit", r##"{"text":"# local unsaved\n"}"##, &session);
+        std::fs::write(&file, "# v3 external conflict version with more bytes\n").unwrap();
+        let (code, _, body) = route("POST", "/api/fs/watch", "{}", &session);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["changed"], true);
+        assert_eq!(v["conflict"], true);
+        assert_eq!(lock_session(&session).engine.text(), "# local unsaved\n");
+
+        // Explicit reload replaces buffer and preserves a snapshot of the local unsaved work
+        let (code, _, body) = route("POST", "/api/fs/reload", r#"{"action":"reload"}"#, &session);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["reloaded"], true);
+        assert_eq!(v["text"], "# v3 external conflict version with more bytes\n");
+        let has_local_snap = lock_session(&session)
+            .snapshots
+            .iter()
+            .any(|s| s.text == "# local unsaved\n");
+        assert!(has_local_snap);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_docx_and_png_html_and_backlinks_routes_work() {
+        let dir = std::env::temp_dir().join(format!("mdrs-tier12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("核心概念.md");
+        std::fs::write(
+            &target,
+            "# 核心概念\n\n公式 $a^2 + b^2 = c^2$ 与流程图：\n\n```mermaid\ngraph LR\n  A --> B\n```\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("索引.md"), "请先阅读 [[核心概念]]。\n").unwrap();
+
+        let engine = Engine::open(&target).unwrap();
+        let session = Arc::new(Mutex::new(Session::new(engine)));
+        lock_session(&session).workspace_root = Some(dir.clone());
+
+        // 1. Backlinks route
+        let (code, _, body) = route("POST", "/api/fs/backlinks", "{}", &session);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["backlinks"].as_array().unwrap().len(), 1);
+        assert_eq!(v["backlinks"][0]["name"], "索引.md");
+
+        // 2. PNG HTML route includes Mermaid script and height probe
+        let (code, _, body) = route("POST", "/api/export/png-html", r#"{"dark":true,"widthPx":800}"#, &session);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let html = v["html"].as_str().unwrap();
+        assert!(html.contains("/vendor/mermaid.min.js"));
+        assert!(html.contains("MDRS_PNG_H:"));
+
+        // 3. Inline DOCX route produces valid base64 ZIP with OMML
+        let (code, _, body) = route("POST", "/api/export/docx", r#"{"inline":true}"#, &session);
+        assert_eq!(code, 200);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let b64 = v["docxBase64"].as_str().unwrap();
+        let raw = decode_base64(b64).expect("valid base64");
+        assert!(raw.starts_with(b"PK\x03\x04"));
+        assert!(String::from_utf8_lossy(&raw).contains("<m:oMath>"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

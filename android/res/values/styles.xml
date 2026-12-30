@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="MdrsTheme" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">#FAF8F3</item>
+        <item name="android:statusBarColor">#F3EFE6</item>
+        <item name="android:navigationBarColor">#FAF8F3</item>
+    </style>
+</resources>

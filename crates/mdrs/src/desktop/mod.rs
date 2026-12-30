@@ -2,10 +2,11 @@
 //! core and full-fidelity 点墨 desktop UI in a standalone window.
 
 use std::path::PathBuf;
+use std::sync::mpsc;
 
 use mdcore::Engine;
 use serde_json::Value;
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 #[cfg(windows)]
@@ -16,11 +17,20 @@ use wry::{DragDropEvent, WebViewBuilder};
 enum UserEvent {
     TitleChanged(String),
     DropPaths(Vec<PathBuf>),
+    DragHover(bool),
+    RevealWindow,
+    CloseApproved,
+    CloseCancelled,
+    OpenDialog {
+        req: crate::server::DesktopDialogKind,
+        tx: mpsc::SyncSender<Option<PathBuf>>,
+    },
     ChromeChanged {
         dark: bool,
         caption: Option<(u8, u8, u8)>,
         text: Option<(u8, u8, u8)>,
         border: Option<(u8, u8, u8)>,
+        bg: Option<(u8, u8, u8)>,
     },
 }
 
@@ -83,13 +93,44 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy_title = event_loop.create_proxy();
     let proxy_drop = event_loop.create_proxy();
-    let proxy_chrome = event_loop.create_proxy();
+    let proxy_ipc = event_loop.create_proxy();
+    let proxy_reveal = event_loop.create_proxy();
+    let proxy_dialog = event_loop.create_proxy();
+
+    crate::server::register_desktop_dialog_hook(move |req| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if proxy_dialog.send_event(UserEvent::OpenDialog { req, tx }).is_err() {
+            return None;
+        }
+        rx.recv().ok().flatten()
+    });
+
+    // Clamp initial window dimensions to the primary monitor's logical work area so
+    // 1080p@125%/150% laptops never overflow behind the taskbar.
+    let (init_w, init_h, init_pos) = if let Some(mon) = event_loop.primary_monitor() {
+        let scale = mon.scale_factor().max(1.0);
+        let mon_w = mon.size().width as f64 / scale;
+        let mon_h = mon.size().height as f64 / scale;
+        let w = 1280.0_f64.min((mon_w * 0.90).floor()).max(520.0);
+        let h = 840.0_f64.min(((mon_h - 48.0).max(420.0) * 0.90).floor()).max(420.0);
+        let mon_pos = mon.position();
+        let x = (mon_pos.x as f64 / scale) + ((mon_w - w) * 0.5).max(0.0);
+        let y = (mon_pos.y as f64 / scale) + (((mon_h - 48.0) - h) * 0.45).max(0.0);
+        (w, h, Some(LogicalPosition::new(x, y)))
+    } else {
+        (1200.0, 760.0, None)
+    };
 
     let mut builder = WindowBuilder::new()
         .with_title("点墨")
-        .with_inner_size(LogicalSize::new(1280.0, 840.0))
-        .with_min_inner_size(LogicalSize::new(860.0, 560.0))
+        .with_visible(false)
+        .with_inner_size(LogicalSize::new(init_w, init_h))
+        .with_min_inner_size(LogicalSize::new(520.0, 420.0))
         .with_window_icon(build_brand_icon(32));
+
+    if let Some(pos) = init_pos {
+        builder = builder.with_position(pos);
+    }
 
     #[cfg(windows)]
     {
@@ -125,28 +166,48 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
             let Ok(v) = serde_json::from_str::<Value>(req.body()) else {
                 return;
             };
-            if v.get("type").and_then(Value::as_str) != Some("chrome") {
-                return;
+            match v.get("type").and_then(Value::as_str) {
+                Some("chrome") => {
+                    let dark = v.get("dark").and_then(Value::as_bool).unwrap_or(false);
+                    let caption = v.get("caption").and_then(Value::as_str).and_then(parse_hex_rgb);
+                    let text = v.get("text").and_then(Value::as_str).and_then(parse_hex_rgb);
+                    let border = v.get("border").and_then(Value::as_str).and_then(parse_hex_rgb);
+                    let bg = v.get("bg").and_then(Value::as_str).and_then(parse_hex_rgb);
+                    let _ = proxy_ipc.send_event(UserEvent::ChromeChanged {
+                        dark,
+                        caption,
+                        text,
+                        border,
+                        bg,
+                    });
+                }
+                Some("close-approved") => {
+                    let _ = proxy_ipc.send_event(UserEvent::CloseApproved);
+                }
+                Some("close-cancelled") => {
+                    let _ = proxy_ipc.send_event(UserEvent::CloseCancelled);
+                }
+                _ => {}
             }
-            let dark = v.get("dark").and_then(Value::as_bool).unwrap_or(false);
-            let caption = v.get("caption").and_then(Value::as_str).and_then(parse_hex_rgb);
-            let text = v.get("text").and_then(Value::as_str).and_then(parse_hex_rgb);
-            let border = v.get("border").and_then(Value::as_str).and_then(parse_hex_rgb);
-            let _ = proxy_chrome.send_event(UserEvent::ChromeChanged {
-                dark,
-                caption,
-                text,
-                border,
-            });
         })
         .with_document_title_changed_handler(move |title| {
             let _ = proxy_title.send_event(UserEvent::TitleChanged(title));
         })
         .with_drag_drop_handler(move |ev| {
-            if let DragDropEvent::Drop { paths, .. } = ev {
-                let _ = proxy_drop.send_event(UserEvent::DropPaths(paths));
+            match ev {
+                DragDropEvent::Enter { .. } => {
+                    let _ = proxy_drop.send_event(UserEvent::DragHover(true));
+                }
+                DragDropEvent::Leave => {
+                    let _ = proxy_drop.send_event(UserEvent::DragHover(false));
+                }
+                DragDropEvent::Drop { paths, .. } => {
+                    let _ = proxy_drop.send_event(UserEvent::DragHover(false));
+                    let _ = proxy_drop.send_event(UserEvent::DropPaths(paths));
+                }
+                _ => {}
             }
-            false
+            true
         })
         .build(&window)
         .map_err(|e| {
@@ -156,22 +217,51 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
             )
         })?;
 
+    // Guarantee the window reveals promptly even if the first chrome IPC is delayed.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        let _ = proxy_reveal.send_event(UserEvent::RevealWindow);
+    });
+
+    let mut revealed = false;
+    let mut dialog_open = false;
+    let mut close_pending = false;
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::UserEvent(UserEvent::TitleChanged(title)) => {
                 window.set_title(&title);
             }
+            Event::UserEvent(UserEvent::RevealWindow) => {
+                if !revealed {
+                    revealed = true;
+                    window.set_visible(true);
+                }
+            }
             Event::UserEvent(UserEvent::ChromeChanged {
                 dark,
                 caption,
                 text,
                 border,
+                bg,
             }) => {
+                window.set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
+                if let Some((r, g, b)) = bg {
+                    let _ = webview.set_background_color((r, g, b, 255));
+                }
                 #[cfg(windows)]
                 apply_windows_chrome(window.hwnd(), dark, caption, text, border);
                 #[cfg(not(windows))]
-                let _ = (dark, caption, text, border);
+                let _ = (caption, text, border);
+                if !revealed {
+                    revealed = true;
+                    window.set_visible(true);
+                }
+            }
+            Event::UserEvent(UserEvent::DragHover(on)) => {
+                let script = format!("if (window.__dianmoDragHover) window.__dianmoDragHover({});", on);
+                let _ = webview.evaluate_script(&script);
             }
             Event::UserEvent(UserEvent::DropPaths(paths)) => {
                 if let Some(first) = paths.first() {
@@ -185,11 +275,64 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<(), String> {
                     let _ = webview.evaluate_script(&script);
                 }
             }
+            Event::UserEvent(UserEvent::OpenDialog { req, tx }) => {
+                if dialog_open {
+                    let _ = tx.send(None);
+                    return;
+                }
+                dialog_open = true;
+                let picked = match req {
+                    crate::server::DesktopDialogKind::OpenFile { dir } => rfd::FileDialog::new()
+                        .set_parent(&window)
+                        .set_directory(&dir)
+                        .add_filter("Markdown 笔记", &["md", "markdown", "mdown", "txt"])
+                        .add_filter("所有文件", &["*"])
+                        .pick_file(),
+                    crate::server::DesktopDialogKind::OpenFolder { dir } => rfd::FileDialog::new()
+                        .set_parent(&window)
+                        .set_directory(&dir)
+                        .pick_folder(),
+                    crate::server::DesktopDialogKind::SaveFile {
+                        dir,
+                        default_name,
+                        kind,
+                    } => {
+                        let mut dlg = rfd::FileDialog::new()
+                            .set_parent(&window)
+                            .set_directory(&dir)
+                            .set_file_name(&default_name);
+                        dlg = match kind.as_str() {
+                            "html" => dlg.add_filter("HTML 网页文档", &["html", "htm"]),
+                            "pdf" => dlg.add_filter("PDF 文档", &["pdf"]),
+                            "png" => dlg.add_filter("PNG 长图", &["png"]),
+                            "docx" => dlg.add_filter("Word 文档", &["docx"]),
+                            _ => dlg.add_filter("Markdown 笔记", &["md", "markdown", "txt"]),
+                        };
+                        dlg.save_file()
+                    }
+                };
+                dialog_open = false;
+                let _ = tx.send(picked);
+            }
+            Event::UserEvent(UserEvent::CloseApproved) => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::CloseCancelled) => {
+                close_pending = false;
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                *control_flow = ControlFlow::Exit;
+                if close_pending {
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
+                close_pending = true;
+                let script = "if (window.__dianmoBeforeClose) { window.__dianmoBeforeClose(); } else if (window.ipc) { window.ipc.postMessage(JSON.stringify({type:'close-approved'})); }";
+                if webview.evaluate_script(script).is_err() {
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             _ => {}
         }
@@ -222,6 +365,25 @@ fn apply_windows_chrome(
             cb_attribute: u32,
         ) -> i32;
     }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
 
     let colorref = |(r, g, b): (u8, u8, u8)| -> u32 {
         (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -269,6 +431,15 @@ fn apply_windows_chrome(
                 std::mem::size_of::<u32>() as u32,
             );
         }
+        let _ = SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }
 

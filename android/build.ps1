@@ -101,8 +101,11 @@ $javaSources = Get-ChildItem (Join-Path $here "src\rs\mdrs\app") -Filter *.java 
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "== d8"
-$classFiles = Get-ChildItem $classes -Recurse -Filter *.class | ForEach-Object { $_.FullName }
-& $d8 --release --lib $androidJar --min-api 24 --output $dexOut @classFiles
+$classesJar = Join-Path $build "classes.jar"
+if (Test-Path $classesJar) { Remove-Item $classesJar -Force }
+& jar cf $classesJar -C $classes .
+if ($LASTEXITCODE -ne 0) { throw "jar failed" }
+& $d8 --release --lib $androidJar --min-api 24 --output $dexOut $classesJar
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 Write-Host "== aapt2"

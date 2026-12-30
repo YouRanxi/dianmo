@@ -1,4 +1,4 @@
 //! Single source of truth for the app version shown in UI and update checks.
 
-pub const VERSION: &str = "1.8.46";
+pub const VERSION: &str = "1.8.47";
 pub const REPO: &str = "YouRanxi/dianmo";

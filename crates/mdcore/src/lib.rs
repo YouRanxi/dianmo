@@ -14,6 +14,7 @@
 
 pub mod block;
 pub mod document;
+pub mod docx;
 pub mod export;
 pub mod history;
 pub mod incremental;
@@ -319,6 +320,20 @@ impl Engine {
     /// Print-grade HTML prepared for direct vector PDF rendering (headless Chromium or Android PdfDocument).
     pub fn pdf_html(&self, opts: &export::PdfHtmlOptions) -> String {
         export::to_pdf_html(self.doc.text(), opts)
+    }
+
+    /// Card-styled HTML prepared for full-height PNG long-image capture.
+    pub fn png_html(&self, opts: &export::PngHtmlOptions) -> String {
+        export::to_png_html(self.doc.text(), opts)
+    }
+
+    /// Pure-Rust OOXML (.docx) document bytes with optional local image resolver.
+    pub fn to_docx(
+        &self,
+        opts: &docx::DocxOptions,
+        resolve_image: Option<docx::ImageResolver<'_>>,
+    ) -> Vec<u8> {
+        docx::to_docx(self.doc.text(), opts, resolve_image)
     }
 
     /// Bounds and kind of the block containing a line.

@@ -31,7 +31,7 @@ struct MathSlot {
     tex: String,
 }
 
-const MATH_CSS: &str = "\n.pdf-math-block, .md-math-display { display: block; margin: 0.9em 0; text-align: center; overflow-x: auto; overflow-y: hidden; break-inside: avoid; page-break-inside: avoid; }\n.md-math-inline .katex { font-size: 1.05em; line-height: 1; }\n.pdf-math-block .katex-display, .md-math-display .katex-display { margin: 0; overflow-x: auto; overflow-y: hidden; }\n";
+const MATH_CSS: &str = "\n.pdf-math-block, .md-math-display { display: block; margin: 0.9em 0; padding: 0.25em 0; text-align: center; overflow-x: auto; overflow-y: hidden; break-inside: avoid; page-break-inside: avoid; }\n.md-math-inline .katex { font-size: 1.05em; line-height: 1; }\n.pdf-math-block .katex-display, .md-math-display .katex-display { margin: 0; padding: 0.15em 0; overflow-x: auto; overflow-y: hidden; }\n@media print { .pdf-math-block, .md-math-display, .pdf-math-block .katex-display, .md-math-display .katex-display { overflow: visible !important; } }\n";
 
 const KATEX_RENDER_JS: &str = r#"if (window.katex) {
   var maths = document.querySelectorAll("[data-math-display], [data-math-inline]");
@@ -278,6 +278,15 @@ fn protect_inline_math(line: &str, prefix: &str, slots: &mut Vec<MathSlot>) -> S
         }
     }
     out
+}
+
+pub(crate) fn protect_math_for_docx(markdown: &str) -> (String, String, Vec<(bool, bool, String)>) {
+    let (protected, prefix, slots) = protect_math(markdown);
+    let flat = slots
+        .into_iter()
+        .map(|s| (s.block, s.display, s.tex))
+        .collect();
+    (protected, prefix, flat)
 }
 
 fn protect_math(markdown: &str) -> (String, String, Vec<MathSlot>) {
@@ -714,7 +723,7 @@ fn restore_wiki_images_html(
         };
         let style_attr = if is_width {
             let digits = meta_s.strip_suffix("px").unwrap_or(meta_s);
-            format!(" style=\"max-width:{}px\"", digits)
+            format!(" style=\"width:{}px;max-width:100%\"", digits)
         } else {
             String::new()
         };
@@ -752,6 +761,66 @@ fn restore_math_plain(text: &str, prefix: &str, slots: &[MathSlot]) -> String {
         }
     }
     out
+}
+
+fn enhance_callouts_html(mut html: String) -> String {
+    const KINDS: [(&str, &str); 5] = [
+        ("note", "NOTE"),
+        ("tip", "TIP"),
+        ("important", "IMPORTANT"),
+        ("warning", "WARNING"),
+        ("caution", "CAUTION"),
+    ];
+    for (cls, label) in KINDS {
+        let mut cursor = 0;
+        let mut out = String::with_capacity(html.len());
+        let bytes = html.as_bytes();
+        let needle = b"<blockquote>\n<p>[!";
+        while let Some(rel) = html[cursor..].find("<blockquote>\n<p>[!") {
+            let start = cursor + rel;
+            let after_marker = start + needle.len();
+            if let Some(close_rel) = html[after_marker..].find(']') {
+                let tag_raw = &html[after_marker..after_marker + close_rel];
+                if tag_raw.eq_ignore_ascii_case(label) {
+                    let after_close = after_marker + close_rel + 1;
+                    let valid_boundary = after_close >= bytes.len()
+                        || matches!(bytes[after_close], b' ' | b'\t' | b'\n' | b'\r' | b'<');
+                    if valid_boundary {
+                        out.push_str(&html[cursor..start]);
+                        out.push_str(&format!(
+                            "<blockquote class=\"md-callout md-callout-{}\">\n<p><span class=\"md-callout-title\">{}</span>",
+                            cls, label
+                        ));
+                        let mut skip = after_close;
+                        if html[skip..].starts_with("<br />\n") {
+                            skip += "<br />\n".len();
+                            out.push_str("<br />\n");
+                        } else if html[skip..].starts_with('\n') {
+                            skip += 1;
+                            out.push_str("<br />\n");
+                        } else if html[skip..].starts_with(' ') {
+                            skip += 1;
+                        }
+                        cursor = skip;
+                        continue;
+                    }
+                }
+            }
+            out.push_str(&html[cursor..after_marker]);
+            cursor = after_marker;
+        }
+        out.push_str(&html[cursor..]);
+        html = out;
+    }
+    html
+}
+
+fn wrap_tables_html(html: String) -> String {
+    if !html.contains("<table>") {
+        return html;
+    }
+    html.replace("<table>", "<div class=\"table-wrap\"><table>")
+        .replace("</table>", "</table></div>")
 }
 
 fn cmark_options() -> Options {
@@ -903,6 +972,7 @@ pub fn to_html(markdown: &str, opts: &ExportOptions) -> String {
     if !opts.standalone {
         return body;
     }
+    let body = wrap_tables_html(enhance_callouts_html(body));
     let has_math = !slots.is_empty();
     let title_raw = opts
         .title
@@ -1141,7 +1211,7 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
     let restored = restore_math_events(events, &prefix, &slots);
     let mut raw_body = String::with_capacity(markdown.len() * 3 / 2);
     html::push_html(&mut raw_body, restored.into_iter());
-    let body = restore_wiki_images_html(raw_body, &wprefix, &wiki_slots);
+    let body = enhance_callouts_html(restore_wiki_images_html(raw_body, &wprefix, &wiki_slots));
 
     let doc_title_raw = opts
         .title
@@ -1160,14 +1230,23 @@ pub fn to_pdf_html(markdown: &str, opts: &PdfHtmlOptions) -> String {
 
     let page_size = sanitize_page_size(&opts.page_size);
     let orientation = if opts.landscape { "landscape" } else { "portrait" };
-    let mt = opts.margin_top_mm.min(45);
+    let mt = if opts.header_footer {
+        opts.margin_top_mm.clamp(10, 45)
+    } else {
+        opts.margin_top_mm.min(45)
+    };
     let mr = opts.margin_right_mm.min(45);
-    let mb = opts.margin_bottom_mm.min(45);
+    let mb = if opts.header_footer {
+        opts.margin_bottom_mm.clamp(10, 45)
+    } else {
+        opts.margin_bottom_mm.min(45)
+    };
     let ml = opts.margin_left_mm.min(45);
     let scale = opts.scale.clamp(0.6, 1.5);
     let base_pt = 10.5_f32 * scale;
     let vendor = opts.vendor_prefix.trim_end_matches('/');
-    let (page_w_mm, _page_h_mm) = page_dims_mm(page_size, opts.landscape);
+    let (page_w_mm, page_h_mm) = page_dims_mm(page_size, opts.landscape);
+    let max_img_h_mm = (page_h_mm - (mt as f32) - (mb as f32) - 8.0).max(40.0);
     let pad_t = (mt as f32 / page_w_mm) * 100.0;
     let pad_r = (mr as f32 / page_w_mm) * 100.0;
     let pad_b = (mb as f32 / page_w_mm) * 100.0;
@@ -1290,8 +1369,6 @@ main.pdf-sheet {{
   background: #f8fafc;
   border: 1pt solid #e2e8f0;
   border-radius: 6pt;
-  break-inside: avoid;
-  page-break-inside: avoid;
 }}
 .pdf-toc-title {{
   font-size: 10pt;
@@ -1342,6 +1419,8 @@ code {{
   padding: 0.12em 0.35em;
   border-radius: 3pt;
   color: #1f2328;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }}
 pre {{
   background: #f6f8fa;
@@ -1351,11 +1430,9 @@ pre {{
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
-  break-inside: avoid;
-  page-break-inside: avoid;
   margin: 0.9em 0;
 }}
-pre code {{ background: none; padding: 0; border-radius: 0; font-size: 0.86em; line-height: 1.55; }}
+pre code {{ background: none; padding: 0; border-radius: 0; font-size: 0.86em; line-height: 1.55; overflow-wrap: break-word; }}
 blockquote {{
   margin: 0.9em 0;
   padding: 4pt 12pt;
@@ -1363,33 +1440,78 @@ blockquote {{
   border-left: 2.5pt solid #cbd5e1;
   background: #f8fafc;
   border-radius: 0 4pt 4pt 0;
-  break-inside: avoid;
-  page-break-inside: avoid;
 }}
+blockquote > :first-child {{ margin-top: 0; }}
 blockquote p:last-child {{ margin-bottom: 0; }}
+blockquote.md-callout {{
+  padding: 6pt 12pt;
+  color: #1f2328;
+  border-left-width: 3pt;
+}}
+.md-callout-title {{
+  display: inline-block;
+  font-size: 0.82em;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 1pt 6pt;
+  border-radius: 3pt;
+  margin-right: 5pt;
+}}
+blockquote.md-callout-note {{ border-left-color: #2f6feb; background: #eff6ff; }}
+blockquote.md-callout-note .md-callout-title {{ background: #dbeafe; color: #1d4ed8; }}
+blockquote.md-callout-tip {{ border-left-color: #1a7f37; background: #f0fdf4; }}
+blockquote.md-callout-tip .md-callout-title {{ background: #dcfce7; color: #15803d; }}
+blockquote.md-callout-important {{ border-left-color: #8250df; background: #f5f3ff; }}
+blockquote.md-callout-important .md-callout-title {{ background: #ede9fe; color: #6d28d9; }}
+blockquote.md-callout-warning {{ border-left-color: #bf8700; background: #fffbeb; }}
+blockquote.md-callout-warning .md-callout-title {{ background: #fef3c7; color: #92400e; }}
+blockquote.md-callout-caution {{ border-left-color: #cf222e; background: #fef2f2; }}
+blockquote.md-callout-caution .md-callout-title {{ background: #fee2e2; color: #b91c1c; }}
 table {{
   border-collapse: collapse;
   width: 100%;
+  table-layout: fixed;
   margin: 1em 0;
   font-size: 0.92em;
-  break-inside: avoid;
-  page-break-inside: avoid;
 }}
+thead {{ display: table-header-group; }}
+tr {{ break-inside: avoid; page-break-inside: avoid; }}
 th, td {{
   border: 0.75pt solid #d8dee6;
   padding: 6pt 9pt;
   text-align: left;
   vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }}
 th {{ background: #f3f6fa; font-weight: 600; color: #111827; }}
 hr {{ border: 0; border-top: 0.75pt solid #e2e8f0; margin: 1.6em 0; }}
-img {{ max-width: 100%; height: auto; border-radius: 4pt; break-inside: avoid; page-break-inside: avoid; }}
+img {{ max-width: 100%; max-height: {max_img_h_mm:.1}mm; width: auto; height: auto; object-fit: contain; border-radius: 4pt; break-inside: avoid; page-break-inside: avoid; }}
 del {{ color: #6b7280; }}
-mark {{ background: #fef08a; padding: 0 2pt; border-radius: 2pt; }}
-input[type=checkbox] {{ margin-right: 0.45em; }}
-.pdf-math-block, .md-math-display {{ display: block; margin: 0.85em 0; text-align: center; overflow-x: auto; overflow-y: hidden; break-inside: avoid; page-break-inside: avoid; }}
+mark {{ background: #fef08a; color: #1f2328; padding: 0 2pt; border-radius: 2pt; }}
+li:has(> input[type=checkbox]) {{ list-style: none; margin-left: -1.35em; }}
+input[type=checkbox] {{ margin-right: 0.45em; accent-color: #2f6feb; vertical-align: middle; }}
+.footnote-definition {{
+  display: flex;
+  align-items: baseline;
+  gap: 5pt;
+  margin-top: 5pt;
+  padding-top: 4pt;
+  border-top: 0.6pt solid #e2e8f0;
+  font-size: 0.86em;
+  color: #4b5563;
+}}
+.footnote-definition + .footnote-definition {{ border-top: 0; padding-top: 0; }}
+.footnote-definition-label {{ flex: 0 0 auto; font-weight: 600; color: #2f6feb; }}
+.footnote-definition p {{ margin: 0; }}
+.pdf-math-block, .md-math-display {{ display: block; margin: 0.85em 0; padding: 0.25em 0; text-align: center; overflow-x: auto; overflow-y: hidden; break-inside: avoid; page-break-inside: avoid; }}
+.pdf-mermaid {{ display: flex; justify-content: center; margin: 1em 0; padding: 8pt; background: #ffffff; border: 0.75pt solid #e5e7eb; border-radius: 6pt; break-inside: avoid; page-break-inside: avoid; overflow: hidden; }}
+.pdf-mermaid svg {{ max-width: 100%; height: auto; }}
 .md-math-inline .katex {{ font-size: 1.05em; line-height: 1; }}
-.pdf-math-block .katex-display, .md-math-display .katex-display {{ margin: 0; overflow-x: auto; overflow-y: hidden; }}
+.pdf-math-block .katex-display, .md-math-display .katex-display {{ margin: 0; padding: 0.15em 0; overflow-x: auto; overflow-y: hidden; }}
+@media print {{
+  .pdf-math-block, .md-math-display, .pdf-math-block .katex-display, .md-math-display .katex-display {{ overflow: visible !important; }}
+}}
 .hljs-keyword, .hljs-selector-tag {{ color: #cf222e; font-weight: 600; }}
 .hljs-string, .hljs-attr {{ color: #0a3069; }}
 .hljs-comment, .hljs-quote {{ color: #6e7781; font-style: italic; }}
@@ -1398,13 +1520,24 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
 "#
     );
 
+    let has_mermaid = body.contains("language-mermaid");
+    let mermaid_script_tag = if has_mermaid {
+        format!("<script src=\"{}/mermaid.min.js\"></script>\n", escape_html(vendor))
+    } else {
+        String::new()
+    };
+
     let enhance_script = format!(
         r#"<script>
 (function () {{
+  var pendingAsync = false;
+  function finishReady() {{ window.__pdfReady = true; }}
   try {{
+    var mermaidCodes = Array.prototype.slice.call(document.querySelectorAll("pre > code.language-mermaid"));
     if (window.hljs) {{
       var codes = document.querySelectorAll("pre code");
       for (var i = 0; i < codes.length; i++) {{
+        if (codes[i].classList && codes[i].classList.contains("language-mermaid")) continue;
         try {{ window.hljs.highlightElement(codes[i]); }} catch (e) {{}}
       }}
     }}
@@ -1437,7 +1570,8 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
             : "/api/asset?path=" + encodeURIComponent(targetPath);
           img.alt = (metaText && !/^\d+(?:px)?$/i.test(metaText)) ? metaText : targetPath;
           if (/^\d+(?:px)?$/i.test(metaText)) {{
-            img.style.maxWidth = parseInt(metaText, 10) + "px";
+            img.style.width = parseInt(metaText, 10) + "px";
+            img.style.maxWidth = "100%";
           }}
           wfrag.appendChild(img);
           wlast = wre.lastIndex;
@@ -1447,8 +1581,34 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
       }}
     }}
     {katex_render}
+    var dispMaths = document.querySelectorAll(".katex-display > .katex");
+    for (var di = 0; di < dispMaths.length; di++) {{
+      var km = dispMaths[di];
+      var box = km.parentElement;
+      if (box && box.clientWidth > 0 && km.scrollWidth > box.clientWidth) {{
+        var ratio = Math.max(0.5, (box.clientWidth - 4) / km.scrollWidth);
+        km.style.fontSize = (ratio * 100).toFixed(1) + "%";
+      }}
+    }}
+    if (mermaidCodes.length && window.mermaid) {{
+      pendingAsync = true;
+      window.mermaid.initialize({{ startOnLoad: false, securityLevel: "strict", theme: "default" }});
+      var tasks = mermaidCodes.map(function (codeEl, idx) {{
+        var pre = codeEl.parentElement;
+        var src = (codeEl.textContent || "").trim();
+        var holder = document.createElement("div");
+        holder.className = "pdf-mermaid";
+        if (pre && pre.parentNode) pre.parentNode.replaceChild(holder, pre);
+        return window.mermaid.render("pdf-mmd-" + idx + "-" + Date.now(), src).then(function (res) {{
+          holder.innerHTML = (res && res.svg) ? res.svg : "";
+        }}).catch(function () {{
+          holder.textContent = src;
+        }});
+      }});
+      Promise.all(tasks).then(finishReady, finishReady);
+    }}
   }} finally {{
-    window.__pdfReady = true;
+    if (!pendingAsync) finishReady();
   }}
 }})();
 </script>"#,
@@ -1468,7 +1628,7 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
     };
 
     format!(
-        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<link rel=\"stylesheet\" href=\"{}/katex.min.css\">\n<style>\n{}\n</style>\n</head>\n<body{}>\n{}<main class=\"pdf-sheet\">\n{}{}{}\n</main>\n{}\n<script src=\"{}/katex.min.js\"></script>\n<script src=\"{}/hljs.min.js\"></script>\n{}\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{}</title>\n<link rel=\"stylesheet\" href=\"{}/katex.min.css\">\n<style>\n{}\n</style>\n</head>\n<body{}>\n{}<main class=\"pdf-sheet\">\n{}{}{}\n</main>\n{}\n<script src=\"{}/katex.min.js\"></script>\n<script src=\"{}/hljs.min.js\"></script>\n{}{}\n</body>\n</html>\n",
         escape_html(&doc_title),
         escape_html(vendor),
         css,
@@ -1480,8 +1640,156 @@ input[type=checkbox] {{ margin-right: 0.45em; }}
         preview_foot,
         escape_html(vendor),
         escape_html(vendor),
+        mermaid_script_tag,
         enhance_script
     )
+}
+
+/// Options for long-image PNG HTML rendering (headless Chromium or Android WebView).
+#[derive(Debug, Clone)]
+pub struct PngHtmlOptions {
+    pub title: Option<String>,
+    pub width_px: u32,
+    pub dark: bool,
+    pub show_title: bool,
+    pub scale: f32,
+    pub allow_raw_html: bool,
+    pub vendor_prefix: String,
+    pub date_text: Option<String>,
+}
+
+impl Default for PngHtmlOptions {
+    fn default() -> Self {
+        PngHtmlOptions {
+            title: None,
+            width_px: 860,
+            dark: false,
+            show_title: true,
+            scale: 1.0,
+            allow_raw_html: false,
+            vendor_prefix: "/vendor".to_string(),
+            date_text: None,
+        }
+    }
+}
+
+/// Render markdown as a crisp card-styled HTML document tailored for full-height PNG capture.
+pub fn to_png_html(markdown: &str, opts: &PngHtmlOptions) -> String {
+    let pdf_opts = PdfHtmlOptions {
+        title: opts.title.clone(),
+        page_size: "A4".to_string(),
+        landscape: false,
+        margin_mm: 0,
+        margin_top_mm: 0,
+        margin_right_mm: 0,
+        margin_bottom_mm: 0,
+        margin_left_mm: 0,
+        scale: opts.scale.clamp(0.75, 1.5),
+        show_title: opts.show_title,
+        include_toc: false,
+        header_footer: false,
+        allow_raw_html: opts.allow_raw_html,
+        preview: false,
+        vendor_prefix: opts.vendor_prefix.clone(),
+        date_text: opts.date_text.clone(),
+    };
+    let mut html = to_pdf_html(markdown, &pdf_opts);
+    let w = opts.width_px.clamp(420, 1400);
+    let dark_css = if opts.dark {
+        r#"
+html, body { background: #161a20 !important; color: #e2e8f0 !important; }
+main.pdf-sheet { background: #1d222a; border-color: #2e3643; box-shadow: none; }
+.pdf-doc-header { border-bottom-color: #2e3643; }
+.pdf-doc-title, h1, h2, h3, h4, h5, h6 { color: #f8fafc !important; }
+h2 { border-bottom-color: #2e3643 !important; }
+a { color: #60a5fa !important; }
+code { background: #262d38 !important; color: #e2e8f0 !important; }
+pre { background: #14181f !important; border-color: #2e3643 !important; }
+blockquote { background: #232934 !important; border-left-color: #475569 !important; color: #cbd5e1 !important; }
+th { background: #252c37 !important; color: #f1f5f9 !important; }
+th, td { border-color: #334155 !important; }
+hr { border-top-color: #2e3643 !important; }
+.pdf-mermaid { background: #14181f !important; border-color: #2e3643 !important; }
+.png-brand-foot { color: #64748b; border-top-color: #2a323f; }
+"#
+    } else {
+        r#"
+html, body { background: #f4f5f7 !important; color: #1f2328 !important; }
+main.pdf-sheet { background: #ffffff; border-color: #e5e7eb; }
+.png-brand-foot { color: #94a3b8; border-top-color: #eef0f3; }
+"#
+    };
+    let png_css = format!(
+        r#"<style id="mdrs-png-override">
+html, body {{
+  width: {w}px;
+  min-width: {w}px;
+  max-width: {w}px;
+  margin: 0;
+  padding: 24px;
+  overflow: hidden;
+  font-size: {fs:.2}px !important;
+  line-height: 1.75;
+}}
+main.pdf-sheet {{
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 36px 40px 28px;
+  border: 1px solid #e5e7eb;
+  border-radius: 14px;
+}}
+img {{ max-height: none !important; }}
+pre {{ white-space: pre-wrap; word-break: break-word; overflow: visible !important; }}
+table {{ table-layout: auto; width: 100%; }}
+.png-brand-foot {{
+  margin-top: 24px;
+  padding-top: 12px;
+  border-top: 1px solid #eef0f3;
+  font-size: 12px;
+  text-align: right;
+  letter-spacing: 0.02em;
+}}
+{dark_css}
+</style>"#,
+        w = w,
+        fs = 15.5_f32 * opts.scale.clamp(0.75, 1.5),
+        dark_css = dark_css
+    );
+    let png_footer = "<footer class=\"png-brand-foot\">由 点墨 导出</footer>\n</main>";
+    let height_probe = r#"<script>
+(function () {
+  function reportHeight() {
+    var h = Math.max(200, Math.ceil(Math.max(
+      document.documentElement ? document.documentElement.scrollHeight : 0,
+      document.body ? document.body.scrollHeight : 0
+    )));
+    document.title = "MDRS_PNG_H:" + h;
+  }
+  var tries = 0;
+  function poll() {
+    tries++;
+    var ready = !!window.__pdfReady;
+    var imgs = document.images || [];
+    for (var i = 0; ready && i < imgs.length; i++) {
+      if (!imgs[i].complete) ready = false;
+    }
+    if (ready || tries >= 40) {
+      reportHeight();
+    } else {
+      setTimeout(poll, 80);
+    }
+  }
+  setTimeout(poll, 40);
+})();
+</script>"#;
+    if opts.dark {
+        html = html.replace("theme: \"default\"", "theme: \"dark\"");
+    }
+    html = html.replace("</head>", &format!("{}\n</head>", png_css));
+    html = html.replace("</main>", png_footer);
+    html = html.replace("</body>", &format!("{}\n</body>", height_probe));
+    html
 }
 
 #[cfg(test)]
@@ -1628,6 +1936,6 @@ mod tests {
 
         let pdf = to_pdf_html(md, &PdfHtmlOptions::default());
         assert!(pdf.contains("src=\"/api/asset?path=fig--1_note.png\""), "{}", pdf);
-        assert!(pdf.contains("style=\"max-width:300px\""), "{}", pdf);
+        assert!(pdf.contains("style=\"width:300px;max-width:100%\""), "{}", pdf);
     }
 }

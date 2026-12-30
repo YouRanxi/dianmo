@@ -142,8 +142,11 @@ public class MainActivity extends Activity {
     private static final int REQ_EXPORT = 45;
     private static final int REQ_EXPORT_PDF = 46;
     private static final int REQ_NOTIF_PERM = 47;
+    private static final int REQ_EXPORT_BINARY = 48;
     private String pendingExportText;
     private File pendingExportPdfFile;
+    private File pendingExportBinaryFile;
+    private String pendingExportBinaryLabel = "文件";
     private java.io.File pendingInstallFile;
     private volatile boolean activityResumed = false;
     private boolean webReady = false;
@@ -218,8 +221,12 @@ public class MainActivity extends Activity {
         }
 
         int nightFlags = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        darkMode = (nightFlags == Configuration.UI_MODE_NIGHT_YES);
-        applyThemeColors();
+        boolean sysDark = (nightFlags == Configuration.UI_MODE_NIGHT_YES);
+        android.content.SharedPreferences p = prefs();
+        darkMode = p.contains("lastThemeDark") ? p.getBoolean("lastThemeDark", sysDark) : sysDark;
+        String savedStatusBg = p.getString("lastStatusBg", darkMode ? "#232019" : "#F3EFE6");
+        String savedPageBg = p.getString("lastPageBg", darkMode ? "#1B1916" : "#FAF8F3");
+        applyThemeColors(savedStatusBg, savedPageBg);
 
         File notesDir = getNotesDir();
         File defaultFile = new File(notesDir, currentFileName);
@@ -552,8 +559,53 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQ_EXPORT_BINARY && (resultCode != RESULT_OK || data == null || data.getData() == null)) {
+            if (pendingExportBinaryFile != null) {
+                pendingExportBinaryFile.delete();
+                pendingExportBinaryFile = null;
+            }
+            if (webView != null) {
+                webView.evaluateJavascript("window.__mdrsExportDone && window.__mdrsExportDone(false, '已取消')", null);
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
+        if (requestCode == REQ_EXPORT_BINARY) {
+            File binFile = pendingExportBinaryFile;
+            String label = pendingExportBinaryLabel == null ? "文件" : pendingExportBinaryLabel;
+            pendingExportBinaryFile = null;
+            if (binFile == null || !binFile.isFile()) {
+                Toast.makeText(this, "导出失败：临时文件不存在", Toast.LENGTH_LONG).show();
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__mdrsExportDone && window.__mdrsExportDone(false, '临时文件不存在')", null);
+                }
+                return;
+            }
+            try (java.io.InputStream in = new FileInputStream(binFile);
+                 java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new java.io.IOException("无法打开输出流");
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                String okMsg = "已导出 " + label;
+                Toast.makeText(this, okMsg, Toast.LENGTH_SHORT).show();
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__mdrsExportDone && window.__mdrsExportDone(true, "
+                            + org.json.JSONObject.quote(okMsg) + ")", null);
+                }
+            } catch (Throwable t) {
+                String errMsg = "导出 " + label + " 失败：" + (t.getMessage() == null ? "未知错误" : t.getMessage());
+                Toast.makeText(this, errMsg, Toast.LENGTH_LONG).show();
+                if (webView != null) {
+                    webView.evaluateJavascript("window.__mdrsExportDone && window.__mdrsExportDone(false, "
+                            + org.json.JSONObject.quote(errMsg) + ")", null);
+                }
+            } finally {
+                binFile.delete();
+            }
+            return;
+        }
         if (requestCode == REQ_EXPORT_PDF) {
             File pdfFile = pendingExportPdfFile;
             pendingExportPdfFile = null;
@@ -697,14 +749,14 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // the page follows the system theme when its mode is "system"
         if (webView != null) {
             webView.evaluateJavascript("window.__mdrsThemeChanged && window.__mdrsThemeChanged()", null);
+        } else {
+            final boolean dark = (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+            runOnUiThread(new Runnable() {
+                @Override public void run() { applySystemBars(dark, dark ? "#232019" : "#F3EFE6", dark ? "#1B1916" : "#FAF8F3"); }
+            });
         }
-        final boolean dark = (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        runOnUiThread(new Runnable() {
-            @Override public void run() { applySystemBars(dark, dark ? "#1c1f26" : "#f6f7f9"); }
-        });
     }
 
     @Override
@@ -954,8 +1006,7 @@ public class MainActivity extends Activity {
         String notes = j.optString("notes", "");
         if (notes.length() > 400) notes = notes.substring(0, 400) + "…";
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("有新版本 " + latest)
-                .setMessage(notes.isEmpty() ? "当前版本 " + appVersion() : notes)
+                .setView(dialogBody("有新版本 " + latest, dialogText(notes.isEmpty() ? "当前版本 " + appVersion() : notes)))
                 .setNegativeButton("稍后", null);
         if (!apkUrl.isEmpty()) {
             b.setPositiveButton("下载并安装", new DialogInterface.OnClickListener() {
@@ -996,7 +1047,7 @@ public class MainActivity extends Activity {
                 }
             });
         }
-        b.show();
+        showStyledDialog(b.create(), null);
     }
 
     private void openUrl(String url) {
@@ -2132,6 +2183,26 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void exportPng(final String optsJson) {
+            final String payload = (optsJson == null || optsJson.isEmpty()) ? "{}" : optsJson;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    renderDirectPng(payload);
+                }
+            }, "mdrs-png-prep").start();
+        }
+
+        @JavascriptInterface
+        public void exportDocx(final String optsJson) {
+            final String payload = (optsJson == null || optsJson.isEmpty()) ? "{}" : optsJson;
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    renderDirectDocx(payload);
+                }
+            }, "mdrs-docx-prep").start();
+        }
+
+        @JavascriptInterface
         public void exportText(final String text, final String name) {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
@@ -2168,7 +2239,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setTheme(final boolean dark, final String statusBg) {
             runOnUiThread(new Runnable() {
-                @Override public void run() { applySystemBars(dark, statusBg); }
+                @Override public void run() { applySystemBars(dark, statusBg, null); }
+            });
+        }
+
+        @JavascriptInterface
+        public void setThemePalette(final boolean dark, final String statusBg, final String pageBg) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { applySystemBars(dark, statusBg, pageBg); }
             });
         }
 
@@ -2339,6 +2417,7 @@ public class MainActivity extends Activity {
             webHost.addView(webView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             setContentView(webHost);
+            attachImeInsetListener(webHost);
             return true;
         } catch (Throwable t) {
             return false;
@@ -2464,57 +2543,123 @@ public class MainActivity extends Activity {
         return dir;
     }
 
+    private boolean lastImeVisible = false;
+
+    private void attachImeInsetListener(final View rootView) {
+        if (rootView == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            rootView.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override
+                public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets insets) {
+                    boolean ime = insets.isVisible(android.view.WindowInsets.Type.ime());
+                    if (ime != lastImeVisible) {
+                        lastImeVisible = ime;
+                        if (webView != null && alive()) {
+                            webView.evaluateJavascript("window.__mdrsImeVisibility && window.__mdrsImeVisibility(" + ime + ")", null);
+                        }
+                    }
+                    return v.onApplyWindowInsets(insets);
+                }
+            });
+        } else {
+            rootView.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    if (!alive() || webView == null) return;
+                    android.graphics.Rect r = new android.graphics.Rect();
+                    rootView.getWindowVisibleDisplayFrame(r);
+                    int screenH = rootView.getRootView().getHeight();
+                    int keypadH = screenH - r.bottom;
+                    boolean ime = keypadH > screenH * 0.16;
+                    if (ime != lastImeVisible) {
+                        lastImeVisible = ime;
+                        webView.evaluateJavascript("window.__mdrsImeVisibility && window.__mdrsImeVisibility(" + ime + ")", null);
+                    }
+                }
+            });
+        }
+    }
+
     private void applyThemeColors() {
-        if (darkMode) {
-            bgPrimary = Color.parseColor("#16181D");
-            bgSecondary = Color.parseColor("#1F232B");
+        applyThemeColors(null, null);
+    }
+
+    private void applyThemeColors(String statusBgHex, String pageBgHex) {
+        updateNativePalette(darkMode, statusBgHex, pageBgHex);
+        applySystemBars(darkMode, statusBgHex, pageBgHex);
+    }
+
+    private void updateNativePalette(boolean dark, String statusBgHex, String pageBgHex) {
+        darkMode = dark;
+        if (dark) {
+            bgPrimary = Color.parseColor("#1B1916");
+            bgSecondary = Color.parseColor("#232019");
             bgCode = Color.parseColor("#21252E");
-            fgPrimary = Color.parseColor("#E5E9F0");
-            fgMuted = Color.parseColor("#939AA4");
-            borderCol = Color.parseColor("#2E3440");
-            accentCol = Color.parseColor("#5E9EFF");
+            fgPrimary = Color.parseColor("#E9E4DA");
+            fgMuted = Color.parseColor("#A69C8B");
+            borderCol = Color.parseColor("#332E27");
+            accentCol = Color.parseColor("#6EA8FF");
             markBgCol = Color.parseColor("#5A4B1C");
         } else {
-            bgPrimary = Color.parseColor("#FFFFFF");
-            bgSecondary = Color.parseColor("#F5F7FA");
-            bgCode = Color.parseColor("#F3F5F8");
-            fgPrimary = Color.parseColor("#1F2328");
-            fgMuted = Color.parseColor("#656D76");
-            borderCol = Color.parseColor("#D8DEE4");
+            bgPrimary = Color.parseColor("#FAF8F3");
+            bgSecondary = Color.parseColor("#F3EFE6");
+            bgCode = Color.parseColor("#F2EEE4");
+            fgPrimary = Color.parseColor("#2B2722");
+            fgMuted = Color.parseColor("#6E6759");
+            borderCol = Color.parseColor("#E5DFD2");
             accentCol = Color.parseColor("#2F6FEB");
             markBgCol = Color.parseColor("#FFF2B2");
         }
-        applySystemBars(darkMode, darkMode ? "#1C1F26" : "#F6F7F9");
+        if (pageBgHex != null && pageBgHex.startsWith("#")) {
+            try { bgPrimary = Color.parseColor(pageBgHex); } catch (Throwable ignored) {}
+        }
+        if (statusBgHex != null && statusBgHex.startsWith("#")) {
+            try { bgSecondary = Color.parseColor(statusBgHex); } catch (Throwable ignored) {}
+        }
     }
 
-    /// Paint the system bars from the *page* theme. The page owns its own theme
-    /// (system / light / dark), so deriving these colours from the system night
-    /// mode left a light strip across a dark document.
     private void applySystemBars(boolean dark, String statusBg) {
+        applySystemBars(dark, statusBg, null);
+    }
+
+    /// Paint the system bars and native chrome from the *page* theme.
+    private void applySystemBars(boolean dark, String statusBg, String pageBgStr) {
+        updateNativePalette(dark, statusBg, pageBgStr);
         int status = bgSecondary;
-        if (statusBg != null && statusBg.startsWith("#")) {
-            try {
-                status = Color.parseColor(statusBg);
-            } catch (Throwable ignored) {
-            }
+        int pageBg = bgPrimary;
+        try {
+            android.content.SharedPreferences.Editor ed = prefs().edit().putBoolean("lastThemeDark", dark);
+            if (statusBg != null && statusBg.startsWith("#")) ed.putString("lastStatusBg", statusBg);
+            if (pageBgStr != null && pageBgStr.startsWith("#")) ed.putString("lastPageBg", pageBgStr);
+            ed.apply();
+        } catch (Throwable ignored) {
         }
-        int pageBg = Color.parseColor(dark ? "#16181D" : "#FFFFFF");
         if (android.os.Build.VERSION.SDK_INT >= 21) {
             getWindow().setStatusBarColor(status);
             getWindow().setNavigationBarColor(pageBg);
-            View decor = getWindow().getDecorView();
-            int flags = decor.getSystemUiVisibility();
-            if (android.os.Build.VERSION.SDK_INT >= 23) {
-                flags = dark
-                        ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
-                        : (flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(pageBg));
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController ctrl = getWindow().getInsetsController();
+                if (ctrl != null) {
+                    int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    ctrl.setSystemBarsAppearance(dark ? 0 : mask, mask);
+                }
+            } else {
+                View decor = getWindow().getDecorView();
+                int flags = decor.getSystemUiVisibility();
+                if (android.os.Build.VERSION.SDK_INT >= 23) {
+                    flags = dark
+                            ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+                            : (flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    flags = dark
+                            ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+                            : (flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                }
+                decor.setSystemUiVisibility(flags);
             }
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                flags = dark
-                        ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
-                        : (flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-            }
-            decor.setSystemUiVisibility(flags);
         }
         if (webView != null) webView.setBackgroundColor(pageBg);
     }
@@ -2598,8 +2743,12 @@ public class MainActivity extends Activity {
                         w.setBackgroundDrawable(card);
                         w.setDimAmount(0.5f);
                     }
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(accentCol);
-                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(fgMuted);
+                    if (dialog.getButton(AlertDialog.BUTTON_POSITIVE) != null)
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(accentCol);
+                    if (dialog.getButton(AlertDialog.BUTTON_NEGATIVE) != null)
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(fgMuted);
+                    if (dialog.getButton(AlertDialog.BUTTON_NEUTRAL) != null)
+                        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(fgMuted);
                 } catch (Throwable ignored) {
                 }
                 if (focusTarget != null) {
@@ -5045,14 +5194,15 @@ public class MainActivity extends Activity {
                         public void onPageFinished(WebView view, String url) {
                             if (handled) return;
                             handled = true;
-                            exportView.postDelayed(new Runnable() {
+                            final long deadline = android.os.SystemClock.uptimeMillis() + 2600L;
+                            final Runnable runPaginate = new Runnable() {
                                 @Override public void run() {
                                     if (!alive()) {
                                         cleanupExportView(exportView);
                                         return;
                                     }
                                     String paginateJs = "(function(){var ph=" + cssPageH
-                                            + ";var els=document.querySelectorAll('h1,h2,h3,h4,h5,h6,pre,table,blockquote,img,.pdf-toc,.pdf-math-block');"
+                                            + ";var els=document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,tr,pre,blockquote,img,.pdf-toc,.pdf-math-block');"
                                             + "for(var i=0;i<els.length;i++){var e=els[i];var r=e.getBoundingClientRect();"
                                             + "var top=r.top+window.scrollY;var bot=top+r.height;"
                                             + "if(r.height>0&&r.height<ph*0.85&&Math.floor(top/ph)!==Math.floor((bot-1)/ph)){"
@@ -5072,7 +5222,31 @@ public class MainActivity extends Activity {
                                         }
                                     });
                                 }
-                            }, 360);
+                            };
+                            final Runnable[] pollRef = new Runnable[1];
+                            pollRef[0] = new Runnable() {
+                                @Override public void run() {
+                                    if (!alive()) {
+                                        cleanupExportView(exportView);
+                                        return;
+                                    }
+                                    String readyJs = "(function(){if(!window.__pdfReady)return '0';"
+                                            + "if(document.fonts&&document.fonts.status==='loading')return '0';"
+                                            + "var imgs=document.images;for(var i=0;i<imgs.length;i++){if(!imgs[i].complete)return '0';}"
+                                            + "return '1';})();";
+                                    exportView.evaluateJavascript(readyJs, new ValueCallback<String>() {
+                                        @Override public void onReceiveValue(String res) {
+                                            if ("\"1\"".equals(res) || "1".equals(res)
+                                                    || android.os.SystemClock.uptimeMillis() >= deadline) {
+                                                exportView.postDelayed(runPaginate, 60);
+                                            } else {
+                                                exportView.postDelayed(pollRef[0], 100);
+                                            }
+                                        }
+                                    });
+                                }
+                            };
+                            exportView.postDelayed(pollRef[0], 120);
                         }
                     });
                     exportView.loadDataWithBaseURL("https://mdrs.local/", finalHtml, "text/html", "utf-8", null);
@@ -5128,7 +5302,13 @@ public class MainActivity extends Activity {
                 if (headerFooter) {
                     if (p > 0 && titleText != null && !titleText.isEmpty()) {
                         metaPaint.setTextAlign(Paint.Align.LEFT);
-                        c.drawText(titleText, marginLeftPt, Math.max(14f, headerPad - 8f), metaPaint);
+                        String clippedTitle = android.text.TextUtils.ellipsize(
+                                titleText,
+                                new android.text.TextPaint(metaPaint),
+                                contentW,
+                                android.text.TextUtils.TruncateAt.END
+                        ).toString();
+                        c.drawText(clippedTitle, marginLeftPt, Math.max(14f, headerPad - 8f), metaPaint);
                     }
                     metaPaint.setTextAlign(Paint.Align.CENTER);
                     c.drawText((p + 1) + " / " + pageCount, pageW / 2f, pageH - 10f, metaPaint);
@@ -5178,6 +5358,277 @@ public class MainActivity extends Activity {
             try { pdf.close(); } catch (Throwable ignored) {}
             cleanupExportView(exportView);
             notifyPdfDone(false, "生成 PDF 失败：" + t.getMessage());
+        }
+    }
+
+    private void notifyExportDone(final boolean ok, final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!alive()) return;
+                if (!ok && msg != null && !msg.isEmpty()) {
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                }
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__mdrsExportDone && window.__mdrsExportDone(" + (ok ? "true" : "false")
+                                    + ", " + org.json.JSONObject.quote(msg == null ? "" : msg) + ")",
+                            null);
+                }
+            }
+        });
+    }
+
+    private void renderDirectDocx(String optsJson) {
+        String b64 = "";
+        String fileName = ((currentDocName == null || currentDocName.isEmpty())
+                ? "点墨文档"
+                : currentDocName.replaceAll("\\.[^.]+$", "")) + ".docx";
+        try {
+            JSONObject opts = new JSONObject(optsJson);
+            opts.put("inline", true);
+            String customFile = opts.optString("fileName", "").trim();
+            if (!customFile.isEmpty()) {
+                fileName = customFile.toLowerCase(java.util.Locale.ROOT).endsWith(".docx")
+                        ? customFile : (customFile + ".docx");
+            }
+            JSONObject res = new JSONObject(nativeApi("POST", "/api/export/docx", opts.toString()));
+            if (res.has("error")) {
+                notifyExportDone(false, "导出 Word 失败：" + res.optString("error"));
+                return;
+            }
+            b64 = res.optString("docxBase64", "");
+        } catch (Throwable t) {
+            notifyExportDone(false, "生成 Word 失败：" + t.getMessage());
+            return;
+        }
+        if (b64.isEmpty()) {
+            notifyExportDone(false, "生成的 Word 内容为空");
+            return;
+        }
+        final File outFile = new File(getCacheDir(), "export-out-" + System.currentTimeMillis() + ".docx");
+        try {
+            byte[] bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(bytes);
+            }
+        } catch (Throwable t) {
+            outFile.delete();
+            notifyExportDone(false, "写入 Word 临时文件失败：" + t.getMessage());
+            return;
+        }
+        final String finalFileName = fileName;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!alive()) { outFile.delete(); return; }
+                if (pendingExportBinaryFile != null && !pendingExportBinaryFile.equals(outFile)) {
+                    pendingExportBinaryFile.delete();
+                }
+                pendingExportBinaryFile = outFile;
+                pendingExportBinaryLabel = "Word 文档";
+                try {
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+                    intent.putExtra(Intent.EXTRA_TITLE, finalFileName);
+                    startActivityForResult(intent, REQ_EXPORT_BINARY);
+                } catch (Throwable t) {
+                    pendingExportBinaryFile = null;
+                    outFile.delete();
+                    notifyExportDone(false, "无法打开保存界面：" + t.getMessage());
+                }
+            }
+        });
+    }
+
+    private void renderDirectPng(String optsJson) {
+        String html = "";
+        int widthPx = 760;
+        boolean dark = false;
+        String fileName = ((currentDocName == null || currentDocName.isEmpty())
+                ? "点墨文档"
+                : currentDocName.replaceAll("\\.[^.]+$", "")) + ".png";
+        try {
+            JSONObject opts = new JSONObject(optsJson);
+            widthPx = Math.max(420, Math.min(1080, opts.optInt("widthPx", 760)));
+            dark = opts.optBoolean("dark", false);
+            opts.put("widthPx", widthPx);
+            String customFile = opts.optString("fileName", "").trim();
+            if (!customFile.isEmpty()) {
+                fileName = customFile.toLowerCase(java.util.Locale.ROOT).endsWith(".png")
+                        ? customFile : (customFile + ".png");
+            }
+            JSONObject res = new JSONObject(nativeApi("POST", "/api/export/png-html", opts.toString()));
+            html = res.optString("html", "");
+        } catch (Throwable t) {
+            notifyExportDone(false, "准备长图失败：" + t.getMessage());
+            return;
+        }
+        if (html.isEmpty()) {
+            notifyExportDone(false, "长图内容为空");
+            return;
+        }
+        final float density = Math.max(1f, Math.min(2f, getResources().getDisplayMetrics().density));
+        final int cssW = widthPx;
+        final int viewW = Math.round(cssW * density);
+        final int initH = Math.round(900 * density);
+        final String finalHtml = html;
+        final boolean finalDark = dark;
+        final String finalFileName = fileName;
+
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!alive() || webHost == null) {
+                    notifyExportDone(false, "页面已关闭");
+                    return;
+                }
+                try {
+                    if (activeExportWebView != null) {
+                        WebView prev = activeExportWebView;
+                        activeExportWebView = null;
+                        cleanupExportView(prev);
+                    }
+                    final WebView exportView = new WebView(MainActivity.this);
+                    activeExportWebView = exportView;
+                    exportView.setVisibility(View.INVISIBLE);
+                    exportView.setBackgroundColor(finalDark ? 0xFF161A20 : 0xFFF4F5F7);
+                    WebSettings es = exportView.getSettings();
+                    es.setJavaScriptEnabled(true);
+                    es.setAllowFileAccess(false);
+                    es.setAllowContentAccess(false);
+                    es.setTextZoom(100);
+                    webHost.addView(exportView, 0, new FrameLayout.LayoutParams(viewW, initH));
+
+                    exportView.setWebViewClient(new WebViewClient() {
+                        private boolean handled = false;
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                            return interceptLocalAsset(request);
+                        }
+                        @Override
+                        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                            if (request != null && request.isForMainFrame() && !handled) {
+                                handled = true;
+                                cleanupExportView(exportView);
+                                notifyExportDone(false, "长图渲染加载失败");
+                            }
+                        }
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            if (handled) return;
+                            handled = true;
+                            final long deadline = android.os.SystemClock.uptimeMillis() + 3500L;
+                            final Runnable capture = new Runnable() {
+                                @Override public void run() {
+                                    if (!alive()) { cleanupExportView(exportView); return; }
+                                    exportView.evaluateJavascript(
+                                            "(function(){return Math.max(300,Math.ceil(Math.max(document.documentElement.scrollHeight,document.body.scrollHeight)));})();",
+                                            new ValueCallback<String>() {
+                                                @Override public void onReceiveValue(String val) {
+                                                    int cssH = 900;
+                                                    try { cssH = Math.max(300, (int) Math.ceil(Double.parseDouble(val))); } catch (Throwable ignored) {}
+                                                    drawWebViewToPng(exportView, viewW, cssH, density, finalDark, finalFileName);
+                                                }
+                                            });
+                                }
+                            };
+                            final Runnable[] pollRef = new Runnable[1];
+                            pollRef[0] = new Runnable() {
+                                @Override public void run() {
+                                    if (!alive()) { cleanupExportView(exportView); return; }
+                                    String readyJs = "(function(){if(!window.__pdfReady)return '0';"
+                                            + "if(document.fonts&&document.fonts.status==='loading')return '0';"
+                                            + "var imgs=document.images;for(var i=0;i<imgs.length;i++){if(!imgs[i].complete)return '0';}"
+                                            + "return '1';})();";
+                                    exportView.evaluateJavascript(readyJs, new ValueCallback<String>() {
+                                        @Override public void onReceiveValue(String res) {
+                                            if ("\"1\"".equals(res) || "1".equals(res) || android.os.SystemClock.uptimeMillis() >= deadline) {
+                                                exportView.postDelayed(capture, 80);
+                                            } else {
+                                                exportView.postDelayed(pollRef[0], 100);
+                                            }
+                                        }
+                                    });
+                                }
+                            };
+                            exportView.postDelayed(pollRef[0], 140);
+                        }
+                    });
+                    exportView.loadDataWithBaseURL("https://mdrs.local/", finalHtml, "text/html", "utf-8", null);
+                } catch (Throwable t) {
+                    notifyExportDone(false, "渲染长图失败：" + t.getMessage());
+                }
+            }
+        });
+    }
+
+    private void drawWebViewToPng(
+            WebView exportView, int viewW, int totalCssH, float density, boolean dark, final String fileName) {
+        try {
+            int rawH = Math.max(200, Math.round(totalCssH * density));
+            int maxPixels = 16 * 1024 * 1024;
+            float scaleDown = 1f;
+            long area = (long) viewW * (long) rawH;
+            if (area > maxPixels) {
+                scaleDown = (float) Math.sqrt((double) maxPixels / (double) area);
+            }
+            int bmpW = Math.max(100, Math.round(viewW * scaleDown));
+            int bmpH = Math.max(100, Math.min(16000, Math.round(rawH * scaleDown)));
+
+            int wSpec = View.MeasureSpec.makeMeasureSpec(viewW, View.MeasureSpec.EXACTLY);
+            int hSpec = View.MeasureSpec.makeMeasureSpec(rawH, View.MeasureSpec.EXACTLY);
+            exportView.measure(wSpec, hSpec);
+            exportView.layout(0, 0, viewW, rawH);
+
+            final android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                    bmpW, bmpH, android.graphics.Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            canvas.drawColor(dark ? 0xFF161A20 : 0xFFF4F5F7);
+            if (scaleDown < 0.999f) {
+                canvas.scale(scaleDown, scaleDown);
+            }
+            exportView.draw(canvas);
+            cleanupExportView(exportView);
+
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    final File outFile = new File(getCacheDir(), "export-out-" + System.currentTimeMillis() + ".png");
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        if (!bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos)) {
+                            throw new java.io.IOException("PNG 编码失败");
+                        }
+                    } catch (final Throwable t) {
+                        outFile.delete();
+                        notifyExportDone(false, "写入长图失败：" + t.getMessage());
+                        return;
+                    } finally {
+                        bmp.recycle();
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (!alive()) { outFile.delete(); return; }
+                            if (pendingExportBinaryFile != null && !pendingExportBinaryFile.equals(outFile)) {
+                                pendingExportBinaryFile.delete();
+                            }
+                            pendingExportBinaryFile = outFile;
+                            pendingExportBinaryLabel = "PNG 长图";
+                            try {
+                                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                intent.setType("image/png");
+                                intent.putExtra(Intent.EXTRA_TITLE, fileName);
+                                startActivityForResult(intent, REQ_EXPORT_BINARY);
+                            } catch (Throwable t) {
+                                pendingExportBinaryFile = null;
+                                outFile.delete();
+                                notifyExportDone(false, "无法打开保存界面：" + t.getMessage());
+                            }
+                        }
+                    });
+                }
+            }, "mdrs-png-write").start();
+        } catch (Throwable t) {
+            cleanupExportView(exportView);
+            notifyExportDone(false, "生成长图失败：" + t.getMessage());
         }
     }
 

@@ -2,7 +2,10 @@
 <html lang="zh-CN" data-theme-style="everforest">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
+<script>
+(function(){try{var d=document.documentElement,ls=localStorage;var s=ls.getItem("mdrs.style");if(s)d.setAttribute("data-theme-style",s);var u=ls.getItem("mdrs.uiStyle");if(u&&u!=="classic")d.setAttribute("data-ui-style",u);var a=ls.getItem("mdrs.accent");if(a&&a!=="auto")d.setAttribute("data-accent",a);var w=ls.getItem("mdrs.docWidth");if(w)d.style.setProperty("--doc-width",w);if(window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches)d.setAttribute("data-reduced-motion","1");var m=ls.getItem("mdrs.theme")||"system";var dark=m==="dark"||(m==="system"&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);d.setAttribute("data-init-theme",dark?"dark":"light");}catch(e){}})();
+</script>
 <title>点墨</title>
 <meta name="application-name" content="点墨">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><rect width='512' height='512' rx='116' fill='%23F5F4F0'/><path d='M256 106L354 254 318 368H194L158 254z' fill='%23181B22'/><rect x='194' y='386' width='124' height='22' rx='11' fill='%23181B22'/><rect x='249' y='104' width='14' height='142' fill='%23F5F4F0'/><circle cx='256' cy='246' r='24' fill='%232F6FEB'/></svg>">
@@ -10,32 +13,38 @@
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+<script>if(document.documentElement.getAttribute("data-init-theme")==="dark")document.body.setAttribute("data-theme","dark");</script>
 <div id="app">
   <div id="side-backdrop" class="side-backdrop"></div>
   <aside id="sidebar">
     <div class="side-tabs">
-      <button id="tab-outline" class="tab is-on" data-panel="outline">大纲</button>
-      <button id="tab-search" class="tab" data-panel="search">搜索</button>
-      <button id="tab-files" class="tab" data-panel="files">文件</button>
+      <button id="tab-outline" class="tab is-on" type="button" data-panel="outline">大纲</button>
+      <button id="tab-search" class="tab" type="button" data-panel="search">搜索</button>
+      <button id="tab-files" class="tab" type="button" data-panel="files">文件</button>
+      <button id="tab-links" class="tab" type="button" data-panel="links">反链<span id="backlinks-badge" class="tab-badge is-hidden"></span></button>
     </div>
     <div id="panel-outline" class="panel is-on">
       <div id="outline" class="outline"></div>
     </div>
+    <div id="panel-links" class="panel">
+      <div id="backlinks-head" class="backlinks-head"></div>
+      <div id="backlinks-list" class="results"></div>
+    </div>
     <div id="panel-files" class="panel">
       <div class="files-tools">
         <label class="files-search">
-          <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/></svg>
-          <input id="files-filter" type="text" placeholder="筛选文件" autocomplete="off" spellcheck="false">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 13.5 13.5"/></svg>
+          <input id="files-filter" type="text" placeholder="筛选文件/拼音" autocomplete="off" spellcheck="false">
           <button id="files-filter-clear" class="files-filter-clear is-hidden" type="button" title="清除筛选" aria-label="清除筛选">✕</button>
         </label>
-        <button id="btn-sort" class="mini icon-btn" type="button" title="排序">
-          <svg viewBox="0 0 16 16"><path d="M5 3.5v9M2.6 6 5 3.5 7.4 6"/><path d="M11 12.5v-9M8.6 10 11 12.5 13.4 10"/></svg>
+        <button id="btn-sort" class="mini icon-btn" type="button" title="排序" aria-label="排序">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9M2.6 6 5 3.5 7.4 6"/><path d="M11 12.5v-9M8.6 10 11 12.5 13.4 10"/></svg>
         </button>
-        <button id="btn-new-file" class="mini icon-btn" type="button" title="新建笔记或文件夹">
-          <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>
+        <button id="btn-new-file" class="mini icon-btn" type="button" title="新建笔记或文件夹" aria-label="新建笔记或文件夹">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
         </button>
-        <button id="btn-open-folder" class="mini icon-btn" type="button" title="打开文件夹">
-          <svg viewBox="0 0 16 16"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/></svg>
+        <button id="btn-open-folder" class="mini icon-btn" type="button" title="打开文件夹" aria-label="打开文件夹">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z"/></svg>
         </button>
       </div>
       <div id="files-root" class="files-root"></div>
@@ -73,8 +82,8 @@
 
   <main>
     <header id="bar">
-      <button id="btn-side" class="icon svg-icon" title="折叠/展开侧栏 (Ctrl+Shift+L)">
-        <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M6 2.5v11"/></svg>
+      <button id="btn-side" class="icon svg-icon" type="button" title="折叠/展开侧栏 (Ctrl+Shift+L)" aria-label="折叠或展开侧栏">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M6 2.5v11"/></svg>
       </button>
       <span id="doc-title">未命名</span>
       <span id="dirty" class="dirty" title="有未保存的修改"></span>
@@ -95,16 +104,24 @@
         </button>
       </div>
       <div class="bar-group">
-        <button id="btn-export" class="bar-btn" title="导出自包含 HTML (Ctrl+E)">
-          <svg viewBox="0 0 16 16"><path d="M5.5 5.5 3 8l2.5 2.5M10.5 5.5 13 8l-2.5 2.5M8.8 4.5l-1.6 7"/></svg>
+        <button id="btn-export" class="bar-btn" type="button" title="导出自包含 HTML (Ctrl+E)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5 3 8l2.5 2.5M10.5 5.5 13 8l-2.5 2.5M8.8 4.5l-1.6 7"/></svg>
           <span>HTML</span>
         </button>
-        <button id="btn-pdf" class="bar-btn" title="打印 / 导出 PDF">
-          <svg viewBox="0 0 16 16"><path d="M4.5 6V2.5h7V6M4.5 11.5H3a1 1 0 0 1-1-1v-3a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 14 7.5v3a1 1 0 0 1-1 1h-1.5"/><rect x="4.5" y="9.5" width="7" height="4" rx=".6"/></svg>
+        <button id="btn-pdf" class="bar-btn" type="button" title="打印 / 导出 PDF">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6V2.5h7V6M4.5 11.5H3a1 1 0 0 1-1-1v-3a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 14 7.5v3a1 1 0 0 1-1 1h-1.5"/><rect x="4.5" y="9.5" width="7" height="4" rx=".6"/></svg>
           <span>PDF</span>
         </button>
+        <button id="btn-png" class="bar-btn" type="button" title="导出高清 PNG 长图">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.5" width="11.6" height="11" rx="1.6"/><circle cx="5.8" cy="6" r="1.1"/><path d="M2.6 11.5 6 8.2l2.6 2.5 1.8-1.7 3 2.5"/></svg>
+          <span>长图</span>
+        </button>
+        <button id="btn-docx" class="bar-btn" type="button" title="导出 Word 文档 (.docx)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.2h5.2L12.5 5.5v8.3a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z"/><path d="M9 2.2v3.5h3.5M5.2 9.2l1.1 3 1.1-2.4 1.1 2.4 1.1-3"/></svg>
+          <span>Word</span>
+        </button>
       </div>
-      <select id="sel-style" class="bar-select" title="主题风格">
+      <select id="sel-style" class="bar-select" title="主题风格" aria-label="主题风格">
         <option value="everforest">森苔护眼</option>
         <option value="flexoki">油墨纸本</option>
         <option value="rosepine">松烟玫瑰</option>
@@ -116,8 +133,8 @@
         <option value="ocean">晴海蔚蓝</option>
         <option value="contrast">曜紫星夜</option>
       </select>
-      <button id="btn-settings" class="icon svg-icon" title="设置 (Ctrl+,)">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+      <button id="btn-settings" class="icon svg-icon" type="button" title="设置 (Ctrl+,)" aria-label="设置">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
       </button>
     </header>
     <div id="tabs" class="tabs" role="tablist"></div>
@@ -125,6 +142,11 @@
       <span>检测到未保存的草稿（上次异常退出）</span>
       <button id="draft-restore" class="mini" type="button">恢复</button>
       <button id="draft-discard" class="mini" type="button">忽略</button>
+    </div>
+    <div id="ext-change-banner" class="draft-banner ext-change-banner is-hidden" role="status" aria-live="polite">
+      <span id="ext-change-msg">磁盘文件已被外部修改（当前有未保存改动）</span>
+      <button id="ext-change-reload" class="mini" type="button">重新加载（保留快照）</button>
+      <button id="ext-change-keep" class="mini" type="button">保留当前编辑</button>
     </div>
     <div id="scroller">
       <section id="welcome-hero" class="welcome-hero is-hidden" aria-label="欢迎面板">
@@ -181,35 +203,35 @@
     </div>
     <footer id="status">
       <div class="status-group">
-        <button id="btn-source" class="status-btn" type="button" title="源码模式 (Ctrl+/)">
-          <svg viewBox="0 0 16 16"><path d="M5.5 5 2.5 8l3 3M10.5 5l3 3-3 3M9 3.8 7 12.2"/></svg>
+        <button id="btn-source" class="status-btn" type="button" title="源码模式 (Ctrl+/)" aria-label="源码模式">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5 2.5 8l3 3M10.5 5l3 3-3 3M9 3.8 7 12.2"/></svg>
         </button>
-        <button id="btn-focus" class="status-btn icon-only" type="button" title="专注模式 (F8)：仅高亮当前段落">
-          <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M1.8 8c1.6-3.2 3.8-4.8 6.2-4.8s4.6 1.6 6.2 4.8c-1.6 3.2-3.8 4.8-6.2 4.8S3.4 11.2 1.8 8Z"/></svg>
+        <button id="btn-focus" class="status-btn icon-only" type="button" title="专注模式 (F8)：仅高亮当前段落" aria-label="专注模式">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M1.8 8c1.6-3.2 3.8-4.8 6.2-4.8s4.6 1.6 6.2 4.8c-1.6 3.2-3.8 4.8-6.2 4.8S3.4 11.2 1.8 8Z"/></svg>
         </button>
-        <button id="btn-readonly" class="status-btn icon-only" type="button" title="只读模式 (F9)：锁定文档，防止误触修改">
-          <svg viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
+        <button id="btn-readonly" class="status-btn icon-only" type="button" title="只读模式 (F9)：锁定文档，防止误触修改" aria-label="只读模式">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
         </button>
       </div>
       <span id="conn" class="conn"></span>
       <div id="stats" class="status-stats"></div>
       <span class="grow"></span>
       <div class="status-zoom">
-        <button id="btn-zoom-out" class="status-btn icon-only" type="button" title="缩小正文字号 (Ctrl+-)">
-          <svg viewBox="0 0 16 16"><path d="M4 8h8"/></svg>
+        <button id="btn-zoom-out" class="status-btn icon-only" type="button" title="缩小正文字号 (Ctrl+-)" aria-label="缩小正文字号">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"/></svg>
         </button>
         <button id="btn-zoom-reset" class="status-btn mono" type="button" title="重置正文字号">100%</button>
-        <button id="btn-zoom-in" class="status-btn icon-only" type="button" title="放大正文字号 (Ctrl+=)">
-          <svg viewBox="0 0 16 16"><path d="M8 4v8M4 8h8"/></svg>
+        <button id="btn-zoom-in" class="status-btn icon-only" type="button" title="放大正文字号 (Ctrl+=)" aria-label="放大正文字号">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4v8M4 8h8"/></svg>
         </button>
       </div>
       <span id="fpath" class="status-path" title="当前文档路径"></span>
     </footer>
   </main>
 </div>
-<div id="quick" class="quick is-hidden" aria-hidden="true">
+<div id="quick" class="quick is-hidden" aria-hidden="true" role="dialog" aria-modal="true" aria-label="快速切换">
   <div class="quick-card">
-    <input id="quick-input" type="text" placeholder="输入文件名或路径片段…" autocomplete="off" spellcheck="false">
+    <input id="quick-input" type="text" placeholder="输入文件名、路径或拼音（如 jqxx）…" autocomplete="off" spellcheck="false">
     <div id="quick-list" class="quick-list"></div>
   </div>
 </div>
@@ -334,7 +356,7 @@
                 <div class="set-sub">自动匹配当前目录或上级 attachment/assets 文件夹</div>
               </div>
               <div class="clean-ctrl">
-                <select id="opt-paste-mode" class="set-select">
+                <select id="opt-paste-mode" class="set-select" aria-label="图片保存位置">
                   <option value="auto">自动检测附件目录</option>
                   <option value="sub">当前笔记子目录</option>
                   <option value="vault">工作区根目录子目录</option>
@@ -387,6 +409,14 @@
               <div class="set-lab">导出为 PDF</div>
               <div class="set-val"><span class="set-chev">›</span></div>
             </button>
+            <button id="btn-export-png" class="set-row set-nav" type="button">
+              <div class="set-lab">导出为 PNG 长图</div>
+              <div class="set-val"><span class="set-chev">›</span></div>
+            </button>
+            <button id="btn-export-docx" class="set-row set-nav" type="button">
+              <div class="set-lab">导出为 Word (.docx)</div>
+              <div class="set-val"><span class="set-chev">›</span></div>
+            </button>
           </div>
         </div>
 
@@ -426,7 +456,7 @@
             <div class="set-row set-row-stack">
               <div class="set-lab">界面风格</div>
               <div class="ui-showcase-grid" id="ui-style-modes" role="radiogroup" aria-label="界面风格">
-                <button type="button" class="ui-show-card is-on" data-ui-style="classic" aria-checked="true">
+                <button type="button" role="radio" class="ui-show-card is-on" data-ui-style="classic" aria-checked="true">
                   <div class="ui-show-stage stage-classic" aria-hidden="true">
                     <div class="ms-sheet">
                       <div class="ms-bar">
@@ -449,7 +479,7 @@
                     <span class="ui-show-desc">柔和留白</span>
                   </div>
                 </button>
-                <button type="button" class="ui-show-card" data-ui-style="inkline" aria-checked="false">
+                <button type="button" role="radio" class="ui-show-card" data-ui-style="inkline" aria-checked="false">
                   <div class="ui-show-stage stage-inkline" aria-hidden="true">
                     <div class="ms-sheet">
                       <div class="ms-bar">
@@ -472,7 +502,7 @@
                     <span class="ui-show-desc">墨线硬影</span>
                   </div>
                 </button>
-                <button type="button" class="ui-show-card" data-ui-style="editorial" aria-checked="false">
+                <button type="button" role="radio" class="ui-show-card" data-ui-style="editorial" aria-checked="false">
                   <div class="ui-show-stage stage-editorial" aria-hidden="true">
                     <div class="ms-sheet">
                       <div class="ms-bar">
@@ -495,7 +525,7 @@
                     <span class="ui-show-desc">书卷双线</span>
                   </div>
                 </button>
-                <button type="button" class="ui-show-card" data-ui-style="soft" aria-checked="false">
+                <button type="button" role="radio" class="ui-show-card" data-ui-style="soft" aria-checked="false">
                   <div class="ui-show-stage stage-soft" aria-hidden="true">
                     <div class="ms-sheet">
                       <div class="ms-bar">
@@ -518,7 +548,7 @@
                     <span class="ui-show-desc">软陶浮雕</span>
                   </div>
                 </button>
-                <button type="button" class="ui-show-card" data-ui-style="blueprint" aria-checked="false">
+                <button type="button" role="radio" class="ui-show-card" data-ui-style="blueprint" aria-checked="false">
                   <div class="ui-show-stage stage-blueprint" aria-hidden="true">
                     <div class="ms-sheet">
                       <div class="ms-bar">
@@ -646,11 +676,11 @@
               <div class="accent-strip">
                 <button type="button" id="btn-accent-auto" class="accent-auto-pill is-on">自动</button>
                 <div class="accent-dots" id="accent-modes" role="radiogroup" aria-label="强调色">
-                  <button type="button" class="accent-dot acc-crimson" data-accent="crimson" title="朱红" aria-label="朱红" aria-checked="false"><span class="acc-tick">✓</span></button>
-                  <button type="button" class="accent-dot acc-cobalt" data-accent="cobalt" title="钴蓝" aria-label="钴蓝"><span class="acc-tick">✓</span></button>
-                  <button type="button" class="accent-dot acc-amber" data-accent="amber" title="琥珀黄" aria-label="琥珀黄"><span class="acc-tick">✓</span></button>
-                  <button type="button" class="accent-dot acc-teal" data-accent="teal" title="青蓝" aria-label="青蓝"><span class="acc-tick">✓</span></button>
-                  <button type="button" class="accent-dot acc-ink" data-accent="ink" title="纯墨" aria-label="纯墨"><span class="acc-tick">✓</span></button>
+                  <button type="button" role="radio" class="accent-dot acc-crimson" data-accent="crimson" title="朱红" aria-label="朱红" aria-checked="false"><span class="acc-tick">✓</span></button>
+                  <button type="button" role="radio" class="accent-dot acc-cobalt" data-accent="cobalt" title="钴蓝" aria-label="钴蓝" aria-checked="false"><span class="acc-tick">✓</span></button>
+                  <button type="button" role="radio" class="accent-dot acc-amber" data-accent="amber" title="琥珀黄" aria-label="琥珀黄" aria-checked="false"><span class="acc-tick">✓</span></button>
+                  <button type="button" role="radio" class="accent-dot acc-teal" data-accent="teal" title="青蓝" aria-label="青蓝" aria-checked="false"><span class="acc-tick">✓</span></button>
+                  <button type="button" role="radio" class="accent-dot acc-ink" data-accent="ink" title="纯墨" aria-label="纯墨" aria-checked="false"><span class="acc-tick">✓</span></button>
                 </div>
               </div>
             </div>

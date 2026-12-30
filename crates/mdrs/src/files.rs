@@ -410,6 +410,15 @@ pub struct ImageRef {
     pub preview: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BacklinkRef {
+    pub path: String,
+    pub name: String,
+    pub line: usize,
+    pub preview: String,
+    pub kind: String,
+}
+
 fn sanitize_dir_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_matches(|c| c == '/' || c == '\\');
     if trimmed.is_empty()
@@ -870,6 +879,231 @@ pub fn find_image_references(image_path: &str, search_root: &Path) -> Vec<ImageR
     out
 }
 
+fn strip_md_ext_lower(s: &str) -> String {
+    let lower = s.trim().replace('\\', "/").to_lowercase();
+    for ext in MD_EXT {
+        let suf = format!(".{}", ext);
+        if let Some(stripped) = lower.strip_suffix(&suf) {
+            return stripped.to_string();
+        }
+    }
+    lower
+}
+
+fn line_matches_backlink(
+    line: &str,
+    target_stem: &str,
+    target_name: &str,
+    target_rel_stem: Option<&str>,
+    target_rel_name: Option<&str>,
+) -> Option<&'static str> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    // 1. Scan [[wikilinks]] (skipping ![[embeds]])
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            let is_embed = i > 0 && bytes[i - 1] == b'!';
+            if let Some(end_rel) = line[i + 2..].find("]]") {
+                let raw = &line[i + 2..i + 2 + end_rel];
+                if !is_embed {
+                    let clean = raw
+                        .split('|')
+                        .next()
+                        .unwrap_or(raw)
+                        .split('#')
+                        .next()
+                        .unwrap_or(raw)
+                        .trim();
+                    let norm_full = clean.replace('\\', "/").trim_start_matches("./").trim_start_matches('/').to_lowercase();
+                    let norm_stem = strip_md_ext_lower(&norm_full);
+                    if !norm_stem.is_empty()
+                        && (norm_stem == target_stem
+                            || norm_full == target_name
+                            || target_rel_stem.is_some_and(|r| norm_stem == r)
+                            || target_rel_name.is_some_and(|r| norm_full == r))
+                    {
+                        return Some("wikilink");
+                    }
+                }
+                i = i + 2 + end_rel + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    // 2. Scan standard markdown links [text](href) (skipping ![alt](href))
+    i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            let is_img = i > 0 && bytes[i - 1] == b'!';
+            if !is_img {
+                if let Some(close_br) = line[i + 1..].find("](") {
+                    let href_start = i + 1 + close_br + 2;
+                    if let Some(close_par) = line[href_start..].find(')') {
+                        let raw_href = line[href_start..href_start + close_par].trim();
+                        let href_path = raw_href
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or(raw_href)
+                            .trim_matches(|c| c == '<' || c == '>')
+                            .split('#')
+                            .next()
+                            .unwrap_or("")
+                            .split('?')
+                            .next()
+                            .unwrap_or("");
+                        let lower_href = href_path.to_ascii_lowercase();
+                        if !lower_href.starts_with("http://")
+                            && !lower_href.starts_with("https://")
+                            && !lower_href.starts_with("mailto:")
+                            && !href_path.is_empty()
+                        {
+                            let decoded = percent_decode_str(href_path).replace('\\', "/");
+                            let trimmed = decoded.trim_start_matches("./").trim_start_matches('/');
+                            let lower_dec = trimmed.to_lowercase();
+                            let file_part = lower_dec.rsplit('/').next().unwrap_or(&lower_dec);
+                            if file_part == target_name
+                                || target_rel_name.is_some_and(|r| lower_dec == r || lower_dec.ends_with(&format!("/{}", r)))
+                            {
+                                return Some("link");
+                            }
+                        }
+                        i = href_start + close_par + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn collect_backlinks(
+    dir: &Path,
+    depth: usize,
+    self_canon: Option<&Path>,
+    target_stem: &str,
+    target_name: &str,
+    target_rel_stem: Option<&str>,
+    target_rel_name: Option<&str>,
+    files_seen: &mut usize,
+    out: &mut Vec<BacklinkRef>,
+) {
+    if depth > 10 || *files_seen >= 4000 || out.len() >= 200 {
+        return;
+    }
+    let Ok(reader) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for item in reader.flatten() {
+        if *files_seen >= 4000 || out.len() >= 200 {
+            break;
+        }
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = item.path();
+        let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            if is_attachment_dir_name(&name) || SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            collect_backlinks(
+                &path,
+                depth + 1,
+                self_canon,
+                target_stem,
+                target_name,
+                target_rel_stem,
+                target_rel_name,
+                files_seen,
+                out,
+            );
+        } else if is_markdown(&path) {
+            if let Some(sc) = self_canon {
+                if std::fs::canonicalize(&path).ok().as_deref() == Some(sc) {
+                    continue;
+                }
+            }
+            *files_seen += 1;
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let note_path = clean_display_path(&path);
+            for (line_idx, line) in text.lines().enumerate() {
+                if out.len() >= 200 {
+                    break;
+                }
+                if let Some(kind) = line_matches_backlink(
+                    line,
+                    target_stem,
+                    target_name,
+                    target_rel_stem,
+                    target_rel_name,
+                ) {
+                    out.push(BacklinkRef {
+                        path: note_path.clone(),
+                        name: name.clone(),
+                        line: line_idx,
+                        preview: line.trim().chars().take(120).collect(),
+                        kind: kind.to_string(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Find every markdown note under `search_root` that links to `doc_path`
+/// via `[[wikilink]]` or standard `[label](target.md)` links.
+pub fn find_backlinks(doc_path: &str, search_root: &Path) -> Vec<BacklinkRef> {
+    let trimmed = doc_path.trim();
+    if trimmed.is_empty() || trimmed.contains("://") || !search_root.is_dir() {
+        return Vec::new();
+    }
+    let target = Path::new(trimmed);
+    let target_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let target_stem = strip_md_ext_lower(&target_name);
+    if target_stem.is_empty() {
+        return Vec::new();
+    }
+    let self_canon = std::fs::canonicalize(target).ok();
+    let root_canon = std::fs::canonicalize(search_root).ok();
+    let rel_name = self_canon
+        .as_deref()
+        .and_then(|sc| root_canon.as_deref().and_then(|rc| sc.strip_prefix(rc).ok()))
+        .map(|r| r.to_string_lossy().replace('\\', "/").to_lowercase());
+    let rel_stem = rel_name.as_deref().map(strip_md_ext_lower);
+
+    let mut files_seen = 0usize;
+    let mut out = Vec::new();
+    collect_backlinks(
+        search_root,
+        0,
+        self_canon.as_deref(),
+        &target_stem,
+        &target_name,
+        rel_stem.as_deref(),
+        rel_name.as_deref(),
+        &mut files_seen,
+        &mut out,
+    );
+    out.sort_by(|a, b| {
+        a.path
+            .to_lowercase()
+            .cmp(&b.path.to_lowercase())
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -948,6 +1182,30 @@ mod tests {
         assert!(!created.exists());
         delete_file(&renamed.display().to_string()).unwrap();
         assert!(!renamed.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn finds_wikilink_and_markdown_backlinks_excluding_self_and_embeds() {
+        let base = temp_dir("backlinks");
+        let target = base.join("机器学习.md");
+        std::fs::write(&target, "# 机器学习\nSelf link [[机器学习]] should be ignored\n").unwrap();
+        std::fs::write(
+            base.join("a.md"),
+            "参考 [[机器学习|ML 笔记]] 和 ![[机器学习.png]]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("sub").join("b.md"),
+            "详见 [教程](../机器学习.md#intro) 与 ![图片](../机器学习.md)\n",
+        )
+        .unwrap();
+
+        let refs = find_backlinks(&target.display().to_string(), &base);
+        assert_eq!(refs.len(), 2, "{:?}", refs);
+        assert!(refs.iter().any(|r| r.name == "a.md" && r.kind == "wikilink"));
+        assert!(refs.iter().any(|r| r.name == "b.md" && r.kind == "link"));
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }
