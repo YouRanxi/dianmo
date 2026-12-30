@@ -6,6 +6,12 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
+## 1.8.49 — 修复 Android 11+ 启动闪退（`getInsetsController` 在 `setContentView` 之前被调用）
+
+- 根因：1.8.47 为了让系统栏颜色跟随页面主题，在 `onCreate` 里、`setContentView()` **之前**调用 `applyThemeColors() → applySystemBars()`；其中 Android 11+ 分支直接调 `getWindow().getInsetsController()`，此时 `DecorView` 尚未安装，`PhoneWindow.getInsetsController()` 抛未捕获的 `NullPointerException`，一点图标就闪退。1.8.46 同位置先调 `getDecorView()` 再走 `setSystemUiVisibility`，所以没事
+- 修复：`setContentView()` 之前只做 `updateNativePalette(...)` 与 `setBackgroundDrawable(...)`（加 try/catch）；等 UI 构建完成后再调用 `applySystemBars(...)`
+- `applySystemBars()` 加固：先取 `decor`，通过 `decor.getWindowInsetsController()` 设置明暗图标；控制器尚未绑定（null）时 `decor.post(...)` 延迟重试并同步走 `SYSTEM_UI_FLAG_LIGHT_*` 兼容路径；整段包 try/catch
+- 1.8.48 回退的清单主题与 IME insets 监听保持回退状态
 ## 1.8.48 — 回退 1.8.47 中改动 Android 启动路径的部分（修启动闪退）
 
 - 1.8.47 在 Android 端改了三处启动路径：清单主题换成自定义 `@style/MdrsTheme`、`onCreate` 里从 SharedPreferences 恢复主题并写回、`setContentView` 后挂 `attachImeInsetListener`；同时构建脚本把 `d8` 的输入从 .class 列表改成了临时 jar
@@ -331,13 +337,3 @@
 - **`setTextZoom(100)`**：Android WebView 自带的文字缩放层在覆盖页面 `font-size`，这是「正文大小设置无效」的真正原因（上一版加的 `text-size-adjust` 只抑制自动放大）
 
 ## 1.8.0 — 更新走国内镜像、外链用浏览器、左滑收侧栏
-
-- **检查更新加国内镜像**：直连 `api.github.com` 失败时，依次改走 `gh-proxy.com`、`ghfast.top` 代理同一个路径；都失败才报错，并说明试过哪些镜像
-- **正文里的 http 链接**：手机端改用系统浏览器打开（新增 `openExternal` 桥接），不再把编辑器导航走
-- **侧边栏左滑收回**：在抽屉上向左滑 60px 以上即关闭
-
-## 1.7.1 — 导出 PDF
-
-- **设置 → 导出 → 「导出为 PDF」**
-  - 手机：走系统打印框架 `PrintManager.print(webView.createPrintDocumentAdapter(...))`，在打印界面选「另存为 PDF」，输出的是矢量 PDF（中文、表格、代码都由 WebView 自己排版，不需要嵌字体）
-  - 桌面：`window.print()`，浏览器打印对话框里选「另存为 PDF」

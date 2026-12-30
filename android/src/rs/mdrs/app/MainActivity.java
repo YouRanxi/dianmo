@@ -226,7 +226,13 @@ public class MainActivity extends Activity {
         darkMode = p.contains("lastThemeDark") ? p.getBoolean("lastThemeDark", sysDark) : sysDark;
         String savedStatusBg = p.getString("lastStatusBg", darkMode ? "#232019" : "#F3EFE6");
         String savedPageBg = p.getString("lastPageBg", darkMode ? "#1B1916" : "#FAF8F3");
-        applyThemeColors(savedStatusBg, savedPageBg);
+        // Only prepare native palette and window background before setContentView();
+        // touching WindowInsetsController before DecorView is installed crashes on Android 11+ (NPE in PhoneWindow.getInsetsController).
+        updateNativePalette(darkMode, savedStatusBg, savedPageBg);
+        try {
+            getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(bgPrimary));
+        } catch (Throwable ignored) {
+        }
 
         File notesDir = getNotesDir();
         File defaultFile = new File(notesDir, currentFileName);
@@ -269,6 +275,7 @@ public class MainActivity extends Activity {
         } else {
             handleIntent(getIntent());
         }
+        applySystemBars(darkMode, savedStatusBg, savedPageBg);
         UpdateDownloadService.setListener(new UpdateDownloadService.Listener() {
             @Override
             public void onProgress(long done, long total, long speedBps, String route) {
@@ -2634,30 +2641,54 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {
         }
         if (android.os.Build.VERSION.SDK_INT >= 21) {
-            getWindow().setStatusBarColor(status);
-            getWindow().setNavigationBarColor(pageBg);
-            getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(pageBg));
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                android.view.WindowInsetsController ctrl = getWindow().getInsetsController();
-                if (ctrl != null) {
-                    int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                    ctrl.setSystemBarsAppearance(dark ? 0 : mask, mask);
+            try {
+                getWindow().setStatusBarColor(status);
+                getWindow().setNavigationBarColor(pageBg);
+                getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(pageBg));
+                final View decor = getWindow().getDecorView();
+                if (decor != null) {
+                    boolean appliedWithController = false;
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        android.view.WindowInsetsController ctrl = decor.getWindowInsetsController();
+                        if (ctrl != null) {
+                            int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                            ctrl.setSystemBarsAppearance(dark ? 0 : mask, mask);
+                            appliedWithController = true;
+                        } else {
+                            final boolean wantDark = dark;
+                            decor.post(new Runnable() {
+                                @Override public void run() {
+                                    if (!alive()) return;
+                                    try {
+                                        android.view.WindowInsetsController c = decor.getWindowInsetsController();
+                                        if (c != null) {
+                                            int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                                            c.setSystemBarsAppearance(wantDark ? 0 : mask, mask);
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    if (!appliedWithController) {
+                        int flags = decor.getSystemUiVisibility();
+                        if (android.os.Build.VERSION.SDK_INT >= 23) {
+                            flags = dark
+                                    ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+                                    : (flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= 26) {
+                            flags = dark
+                                    ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
+                                    : (flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                        }
+                        decor.setSystemUiVisibility(flags);
+                    }
                 }
-            } else {
-                View decor = getWindow().getDecorView();
-                int flags = decor.getSystemUiVisibility();
-                if (android.os.Build.VERSION.SDK_INT >= 23) {
-                    flags = dark
-                            ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
-                            : (flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-                }
-                if (android.os.Build.VERSION.SDK_INT >= 26) {
-                    flags = dark
-                            ? (flags & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR)
-                            : (flags | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-                }
-                decor.setSystemUiVisibility(flags);
+            } catch (Throwable ignored) {
             }
         }
         if (webView != null) webView.setBackgroundColor(pageBg);
