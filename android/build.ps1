@@ -3,6 +3,7 @@
 #   .\android\build.ps1                 # build native libs for every ABI, then the APK
 #   .\android\build.ps1 -Abis arm64-v8a,x86_64   # only these ABIs
 #   .\android\build.ps1 -NoRust         # reuse libs already built under target\
+#   .\android\build.ps1 -NoRust -Abis arm64-v8a -OutFile dist\dianmo-android-slim-arm64-1.8.x.apk
 #   .\android\build.ps1 -Rust           # kept for old scripts (a rebuild is the default)
 #
 # Default ABIs: arm64-v8a (phones), armeabi-v7a (32-bit ARM phones),
@@ -19,6 +20,9 @@ param(
     [switch]$AllAbis,
     # Comma separated list, e.g. -Abis arm64-v8a,x86_64. Empty = every ABI.
     [string[]]$Abis = @(),
+    # Where to write the signed APK. Empty = dist/mdrs.apk. A relative path is
+    # resolved against the repository root.
+    [string]$OutFile = "",
     # Both default to what crates/mdrs/src/version.rs declares: the name is the
     # version string and the code is derived from it (1.8.7 -> 10807), so a
     # release can never ship a number lower than the last one. Pass them
@@ -93,13 +97,16 @@ $abiTable = [ordered]@{
 }
 # Default = every ABI, so a release runs on phones (arm64 / 32-bit ARM) and on
 # emulators or Chromebooks (x86_64 / x86) alike. Narrow it with -Abis.
-$abis = @()
+# PowerShell variable names are case-insensitive: $abis would be the same
+# variable as the -Abis parameter and assigning the default first would erase
+# what the caller passed. Keep the resolved list in its own name.
+$abiList = @()
 if ($Abis -and $Abis.Count -gt 0) {
-    $abis = @($Abis | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $abiList = @($Abis | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 } else {
-    $abis = @($abiTable.Keys)
+    $abiList = @($abiTable.Keys)
 }
-foreach ($abi in $abis) {
+foreach ($abi in $abiList) {
     if (-not $abiTable.Contains($abi)) { throw "unknown ABI: $abi (supported: $($abiTable.Keys -join ", "))" }
 }
 
@@ -108,7 +115,7 @@ if (-not $NoRust) {
     if (-not $ndk) { throw "no NDK under $sdk" }
     $bin = Join-Path $ndk.FullName "toolchains\llvm\prebuilt\windows-x86_64\bin"
     Push-Location $root
-    foreach ($abi in $abis) {
+    foreach ($abi in $abiList) {
         $t = $abiTable[$abi]
         $linker = Join-Path $bin $t.cc
         if (-not (Test-Path $linker)) { Pop-Location; throw "missing NDK wrapper: $linker" }
@@ -168,7 +175,7 @@ try {
         $rel = $_.FullName.Substring($assetsDir.Length + 1).Replace("\", "/")
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, "assets/$rel", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
     }
-    foreach ($abi in $abis) {
+    foreach ($abi in $abiList) {
         $rustTarget = $abiTable[$abi].rust
         $so = Join-Path $root "target\$rustTarget\release\libmdrs.so"
         if (-not (Test-Path $so)) { throw "missing native lib: $so (run with -Rust)" }
@@ -184,7 +191,13 @@ $ks = "$env:USERPROFILE\.android\debug.keystore"
 if (-not (Test-Path $ks)) { throw "missing debug keystore: $ks" }
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$out = Join-Path $dist "mdrs.apk"
+$out = if ($OutFile -ne "") {
+    if ([System.IO.Path]::IsPathRooted($OutFile)) { $OutFile } else { Join-Path $root $OutFile }
+} else {
+    Join-Path $dist "mdrs.apk"
+}
+$outDir = Split-Path -Parent $out
+if ($outDir -and -not (Test-Path $outDir)) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
 & $apksigner sign --ks $ks --ks-pass pass:android --key-pass pass:android --out $out (Join-Path $build "aligned.apk")
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 
@@ -204,4 +217,4 @@ if (Test-Path $versionRs) {
     }
 }
 
-Write-Host "OK -> $out ($size MB, $builtName / $builtCode, $($abis -join ', '))"
+Write-Host "OK -> $out ($size MB, $builtName / $builtCode, $($abiList -join ', '))"

@@ -936,19 +936,43 @@ public class MainActivity extends Activity {
             String latest = v.optString("tag_name", "").replaceFirst("^v", "");
             String apk = "";
             String sha = "";
+            // Two APK flavours can be published side by side with the same
+            // version and signature: a universal build (arm64-v8a, armeabi-v7a,
+            // x86_64, x86) and a smaller arm64-only build whose name carries
+            // "slim-arm64" / "arm64". Older clients take the first .apk listed;
+            // the slim name sorts after the universal one on purpose.
+            String universalApk = "", universalSha = "";
+            String arm64Apk = "", arm64Sha = "";
             org.json.JSONArray assets = v.optJSONArray("assets");
             String trustedAssetPrefix = "https://github.com/" + REPO + "/releases/download/";
             String trustedPagePrefix = "https://github.com/" + REPO + "/";
             for (int i = 0; assets != null && i < assets.length(); i++) {
                 org.json.JSONObject a = assets.getJSONObject(i);
                 String u = a.optString("browser_download_url", "");
-                if (u.endsWith(".apk") && u.startsWith(trustedAssetPrefix)) {
-                    apk = u;
-                    // GitHub reports "sha256:<hex>" per asset; without it a
-                    // mirrored download cannot be verified
-                    sha = a.optString("digest", "").replaceFirst("^sha256:", "");
-                    break;
+                if (!u.endsWith(".apk") || !u.startsWith(trustedAssetPrefix)) continue;
+                // GitHub reports "sha256:<hex>" per asset; without it a
+                // mirrored download cannot be verified
+                String assetSha = a.optString("digest", "").replaceFirst("^sha256:", "");
+                String lower = u.toLowerCase(java.util.Locale.ROOT);
+                boolean arm64Only = lower.contains("arm64") || lower.contains("aarch64");
+                if (arm64Only) {
+                    if (arm64Apk.isEmpty()) { arm64Apk = u; arm64Sha = assetSha; }
+                } else if (universalApk.isEmpty()) {
+                    universalApk = u; universalSha = assetSha;
                 }
+            }
+            boolean deviceHasArm64 = false;
+            for (String abi : android.os.Build.SUPPORTED_ABIS) {
+                if ("arm64-v8a".equals(abi)) { deviceHasArm64 = true; break; }
+            }
+            // A phone that can run the arm64 build downloads about 60% less;
+            // everything else (32-bit ARM, x86, unknown) takes the universal one.
+            if (deviceHasArm64 && !arm64Apk.isEmpty()) {
+                apk = arm64Apk; sha = arm64Sha;
+            } else if (!universalApk.isEmpty()) {
+                apk = universalApk; sha = universalSha;
+            } else {
+                apk = arm64Apk; sha = arm64Sha;
             }
             String htmlUrl = v.optString("html_url", "");
             if (!htmlUrl.startsWith(trustedPagePrefix)) {

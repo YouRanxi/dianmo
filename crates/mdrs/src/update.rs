@@ -122,8 +122,15 @@ fn fetch_latest() -> Result<String, String> {
         format!("https://github.com/{}/releases", version::REPO)
     };
 
-    let (apk, apk_sha) = asset_info(&v, ".apk");
-    let (exe, exe_sha) = asset_info(&v, ".exe");
+    let (apk, apk_sha) = pick_apk(&v);
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    let (exe, exe_sha) = pick_desktop_asset(&v, os);
     Ok(json!({
         "current": version::VERSION,
         "latest": latest,
@@ -156,10 +163,16 @@ fn mirrors(url: &str) -> Vec<String> {
 
 /// Asset URL plus the SHA-256 GitHub reports for it, when available.
 fn asset_info(v: &Value, suffix: &str) -> (String, String) {
+    asset_info_matching(v, |url| url.ends_with(suffix))
+}
+
+/// Like [`asset_info`], but the caller decides which asset names qualify.
+/// Only assets hosted on this repository's own release pages are accepted.
+fn asset_info_matching(v: &Value, matches: impl Fn(&str) -> bool) -> (String, String) {
     let found = v["assets"].as_array().and_then(|list| {
         list.iter().find_map(|a| {
             let url = a["browser_download_url"].as_str()?;
-            if !url.ends_with(suffix) || !is_trusted_release_asset(url) {
+            if !matches(url) || !is_trusted_release_asset(url) {
                 return None;
             }
             let digest = a["digest"].as_str().unwrap_or("");
@@ -167,6 +180,38 @@ fn asset_info(v: &Value, suffix: &str) -> (String, String) {
         })
     });
     found.unwrap_or_else(|| (String::new(), String::new()))
+}
+
+/// The Android APK a generic "give me the APK" caller should get: always the
+/// universal build (all ABIs). The arm64-only slim build is named with
+/// `arm64`/`aarch64` and is picked by the Android client itself on phones that
+/// can use it, so it must never win here.
+fn pick_apk(v: &Value) -> (String, String) {
+    asset_info_matching(v, |url| {
+        let lower = url.to_ascii_lowercase();
+        lower.ends_with(".apk") && !lower.contains("arm64") && !lower.contains("aarch64")
+    })
+}
+
+/// Which desktop download a release should point at for `os`.
+///
+/// Windows: a GNU-toolchain build cannot start without `WebView2Loader.dll`
+/// beside it, so it ships a `.zip` (exe + DLL). An MSVC build links the loader
+/// statically and ships a bare `.exe`. When a release carries both, the zip is
+/// the one that is certain to run. macOS/Linux: the per-OS `.tar.gz`.
+fn pick_desktop_asset(v: &Value, os: &str) -> (String, String) {
+    match os {
+        "windows" => {
+            let (zip, zip_sha) = asset_info(v, ".zip");
+            if !zip.is_empty() {
+                (zip, zip_sha)
+            } else {
+                asset_info(v, ".exe")
+            }
+        }
+        "macos" => asset_info_matching(v, |u| u.ends_with(".tar.gz") && u.contains("-macos-")),
+        _ => asset_info_matching(v, |u| u.ends_with(".tar.gz") && u.contains("-linux-")),
+    }
 }
 
 #[allow(dead_code)]
@@ -229,5 +274,76 @@ mod tests {
         let (u, sha) = super::asset_info(&ok, ".apk");
         assert!(u.ends_with("dianmo.apk"));
         assert_eq!(sha, "deadbeef");
+    }
+
+    /// A release fixture: every name becomes a trusted asset URL with a
+    /// digest that encodes its index ("00", "01", ...) so assertions can tell
+    /// which asset was chosen.
+    fn release(names: &[&str]) -> serde_json::Value {
+        let assets: Vec<serde_json::Value> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                serde_json::json!({
+                    "browser_download_url": format!(
+                        "https://github.com/{}/releases/download/v1.8.50/{}",
+                        super::version::REPO, n
+                    ),
+                    "digest": format!("sha256:{:02x}", i),
+                })
+            })
+            .collect();
+        serde_json::json!({ "assets": assets })
+    }
+
+    #[test]
+    fn windows_prefers_zip_when_both_zip_and_exe_exist() {
+        let v = release(&["dianmo-windows-1.8.50.exe", "dianmo-windows-1.8.50.zip"]);
+        let (u, sha) = super::pick_desktop_asset(&v, "windows");
+        assert!(u.ends_with(".zip"));
+        assert_eq!(sha, "01");
+    }
+
+    #[test]
+    fn windows_uses_exe_when_no_zip_is_published() {
+        let v = release(&["dianmo-windows-1.8.50.exe"]);
+        let (u, sha) = super::pick_desktop_asset(&v, "windows");
+        assert!(u.ends_with(".exe"));
+        assert_eq!(sha, "00");
+    }
+
+    #[test]
+    fn desktop_asset_accepts_only_trusted_hosts() {
+        let bad = serde_json::json!({ "assets": [
+            { "browser_download_url": "https://evil.example.com/dianmo-windows-1.8.50.zip", "digest": "sha256:aa" },
+            { "browser_download_url": "https://evil.example.com/dianmo-windows-1.8.50.exe", "digest": "sha256:bb" }
+        ]});
+        assert_eq!(super::pick_desktop_asset(&bad, "windows"), (String::new(), String::new()));
+        let ok = serde_json::json!({ "assets": [
+            { "browser_download_url": format!("https://github.com/{}/releases/download/v1.8.50/dianmo-windows-1.8.50.zip", super::version::REPO), "digest": "sha256:12" }
+        ]});
+        assert_eq!(super::pick_desktop_asset(&ok, "windows").1, "12");
+    }
+
+    #[test]
+    fn apk_pick_skips_the_arm64_slim_build() {
+        let v = release(&["dianmo-android-slim-arm64-1.8.50.apk", "dianmo-android-1.8.50.apk"]);
+        let (u, sha) = super::pick_apk(&v);
+        assert!(u.ends_with("dianmo-android-1.8.50.apk"));
+        assert_eq!(sha, "01");
+        // only the slim build present: nothing generic to hand out
+        let only_slim = release(&["dianmo-android-slim-arm64-1.8.50.apk"]);
+        assert_eq!(super::pick_apk(&only_slim), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn macos_and_linux_pick_their_own_tarball() {
+        let v = release(&[
+            "dianmo-linux-x86_64-1.8.50.tar.gz",
+            "dianmo-macos-arm64-1.8.50.tar.gz",
+            "dianmo-windows-1.8.50.exe",
+        ]);
+        assert!(super::pick_desktop_asset(&v, "macos").0.ends_with("dianmo-macos-arm64-1.8.50.tar.gz"));
+        assert!(super::pick_desktop_asset(&v, "linux").0.ends_with("dianmo-linux-x86_64-1.8.50.tar.gz"));
     }
 }

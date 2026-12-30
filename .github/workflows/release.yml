@@ -1,0 +1,147 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (must match crates/mdrs/src/version.rs)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Tag must match crates/mdrs/src/version.rs
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $src = Get-Content crates/mdrs/src/version.rs -Raw
+          if ($src -notmatch 'VERSION: &str = "([^"]+)"') { throw "VERSION not found in version.rs" }
+          $ver = $Matches[1]
+          if ("v$ver" -ne $tag) { throw "tag $tag does not match version.rs ($ver)" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$ver" >> $env:GITHUB_OUTPUT
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Frontend syntax check
+        run: node --check frontend/app.js
+      - name: cargo test
+        run: cargo test --workspace
+
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: "cargo build --release (MSVC links WebView2Loader statically)"
+        run: cargo build --release
+      - name: Smoke test in an empty directory
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.verify.outputs.version }}"
+          $stage = Join-Path $env:RUNNER_TEMP "dianmo-smoke"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $exe = Join-Path $stage "dianmo-windows-$ver.exe"
+          Copy-Item target\release\mdrs.exe $exe
+          # The point of the MSVC build: no WebView2Loader.dll next to the exe
+          # and none in its import table, so a single file is enough.
+          if (Get-ChildItem $stage -Filter "WebView2Loader.dll") { throw "unexpected DLL in the smoke directory" }
+          $ascii = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
+          if ($ascii.Contains("WebView2Loader.dll")) { throw "exe still imports WebView2Loader.dll; refusing to publish a non-standalone build" }
+          & $exe stats README.md | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "stats exited with $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $exe "dist\dianmo-windows-$ver.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dianmo-windows
+          path: dist/dianmo-windows-*.exe
+          if-no-files-found: error
+
+  # Unix desktop builds are opt-in: enable the repository variable
+  # ENABLE_UNIX_BUILDS=true once their packaging has been checked.
+  build-linux:
+    needs: verify
+    if: ${{ vars.ENABLE_UNIX_BUILDS == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System libraries for tao / wry / rfd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - run: cargo build --release
+      - name: Package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir -p dist
+          tar -czf "dist/dianmo-linux-x86_64-${VERSION}.tar.gz" -C target/release mdrs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dianmo-linux
+          path: dist/dianmo-linux-*.tar.gz
+          if-no-files-found: error
+
+  build-macos:
+    needs: verify
+    if: ${{ vars.ENABLE_UNIX_BUILDS == 'true' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - name: Package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir -p dist
+          tar -czf "dist/dianmo-macos-arm64-${VERSION}.tar.gz" -C target/release mdrs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dianmo-macos
+          path: dist/dianmo-macos-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, build-windows, build-linux, build-macos]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: dianmo-*
+          merge-multiple: true
+      - name: Upload to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l release-assets
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "点墨 ${TAG#v}" --notes "点墨 ${TAG#v}"
+          gh release upload "$TAG" release-assets/* --clobber
