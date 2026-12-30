@@ -18,7 +18,12 @@
 - **更新检查按平台 / ABI 选包**（`update.rs`）：Windows 上 zip 与 exe 同时存在时优先 zip（保证能跑），只有 exe 时用 exe；macOS / Linux 匹配 `-macos-` / `-linux-` 的 `.tar.gz`；`.apk` 永远挑通用包、跳过名字含 `arm64`/`aarch64` 的精简包
 - **Android 双包**：`dianmo-android-<ver>.apk`（四架构通用，约 8.9 MB）与 `dianmo-android-slim-arm64-<ver>.apk`（仅 arm64-v8a，约 3.6 MB），同 versionCode / 同签名可互换；精简名在字典序上排在通用名之后，老版本客户端取第一个 `.apk` 仍拿到通用包。`build.ps1` 新增 `-OutFile`；修复 PowerShell 变量不区分大小写导致 `-Abis` 被默认值覆盖的问题（`$abis` 与参数 `$Abis` 同名）
 - **Android 客户端按设备选包**（`MainActivity.fetchUpdateJson`）：设备 `SUPPORTED_ABIS` 含 `arm64-v8a` 且发布里有精简包 → 取精简包（少下约 60%）；其余设备取通用包；两者都带 GitHub 报告的 `digest` 作 SHA-256 校验
-- 测试 145 → **151 项**（新增 update 选包 5 项：zip 优先、仅 exe、仅可信域名、跳过 slim、mac/linux tarball）
+- 测试 145 → **152 项**（update 选包 5 项：zip 优先、仅 exe、仅可信域名、跳过 slim、mac/linux tarball；无头导出沙箱失败识别 1 项）
+- **桌面端跨平台（macOS / Linux）**：Linux 用 `WindowExtUnix::default_vbox()` + `WebViewBuilderExtUnix::build_gtk` 挂载（Wayland 与 X11 都可用、随窗口缩放）；`WebViewBuilder::with_clipboard(true)` 修复 Linux 剪贴板；macOS 引入 `muda` 主菜单（点墨 / 编辑 / 窗口，`Cmd+C/V/X/A` 生效，不占用 `Cmd+Z` 让撤销继续走 Rust 撤销栈）并接入 `Event::Opened` / `Event::Reopen`（Finder 双击 `.md`、Dock 唤醒）；打包脚本 `scripts/package-macos.sh`（`点墨.app` + `AppIcon.icns` + ad-hoc 签名 → Universal `dianmo-macos-universal-<ver>.dmg` / `.tar.gz`）与 `scripts/package-linux.sh`（`dianmo-linux-amd64-<ver>.deb` + `dianmo-linux-x86_64-<ver>.tar.gz`）
+- **CI**：`ci.yml` 在三平台（windows / ubuntu / macos）跑 `cargo test --workspace`；`release.yml` 默认构建全部三端：Windows MSVC 单文件 exe（空目录零 DLL 冒烟）、Linux `.deb` + `.tar.gz`、macOS 用 `lipo` 合并 arm64 + x86_64 的 Universal 包
+- 更新器：macOS 优先 `.dmg` 再回退 `.tar.gz`，Linux 取 `-linux-` 的 `.tar.gz`
+- **Linux 无头导出**：Chromium 在容器 / CI runner 上因 SUID sandbox 未配置而启动失败（`setuid_sandbox_host.cc`），PDF / PNG 导出在识别到该类错误时自动以 `--no-sandbox` 重试一次（可用 `MDRS_CHROME_NO_SANDBOX=1` 直接启用）；其它错误不会绕过沙箱
+- 测试隔离：会创建 `Session` 并写 `recent.json` 的 19 个服务器测试改为持有 `ENV_LOCK`，修掉 macOS CI 上 `startup_engine_restores_last_opened_note_or_falls_back_to_welcome` 被并发写 `recent.json` 污染的偶发失败
 ## 1.8.49 — 修复 Android 11+ 启动闪退（`getInsetsController` 在 `setContentView` 之前被调用）
 
 - 根因：1.8.47 为了让系统栏颜色跟随页面主题，在 `onCreate` 里、`setContentView()` **之前**调用 `applyThemeColors() → applySystemBars()`；其中 Android 11+ 分支直接调 `getWindow().getInsetsController()`，此时 `DecorView` 尚未安装，`PhoneWindow.getInsetsController()` 抛未捕获的 `NullPointerException`，一点图标就闪退。1.8.46 同位置先调 `getDecorView()` 再走 `setSystemUiVisibility`，所以没事
@@ -306,10 +311,3 @@
 - **关闭脏标签页**：关标签会直接丢弃引擎，未保存的内容既没有文件也没有草稿；现在先确认
 
 ### 安全与数据完整性
-
-- **图片路由收口到文档目录**：`/api/asset` 与静态资源兜底原先接受绝对路径和 `..`，任何带图片扩展名的文件都能被读走；现在拒绝绝对路径与父目录分量，规范化后必须仍在文档目录内。SVG 额外带 `X-Content-Type-Options: nosniff` 与 sandbox CSP，直接打开也不会在应用源里执行脚本
-- **JNI 字符串改用 UTF-16**：之前把 `GetStringUTFChars` 的 MUTF-8 当标准 UTF-8 读，BMP 外字符（emoji、扩展汉字）变成 U+FFFD 并在下次保存时写回。改用 `GetStringChars`/`NewString`，顺带支持字符串里的 NUL
-- **「清理未使用资源」不再误删**：现在递归扫描子目录里的 Markdown（之前只看顶层，子目录笔记引用的图片会被删），并且移到 `assets/.trash/` 而不是 `remove_file`
-- **桌面端 Ctrl+S 真的会保存**：文档已有路径时原逻辑直接 return（既不请求也不提示），只有自动保存兜着。现在直接写回已知路径
-- **长文档行索引统一**：虚拟窗口的 spacer 让「DOM 绝对下标」与「行序号」两套编号混用，超过 3000 行后光标每敲一个字下行、行内格式化整体错位。`lineIndex`/`selectionRange`/`readText` 现在共用同一套序号
-- **表格编辑不再被重绘吞掉**：切换/新建/关闭标签、打开别的文档、滚动触发重开窗口，都会先提交在编辑的表格；提交失败会提示并保留单元格，不再 `console.warn` 后丢弃

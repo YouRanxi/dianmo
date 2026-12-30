@@ -146,6 +146,10 @@ jobs:
 
   publish:
     needs: [verify, build-windows, build-linux, build-macos]
+    # Publish whatever did build even if one platform failed or its runner was
+    # unavailable: a Release with the other platforms beats no Release at all.
+    # A retried failed job re-runs publish, filling in the missing asset.
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
