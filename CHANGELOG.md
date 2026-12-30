@@ -6,17 +6,13 @@
 - **旧值自动迁移**：读取 `mdrs.style` 时先过 `STYLE_ALIASES` 别名表（旧 id → 新 id）再校验，不在预设表内的值回落到 `paper`，所以老用户不会出现"选了但没样式"；迁移结果在下次应用时写回 localStorage
 - **清理外部引用**：README / ARCHITECTURE / 注释里的产品对比与来源表述删除，只保留功能与取舍描述
 
-## 1.8.51 — Android 全架构适配：arm64-v8a / armeabi-v7a / x86_64 / x86
-
-- 之前 APK 只带 `arm64-v8a`（`-AllAbis` 时加 `x86_64`），32 位 ARM 老手机、x86 设备装上会缺原生库
-- `android/build.ps1` 改为按 ABI 表逐个交叉编译 `libmdrs.so` 并打包：默认四种 ABI 全带；`-Abis arm64-v8a,x86_64` 可裁剪；`-AllAbis` 保留兼容（等同默认）；`-NoRust` 复用 `target/` 下已编好的库
-- 每个 ABI 显式指定 NDK clang wrapper 与 rustc target：aarch64-linux-android / armv7-linux-androideabi / x86_64-linux-android / i686-linux-android
-- 启动失败提示改为列出四种 ABI；Java / Rust 侧无其它架构相关代码
 ## 1.8.50 — 手机设置页排版、长图导出被裁、\(…\) 数学定界符
 
 - **手机端设置页 5 处排版**：①「命名模板」输入框上下一大块空白——`.clean-ctrl-grow` 的 `flex: 1 1 240px` 在竖排下把 240px 的 basis 当成高度，改为 `flex: 0 0 auto; width: 100%`（附件清理页同样受益）；②「粘贴时弹窗重命名」开关行加 `.clean-row-switch`，手机端保持文案在左、开关在右；③「保存位置」下拉框 `width: 100%; min-height: 38px` 与输入框对齐；④「插入格式」分段按钮 `flex: 1 1 0; text-align: center` 等宽铺满；⑤ 命名模板输入框等宽 `12px`、高 `38px`，默认模板不再被截断
 - **PNG 长图右侧/底部被裁掉约 1/3**：Android `renderDirectPng` 之前把 `density` 截断为 `min(2, density)`，而真机是 3.0，`exportView` 按真实密度排版导致宽高比实际内容小 1/3；同时 `to_png_html` 把 `width` 与 `padding: 24px` 同时写在 `html, body` 上造成双重内边距向右溢出。现在改用真实密度精确算 `viewW`/`rawH`，超长文档按同比例缩放宽高与画布（不截断）；移动端长图 CSS 宽度 `540px`（3× 屏出 1620px 宽），`html` 清零内边距、`body` 单层留白
 - **LaTeX `\(...\)` 与 `\[...\]` 定界符**：`protect_math` 补上行内 `\(...\)` 与块级 `\[...\]`（DeepSeek / ChatGPT 常用写法），HTML / PDF / PNG / DOCX 四种导出同时生效，并新增单元测试
+
+- **Android 全架构**：APK 同时打包 `arm64-v8a` / `armeabi-v7a` / `x86_64` / `x86` 四份 `libmdrs.so`（系统按设备自动选一份，包体 3.57 → 8.85 MB）；`android/build.ps1` 按 ABI 表逐个交叉编译，新增 `-Abis arm64-v8a,x86_64` 裁剪，`-NoRust` 复用已编好的库
 - 测试 145 → **146 项**（mdcore 58 + 增量 8 + 不变量 5 + 搜索 4 + mdrs 71）
 ## 1.8.49 — 修复 Android 11+ 启动闪退（`getInsetsController` 在 `setContentView` 之前被调用）
 
@@ -312,8 +308,3 @@
 - **桌面端 Ctrl+S 真的会保存**：文档已有路径时原逻辑直接 return（既不请求也不提示），只有自动保存兜着。现在直接写回已知路径
 - **长文档行索引统一**：虚拟窗口的 spacer 让「DOM 绝对下标」与「行序号」两套编号混用，超过 3000 行后光标每敲一个字下行、行内格式化整体错位。`lineIndex`/`selectionRange`/`readText` 现在共用同一套序号
 - **表格编辑不再被重绘吞掉**：切换/新建/关闭标签、打开别的文档、滚动触发重开窗口，都会先提交在编辑的表格；提交失败会提示并保留单元格，不再 `console.warn` 后丢弃
-- **原生笔记读写**：`readFileText` 改为循环读（单次 `read` 可能短读，`(int) length` 超过 2 GB 会溢出），`writeFileText` 走临时文件 + 改名并在失败时提示；读取失败不再被当成「空文件」用欢迎文档覆盖
-- **新建笔记名与 JSON 转义**：名称拒绝路径分隔符；手写 JSON 现在转义全部控制字符（Tab/`\r` 会让前端的 `JSON.parse` 失败并静默丢错）
-- **构建脚本不再降级版本号**：`build.ps1` 的默认 `0.3.0-mobile / 3` 会覆盖清单里的值，导致不带参数构建出的包无法升级、更新比较也失真；现在只在显式传参时覆盖，并在与 `version.rs` 不一致时告警
-
-## 1.8.6 — SAF 文件夹浏览修复
