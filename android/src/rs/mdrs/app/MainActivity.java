@@ -2417,7 +2417,6 @@ public class MainActivity extends Activity {
             webHost.addView(webView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             setContentView(webHost);
-            attachImeInsetListener(webHost);
             return true;
         } catch (Throwable t) {
             return false;
