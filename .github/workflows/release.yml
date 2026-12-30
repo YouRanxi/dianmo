@@ -152,6 +152,9 @@ jobs:
     if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -166,3 +169,16 @@ jobs:
           ls -lh release-assets
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "点墨 ${TAG#v}" --notes "点墨 ${TAG#v}"
           gh release upload "$TAG" release-assets/* --clobber
+      - name: Sync all release assets to CNB.cool domestic CDN mirror (optional)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CNB_REPO: ${{ vars.CNB_REPO }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          if [[ -z "${CNB_TOKEN:-}" || -z "${CNB_REPO:-}" ]]; then
+            echo "CNB mirror not configured (set vars.CNB_REPO and secrets.CNB_TOKEN to enable); skipping."
+            exit 0
+          fi
+          bash scripts/sync-cnb-release.sh "$TAG"

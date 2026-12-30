@@ -52,10 +52,16 @@ public class UpdateDownloadService extends Service {
             "https://gh-proxy.com/", "https://ghfast.top/", "https://ghproxy.net/"
     };
 
+    /// Optional CNB.cool mirror repository (`group/repo`) for Tencent Cloud CDN
+    /// mainland China downloads. Set to e.g. `"YouRanxi/dianmo"` once the public
+    /// CNB mirror repo is created (keep in sync with crates/mdrs/src/version.rs).
+    static final String CNB_REPO = "";
+
     static final String[] UPDATE_HOSTS = {
             "github.com", "objects.githubusercontent.com",
             "github-releases.githubusercontent.com",
-            "gh-proxy.com", "ghfast.top", "ghproxy.net"
+            "gh-proxy.com", "ghfast.top", "ghproxy.net",
+            "cnb.cool", "cnb.build", "myqcloud.com", "cdn-go.cn"
     };
 
     public interface Listener {
@@ -118,6 +124,36 @@ public class UpdateDownloadService extends Service {
         }
     }
 
+    static String cnbDownloadPrefix() {
+        if (CNB_REPO == null || CNB_REPO.trim().isEmpty()) return "";
+        return "https://cnb.cool/" + CNB_REPO.trim() + "/-/releases/download/";
+    }
+
+    static String cnbLatestJsonUrl() {
+        String p = cnbDownloadPrefix();
+        return p.isEmpty() ? "" : (p + "latest/latest.json");
+    }
+
+    static String cnbReleasePageUrl() {
+        if (CNB_REPO == null || CNB_REPO.trim().isEmpty()) return "";
+        return "https://cnb.cool/" + CNB_REPO.trim() + "/-/releases";
+    }
+
+    static String cnbMirrorOfGithubAsset(String githubUrl) {
+        String prefix = cnbDownloadPrefix();
+        if (prefix.isEmpty() || githubUrl == null) return "";
+        String ghPrefix = "https://github.com" + RELEASE_DOWNLOAD_PATH_PREFIX;
+        if (!githubUrl.startsWith(ghPrefix)) return "";
+        return prefix + githubUrl.substring(ghPrefix.length());
+    }
+
+    static boolean isCnbHost(String host) {
+        return host.equals("cnb.cool") || host.endsWith(".cnb.cool")
+                || host.equals("cnb.build") || host.endsWith(".cnb.build")
+                || host.equals("myqcloud.com") || host.endsWith(".myqcloud.com")
+                || host.equals("cdn-go.cn") || host.endsWith(".cdn-go.cn");
+    }
+
     static boolean isAllowedUpdateUrl(String url) {
         if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) return false;
         try {
@@ -126,6 +162,10 @@ public class UpdateDownloadService extends Service {
             String path = parsed.getPath() == null ? "" : parsed.getPath();
             if ("github.com".equals(host)) {
                 return path.startsWith(RELEASE_DOWNLOAD_PATH_PREFIX);
+            }
+            String cnbPrefix = cnbDownloadPrefix();
+            if (!cnbPrefix.isEmpty() && url.startsWith(cnbPrefix)) {
+                return true;
             }
             for (String m : UPDATE_MIRRORS) {
                 String expectedPrefix = m + "https://github.com" + RELEASE_DOWNLOAD_PATH_PREFIX;
@@ -141,7 +181,11 @@ public class UpdateDownloadService extends Service {
         if (url == null || !url.toLowerCase(Locale.ROOT).startsWith("https://")) return false;
         String host = hostOf(url);
         if (host.isEmpty()) return false;
+        if (isCnbHost(host)) {
+            return !cnbDownloadPrefix().isEmpty();
+        }
         for (String h : UPDATE_HOSTS) {
+            if (isCnbHost(h)) continue;
             if (host.equals(h) || host.endsWith("." + h)) return true;
         }
         return false;
@@ -153,7 +197,9 @@ public class UpdateDownloadService extends Service {
     }
 
     static String routeLabelOf(String url) {
-        return isGithubOwnedHost(hostOf(url)) ? "GitHub 直连" : "镜像加速";
+        String h = hostOf(url);
+        if (isCnbHost(h)) return "国内高速 (CNB)";
+        return isGithubOwnedHost(h) ? "GitHub 直连" : "镜像加速";
     }
 
     @Override
@@ -416,14 +462,16 @@ public class UpdateDownloadService extends Service {
         final long total;
         final boolean supportsRange;
         final long latencyMs;
+        final long probeBps;
 
-        Candidate(String originalUrl, String finalUrl, String route, long total, boolean supportsRange, long latencyMs) {
+        Candidate(String originalUrl, String finalUrl, String route, long total, boolean supportsRange, long latencyMs, long probeBps) {
             this.originalUrl = originalUrl;
             this.finalUrl = finalUrl;
             this.route = route;
             this.total = total;
             this.supportsRange = supportsRange;
             this.latencyMs = latencyMs;
+            this.probeBps = probeBps;
         }
     }
 
@@ -440,8 +488,11 @@ public class UpdateDownloadService extends Service {
         }
     }
 
+    private static final int PROBE_BYTES = 64 * 1024;
+
     private static Candidate probeOne(String rawUrl) {
         HttpURLConnection conn = null;
+        InputStream in = null;
         long t0 = System.currentTimeMillis();
         try {
             conn = (HttpURLConnection) new URL(rawUrl).openConnection();
@@ -450,24 +501,38 @@ public class UpdateDownloadService extends Service {
             conn.setReadTimeout(4500);
             conn.setRequestProperty("User-Agent", "dianmo-updater");
             conn.setRequestProperty("Accept-Encoding", "identity");
-            conn.setRequestProperty("Range", "bytes=0-0");
+            conn.setRequestProperty("Range", "bytes=0-" + (PROBE_BYTES - 1));
             int code = conn.getResponseCode();
+            long tHeaders = System.currentTimeMillis();
             String finalUrl = conn.getURL() != null ? conn.getURL().toString() : rawUrl;
             if (!isAllowedRedirectUrl(finalUrl)) return null;
-            if (code == 206) {
-                long total = parseTotalFromContentRange(conn.getHeaderField("Content-Range"));
-                long latency = System.currentTimeMillis() - t0;
-                return new Candidate(rawUrl, finalUrl, routeLabelOf(rawUrl), total, total > 0, latency);
+            if (code != 206 && code != 200) return null;
+
+            long total = (code == 206)
+                    ? parseTotalFromContentRange(conn.getHeaderField("Content-Range"))
+                    : conn.getContentLengthLong();
+            boolean supportsRange = (code == 206) && total > 0L;
+
+            // Read up to 64 KB to measure real throughput rather than 1-byte TTFB.
+            // Public proxies often reply quickly to 1 byte then throttle the stream to ~20 KB/s.
+            in = conn.getInputStream();
+            byte[] buf = new byte[16 * 1024];
+            long read = 0L;
+            long deadline = tHeaders + 2500L;
+            while (read < PROBE_BYTES && System.currentTimeMillis() < deadline) {
+                int want = (int) Math.min(buf.length, PROBE_BYTES - read);
+                int n = in.read(buf, 0, want);
+                if (n <= 0) break;
+                read += n;
             }
-            if (code == 200) {
-                long total = conn.getContentLengthLong();
-                long latency = System.currentTimeMillis() - t0;
-                return new Candidate(rawUrl, finalUrl, routeLabelOf(rawUrl), total, false, latency);
-            }
-            return null;
+            long totalMs = Math.max(1L, System.currentTimeMillis() - t0);
+            long latencyMs = Math.max(1L, tHeaders - t0);
+            long bps = (read > 0L) ? (read * 1000L / totalMs) : 0L;
+            return new Candidate(rawUrl, finalUrl, routeLabelOf(rawUrl), total, supportsRange, latencyMs, bps);
         } catch (Throwable ignored) {
             return null;
         } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) {}
             if (conn != null) {
                 try { conn.disconnect(); } catch (Throwable ignored) {}
             }
@@ -499,8 +564,8 @@ public class UpdateDownloadService extends Service {
         }
 
         try {
-            if (firstHit.await(5000L, TimeUnit.MILLISECONDS)) {
-                allDone.await(2200L, TimeUnit.MILLISECONDS);
+            if (firstHit.await(4500L, TimeUnit.MILLISECONDS)) {
+                allDone.await(2000L, TimeUnit.MILLISECONDS);
             }
         } catch (InterruptedException ignored) {
         }
@@ -511,9 +576,12 @@ public class UpdateDownloadService extends Service {
         }
         Collections.sort(ordered, new Comparator<Candidate>() {
             @Override public int compare(Candidate a, Candidate b) {
-                long effA = a.latencyMs + (a.supportsRange ? 0L : 250L);
-                long effB = b.latencyMs + (b.supportsRange ? 0L : 250L);
-                return Long.compare(effA, effB);
+                // Score by real measured throughput (with a modest bonus for Range support).
+                long scoreA = a.probeBps + (a.supportsRange ? 64L * 1024L : 0L);
+                long scoreB = b.probeBps + (b.supportsRange ? 64L * 1024L : 0L);
+                int bySpeed = Long.compare(scoreB, scoreA);
+                if (bySpeed != 0) return bySpeed;
+                return Long.compare(a.latencyMs, b.latencyMs);
             }
         });
 
@@ -526,7 +594,7 @@ public class UpdateDownloadService extends Service {
                 }
             }
             if (!seen) {
-                ordered.add(new Candidate(u, u, routeLabelOf(u), -1L, false, 99999L));
+                ordered.add(new Candidate(u, u, routeLabelOf(u), -1L, false, 99999L, 0L));
             }
         }
         return ordered;
@@ -729,11 +797,16 @@ public class UpdateDownloadService extends Service {
             notifyProgress(bytesNow, c.total, smoothedBps, routeText);
 
             long elapsed = now - startMs;
-            if (hasMoreFallbacks && elapsed >= 10000L && bytesNow < elapsed * 30L) {
+            // Fast failover: if another route exists and avg throughput stays below
+            // 100 KB/s after 6s (or recent smoothed speed stalls below 32 KB/s after 4s),
+            // switch routes immediately instead of grinding for minutes on a throttled proxy.
+            boolean tooSlow = (elapsed >= 6000L && bytesNow < elapsed * 100L)
+                    || (elapsed >= 4500L && smoothedBps > 0L && smoothedBps < 32L * 1024L && bytesNow < c.total / 2L);
+            if (hasMoreFallbacks && tooSlow) {
                 abort.set(true);
                 abortActiveConnections();
                 for (Thread w : workers) w.interrupt();
-                throw new IOException("当前线路速度过慢");
+                throw new IOException("当前线路速度过慢，正在切换更快线路");
             }
         }
 
@@ -792,8 +865,10 @@ public class UpdateDownloadService extends Service {
                     notifyProgress(done, total, smoothedBps, c.route);
 
                     long elapsed = now - startMs;
-                    if (hasMoreFallbacks && elapsed >= 10000L && done < elapsed * 30L) {
-                        throw new IOException("当前线路速度过慢");
+                    boolean tooSlow = (elapsed >= 6000L && done < elapsed * 100L)
+                            || (elapsed >= 4500L && smoothedBps > 0L && smoothedBps < 32L * 1024L && (total <= 0L || done < total / 2L));
+                    if (hasMoreFallbacks && tooSlow) {
+                        throw new IOException("当前线路速度过慢，正在切换更快线路");
                     }
                 }
             }

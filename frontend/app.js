@@ -7874,15 +7874,20 @@
     setDialogProgress(0);
   }
 
-  function startUpdateDownload(r) {
+  function startUpdateDownload(r, preferMirror) {
+    var mirrorsList = (embedMode ? r.apkMirrors : r.exeMirrors) || [];
+    mirrorsList = mirrorsList.filter(function (m) { return !!m; });
     var url = embedMode ? r.apk : r.exe;
+    if (!embedMode && preferMirror && mirrorsList.length) {
+      url = mirrorsList[0];
+    }
     if (!url) url = r.url || "https://github.com/YouRanxi/dianmo/releases";
     if (embedMode && nativeBridge) {
       // Order matters on a network that cannot reach github.com: a blocked
       // direct URL stalls until the connect timeout. When the release publishes
       // a SHA-256 the mirror copies are just as trustworthy, so try them first
       // and keep the canonical URL as the last resort.
-      var mirrors = (r.apkMirrors || []).filter(function (m) { return !!m; });
+      var mirrors = mirrorsList;
       var verified = !!(r.apkSha256 && String(r.apkSha256).length);
       var list = [];
       if (verified) {
@@ -7914,13 +7919,23 @@
       return;
     }
     if (r.hasUpdate) {
+      var actions;
+      if (!embedMode && r.exeMirrors && r.exeMirrors.length) {
+        actions = [
+          { label: "国内高速下载", primary: true, onClick: function () { startUpdateDownload(r, true); } },
+          { label: "GitHub 直连", onClick: function () { startUpdateDownload(r, false); } },
+          { label: "稍后" }
+        ];
+      } else {
+        actions = [
+          { label: "下载并安装", primary: true, onClick: function () { startUpdateDownload(r, true); } },
+          { label: "稍后" }
+        ];
+      }
       showDialog({
         title: "发现新版本 " + r.latest,
         body: (r.notes ? r.notes + "\n\n" : "") + "当前版本 " + (r.current || state.version),
-        actions: [
-          { label: "下载并安装", primary: true, onClick: function () { startUpdateDownload(r); } },
-          { label: "稍后" }
-        ]
+        actions: actions
       });
       return;
     }

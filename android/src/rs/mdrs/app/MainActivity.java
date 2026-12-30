@@ -903,25 +903,56 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Blocking GitHub release lookup; called off the UI thread. */
+    /** Blocking release lookup; races CNB domestic mirror (if configured), GitHub, and proxies in parallel. */
     private String fetchUpdateJson() {
         String current = appVersion();
         String direct = "https://api.github.com/repos/" + REPO + "/releases/latest";
-        String body = null;
-        String lastErr = "网络不可用";
-        try {
-            body = fetchJsonUrl(direct);
-        } catch (Throwable t) {
-            if (t.getMessage() != null && !t.getMessage().isEmpty()) lastErr = t.getMessage();
-            for (String m : UpdateDownloadService.UPDATE_MIRRORS) {
-                try {
-                    body = fetchJsonUrl(m + direct);
-                    if (body != null && !body.isEmpty()) break;
-                } catch (Throwable mt) {
-                    if (mt.getMessage() != null && !mt.getMessage().isEmpty()) lastErr = mt.getMessage();
-                }
-            }
+        java.util.ArrayList<String> metaUrls = new java.util.ArrayList<String>();
+        String cnbLatest = UpdateDownloadService.cnbLatestJsonUrl();
+        if (!cnbLatest.isEmpty()) metaUrls.add(cnbLatest);
+        metaUrls.add(direct);
+        for (String m : UpdateDownloadService.UPDATE_MIRRORS) {
+            metaUrls.add(m + direct);
         }
+
+        final java.util.concurrent.atomic.AtomicReference<String> bodyRef = new java.util.concurrent.atomic.AtomicReference<String>();
+        final java.util.concurrent.atomic.AtomicReference<String> srcRef = new java.util.concurrent.atomic.AtomicReference<String>("github");
+        final java.util.concurrent.atomic.AtomicReference<String> errRef = new java.util.concurrent.atomic.AtomicReference<String>("网络不可用");
+        final java.util.concurrent.CountDownLatch winner = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch allDone = new java.util.concurrent.CountDownLatch(metaUrls.size());
+
+        for (final String url : metaUrls) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        String resp = fetchJsonUrl(url);
+                        if (resp != null && !resp.isEmpty() && resp.trim().startsWith("{")) {
+                            if (bodyRef.compareAndSet(null, resp)) {
+                                if (!cnbLatest.isEmpty() && url.equals(cnbLatest)) {
+                                    srcRef.set("cnb");
+                                }
+                                winner.countDown();
+                            }
+                        }
+                    } catch (Throwable t) {
+                        if (t.getMessage() != null && !t.getMessage().isEmpty()) {
+                            errRef.compareAndSet("网络不可用", t.getMessage());
+                        }
+                    } finally {
+                        allDone.countDown();
+                    }
+                }
+            }, "mdrs-upd-chk").start();
+        }
+        try {
+            if (!winner.await(5500L, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                allDone.await(1500L, java.util.concurrent.TimeUnit.MILLISECONDS);
+            }
+        } catch (InterruptedException ignored) {
+        }
+
+        String body = bodyRef.get();
+        String lastErr = errRef.get();
         if (body == null || body.isEmpty()) {
             android.util.Log.w("dianmo", "update failed: " + lastErr);
             try {
@@ -945,12 +976,16 @@ public class MainActivity extends Activity {
             String arm64Apk = "", arm64Sha = "";
             org.json.JSONArray assets = v.optJSONArray("assets");
             String trustedAssetPrefix = "https://github.com/" + REPO + "/releases/download/";
+            String trustedCnbPrefix = UpdateDownloadService.cnbDownloadPrefix();
             String trustedPagePrefix = "https://github.com/" + REPO + "/";
+            String trustedCnbPagePrefix = UpdateDownloadService.cnbReleasePageUrl();
             for (int i = 0; assets != null && i < assets.length(); i++) {
                 org.json.JSONObject a = assets.getJSONObject(i);
                 String u = a.optString("browser_download_url", "");
-                if (!u.endsWith(".apk") || !u.startsWith(trustedAssetPrefix)) continue;
-                // GitHub reports "sha256:<hex>" per asset; without it a
+                boolean trusted = u.startsWith(trustedAssetPrefix)
+                        || (!trustedCnbPrefix.isEmpty() && u.startsWith(trustedCnbPrefix));
+                if (!u.endsWith(".apk") || !trusted) continue;
+                // GitHub / latest.json reports "sha256:<hex>" per asset; without it a
                 // mirrored download cannot be verified
                 String assetSha = a.optString("digest", "").replaceFirst("^sha256:", "");
                 String lower = u.toLowerCase(java.util.Locale.ROOT);
@@ -975,22 +1010,36 @@ public class MainActivity extends Activity {
                 apk = arm64Apk; sha = arm64Sha;
             }
             String htmlUrl = v.optString("html_url", "");
-            if (!htmlUrl.startsWith(trustedPagePrefix)) {
+            boolean trustedPage = htmlUrl.startsWith(trustedPagePrefix)
+                    || (!trustedCnbPagePrefix.isEmpty() && htmlUrl.startsWith(trustedCnbPagePrefix));
+            if (!trustedPage) {
                 htmlUrl = "https://github.com/" + REPO + "/releases";
             }
-            android.util.Log.i("dianmo", "update: latest=" + latest + " current=" + current);
+            android.util.Log.i("dianmo", "update: latest=" + latest + " current=" + current + " source=" + srcRef.get());
             org.json.JSONObject out = new org.json.JSONObject();
             out.put("current", current);
             out.put("latest", latest);
             out.put("hasUpdate", isNewer(latest, current));
             out.put("url", htmlUrl);
-            out.put("apk", apk);
+            // Canonical GitHub URL if asset came from CNB latest.json
+            String ghApk = apk;
+            String cnbApk = "";
+            if (!trustedCnbPrefix.isEmpty() && apk.startsWith(trustedCnbPrefix)) {
+                cnbApk = apk;
+                ghApk = trustedAssetPrefix + apk.substring(trustedCnbPrefix.length());
+            } else {
+                cnbApk = UpdateDownloadService.cnbMirrorOfGithubAsset(apk);
+            }
+            out.put("apk", ghApk);
             out.put("apkSha256", sha);
             org.json.JSONArray mirrors = new org.json.JSONArray();
-            for (String m : UpdateDownloadService.UPDATE_MIRRORS) { if (!apk.isEmpty()) mirrors.put(m + apk); }
+            if (!cnbApk.isEmpty()) mirrors.put(cnbApk);
+            for (String m : UpdateDownloadService.UPDATE_MIRRORS) {
+                if (!ghApk.isEmpty()) mirrors.put(m + ghApk);
+            }
             out.put("apkMirrors", mirrors);
             out.put("notes", v.optString("body", ""));
-            out.put("source", "github");
+            out.put("source", srcRef.get());
             return out.toString();
         } catch (Throwable t) {
             android.util.Log.e("dianmo", "update parse failed", t);

@@ -43,14 +43,54 @@ fn curl_json(url: &str) -> Result<std::process::Output, String> {
         .map_err(|e| format!("无法运行 curl：{e}"))
 }
 
+fn cnb_download_prefix_for(cnb_repo: &str) -> Option<String> {
+    let r = cnb_repo.trim().trim_matches('/');
+    if r.is_empty() {
+        None
+    } else {
+        Some(format!("https://cnb.cool/{r}/-/releases/download/"))
+    }
+}
+
+fn cnb_latest_json_url() -> Option<String> {
+    cnb_download_prefix_for(version::CNB_REPO).map(|p| format!("{p}latest/latest.json"))
+}
+
+fn cnb_mirror_of(url: &str, cnb_repo: &str) -> Option<String> {
+    let cnb_prefix = cnb_download_prefix_for(cnb_repo)?;
+    let gh_prefix = format!("https://github.com/{}/releases/download/", version::REPO);
+    url.strip_prefix(&gh_prefix)
+        .map(|tail| format!("{cnb_prefix}{tail}"))
+}
+
+fn canonical_github_url(url: &str, cnb_repo: &str) -> String {
+    if let Some(cnb_prefix) = cnb_download_prefix_for(cnb_repo) {
+        if let Some(tail) = url.strip_prefix(&cnb_prefix) {
+            return format!("https://github.com/{}/releases/download/{tail}", version::REPO);
+        }
+    }
+    url.to_string()
+}
+
 fn is_trusted_release_asset(url: &str) -> bool {
+    is_trusted_release_asset_with_cnb(url, version::CNB_REPO)
+}
+
+fn is_trusted_release_asset_with_cnb(url: &str, cnb_repo: &str) -> bool {
     let prefix = format!("https://github.com/{}/releases/download/", version::REPO);
-    url.starts_with(&prefix)
+    if url.starts_with(&prefix) {
+        return true;
+    }
+    cnb_download_prefix_for(cnb_repo).is_some_and(|p| url.starts_with(&p))
 }
 
 fn is_trusted_release_page(url: &str) -> bool {
     let prefix = format!("https://github.com/{}/", version::REPO);
-    url.starts_with(&prefix)
+    if url.starts_with(&prefix) {
+        return true;
+    }
+    let r = version::CNB_REPO.trim().trim_matches('/');
+    !r.is_empty() && url.starts_with(&format!("https://cnb.cool/{r}/"))
 }
 
 fn format_curl_failure(first_out: &std::process::Output, tried: &[String]) -> String {
@@ -77,18 +117,52 @@ fn format_curl_failure(first_out: &std::process::Output, tried: &[String]) -> St
     }
 }
 
+/// A release manifest must at least carry a non-empty `tag_name`; anything else
+/// (HTML error page, truncated upload, unrelated JSON) is not usable.
+fn is_release_manifest(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("tag_name").and_then(|t| t.as_str()).map(|s| !s.trim().is_empty()))
+        .unwrap_or(false)
+}
+
 fn fetch_latest() -> Result<String, String> {
     let direct = format!(
         "https://api.github.com/repos/{}/releases/latest",
         version::REPO
     );
     let mut tried: Vec<String> = Vec::new();
-    let first_out = curl_json(&direct)?;
-    let mut ok_stdout: Option<Vec<u8>> = if first_out.status.success() {
-        Some(first_out.stdout.clone())
-    } else {
-        None
-    };
+    let mut source = "github";
+    let mut ok_stdout: Option<Vec<u8>> = None;
+
+    // When a CNB.cool domestic mirror is configured, query its CDN-backed
+    // latest.json first so mainland China update checks complete in < 0.3s.
+    if let Some(cnb_url) = cnb_latest_json_url() {
+        match curl_json(&cnb_url) {
+            Ok(o) if o.status.success() && !o.stdout.is_empty() => {
+                // Only accept a real release manifest: a CDN error page or a
+                // half-written latest.json must not shadow the GitHub fallback.
+                if is_release_manifest(&o.stdout) {
+                    ok_stdout = Some(o.stdout);
+                    source = "cnb";
+                } else {
+                    tried.push("cnb.cool（响应不是发行清单）".to_string());
+                }
+            }
+            Ok(_) => tried.push("cnb.cool".to_string()),
+            Err(e) => tried.push(format!("cnb.cool ({e})")),
+        }
+    }
+
+    let mut first_out_opt: Option<std::process::Output> = None;
+    if ok_stdout.is_none() {
+        let first_out = curl_json(&direct)?;
+        if first_out.status.success() {
+            ok_stdout = Some(first_out.stdout.clone());
+        } else {
+            first_out_opt = Some(first_out);
+        }
+    }
 
     if ok_stdout.is_none() {
         for mirror in MIRRORS {
@@ -106,7 +180,12 @@ fn fetch_latest() -> Result<String, String> {
 
     let stdout = match ok_stdout {
         Some(b) => b,
-        None => return Err(format_curl_failure(&first_out, &tried)),
+        None => {
+            if let Some(ref first_out) = first_out_opt {
+                return Err(format_curl_failure(first_out, &tried));
+            }
+            return Err("无法连接更新服务".to_string());
+        }
     };
 
     let v: Value = serde_json::from_slice(&stdout).map_err(|e| format!("响应解析失败：{e}"))?;
@@ -122,7 +201,7 @@ fn fetch_latest() -> Result<String, String> {
         format!("https://github.com/{}/releases", version::REPO)
     };
 
-    let (apk, apk_sha) = pick_apk(&v);
+    let (raw_apk, apk_sha) = pick_apk(&v);
     let os = if cfg!(target_os = "windows") {
         "windows"
     } else if cfg!(target_os = "macos") {
@@ -130,7 +209,9 @@ fn fetch_latest() -> Result<String, String> {
     } else {
         "linux"
     };
-    let (exe, exe_sha) = pick_desktop_asset(&v, os);
+    let (raw_exe, exe_sha) = pick_desktop_asset(&v, os);
+    let apk = canonical_github_url(&raw_apk, version::CNB_REPO);
+    let exe = canonical_github_url(&raw_exe, version::CNB_REPO);
     Ok(json!({
         "current": version::VERSION,
         "latest": latest,
@@ -138,27 +219,30 @@ fn fetch_latest() -> Result<String, String> {
         "url": page,
         "apk": apk,
         "exe": exe,
-        // GitHub is unreliable from mainland China: the client tries these in
-        // order and keeps the first download whose SHA-256 matches.
-        "apkMirrors": mirrors(&apk),
-        "exeMirrors": mirrors(&exe),
+        // Domestic CNB CDN comes first when configured, followed by GitHub proxies.
+        "apkMirrors": mirrors_with_cnb(&apk, version::CNB_REPO),
+        "exeMirrors": mirrors_with_cnb(&exe, version::CNB_REPO),
         "apkSha256": apk_sha,
         "exeSha256": exe_sha,
         "notes": v["body"].as_str().unwrap_or(""),
-        "source": "github",
+        "source": source,
     })
     .to_string())
 }
 
-/// The same asset URL behind a public mirror that works from mainland China.
-fn mirrors(url: &str) -> Vec<String> {
+/// Download mirrors for `url`: CNB domestic CDN first (if configured), then public proxies.
+fn mirrors_with_cnb(url: &str, cnb_repo: &str) -> Vec<String> {
     if url.is_empty() {
         return Vec::new();
     }
-    MIRRORS
-        .iter()
-        .map(|m| format!("{m}{url}"))
-        .collect()
+    let mut out = Vec::with_capacity(MIRRORS.len() + 1);
+    if let Some(cnb) = cnb_mirror_of(url, cnb_repo) {
+        out.push(cnb);
+    }
+    for m in MIRRORS {
+        out.push(format!("{m}{url}"));
+    }
+    out
 }
 
 /// Asset URL plus the SHA-256 GitHub reports for it, when available.
@@ -360,5 +444,38 @@ mod tests {
             "dianmo-macos-universal-1.8.50.tar.gz",
         ]);
         assert!(super::pick_desktop_asset(&with_dmg, "macos").0.ends_with("dianmo-macos-universal-1.8.50.dmg"));
+    }
+
+    #[test]
+    fn cnb_mirror_prepends_domestic_cdn_and_normalizes_urls() {
+        let gh = format!(
+            "https://github.com/{}/releases/download/v1.8.50/dianmo-windows-1.8.50.exe",
+            super::version::REPO
+        );
+        // Empty CNB_REPO leaves only public proxies
+        let without = super::mirrors_with_cnb(&gh, "");
+        assert_eq!(without.len(), super::MIRRORS.len());
+        assert!(without[0].starts_with("https://gh-proxy.com/"));
+
+        // Configured CNB_REPO puts Tencent CDN URL first and trusts it
+        let with = super::mirrors_with_cnb(&gh, "YouRanxi/dianmo");
+        assert_eq!(
+            with[0],
+            "https://cnb.cool/YouRanxi/dianmo/-/releases/download/v1.8.50/dianmo-windows-1.8.50.exe"
+        );
+        assert!(super::is_trusted_release_asset_with_cnb(&with[0], "YouRanxi/dianmo"));
+        assert!(!super::is_trusted_release_asset_with_cnb(&with[0], ""));
+        assert_eq!(super::canonical_github_url(&with[0], "YouRanxi/dianmo"), gh);
+    }
+
+    #[test]
+    fn cnb_response_must_be_a_release_manifest_to_be_used() {
+        assert!(super::is_release_manifest(br#"{"tag_name":"v1.8.50","assets":[]}"#));
+        // an HTML error page served with 200, an empty object or a broken upload
+        assert!(!super::is_release_manifest(b"<html><body>404</body></html>"));
+        assert!(!super::is_release_manifest(br#"{"message":"not found"}"#));
+        assert!(!super::is_release_manifest(br#"{"tag_name":"v1.8.50","#));
+        assert!(!super::is_release_manifest(br#"{"tag_name":"  "}"#));
+        assert!(!super::is_release_manifest(b""));
     }
 }

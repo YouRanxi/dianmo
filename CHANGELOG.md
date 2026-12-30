@@ -18,12 +18,20 @@
 - **更新检查按平台 / ABI 选包**（`update.rs`）：Windows 上 zip 与 exe 同时存在时优先 zip（保证能跑），只有 exe 时用 exe；macOS / Linux 匹配 `-macos-` / `-linux-` 的 `.tar.gz`；`.apk` 永远挑通用包、跳过名字含 `arm64`/`aarch64` 的精简包
 - **Android 双包**：`dianmo-android-<ver>.apk`（四架构通用，约 8.9 MB）与 `dianmo-android-slim-arm64-<ver>.apk`（仅 arm64-v8a，约 3.6 MB），同 versionCode / 同签名可互换；精简名在字典序上排在通用名之后，老版本客户端取第一个 `.apk` 仍拿到通用包。`build.ps1` 新增 `-OutFile`；修复 PowerShell 变量不区分大小写导致 `-Abis` 被默认值覆盖的问题（`$abis` 与参数 `$Abis` 同名）
 - **Android 客户端按设备选包**（`MainActivity.fetchUpdateJson`）：设备 `SUPPORTED_ABIS` 含 `arm64-v8a` 且发布里有精简包 → 取精简包（少下约 60%）；其余设备取通用包；两者都带 GitHub 报告的 `digest` 作 SHA-256 校验
-- 测试 145 → **152 项**（update 选包 5 项：zip 优先、仅 exe、仅可信域名、跳过 slim、mac/linux tarball；无头导出沙箱失败识别 1 项）
+- 测试 145 → **154 项**（update 选包 5 项：zip 优先、仅 exe、仅可信域名、跳过 slim、mac/linux tarball；无头导出沙箱失败识别 1 项；CNB 镜像置顶与 URL 规范化 1 项；CNB 清单有效性校验 1 项）
 - **桌面端跨平台（macOS / Linux）**：Linux 用 `WindowExtUnix::default_vbox()` + `WebViewBuilderExtUnix::build_gtk` 挂载（Wayland 与 X11 都可用、随窗口缩放）；`WebViewBuilder::with_clipboard(true)` 修复 Linux 剪贴板；macOS 引入 `muda` 主菜单（点墨 / 编辑 / 窗口，`Cmd+C/V/X/A` 生效，不占用 `Cmd+Z` 让撤销继续走 Rust 撤销栈）并接入 `Event::Opened` / `Event::Reopen`（Finder 双击 `.md`、Dock 唤醒）；打包脚本 `scripts/package-macos.sh`（`点墨.app` + `AppIcon.icns` + ad-hoc 签名 → Universal `dianmo-macos-universal-<ver>.dmg` / `.tar.gz`）与 `scripts/package-linux.sh`（`dianmo-linux-amd64-<ver>.deb` + `dianmo-linux-x86_64-<ver>.tar.gz`）
 - **CI**：`ci.yml` 在三平台（windows / ubuntu / macos）跑 `cargo test --workspace`；`release.yml` 默认构建全部三端：Windows MSVC 单文件 exe（空目录零 DLL 冒烟）、Linux `.deb` + `.tar.gz`、macOS 用 `lipo` 合并 arm64 + x86_64 的 Universal 包
 - 更新器：macOS 优先 `.dmg` 再回退 `.tar.gz`，Linux 取 `-linux-` 的 `.tar.gz`
 - **Linux 无头导出**：Chromium 在容器 / CI runner 上因 SUID sandbox 未配置而启动失败（`setuid_sandbox_host.cc`），PDF / PNG 导出在识别到该类错误时自动以 `--no-sandbox` 重试一次（可用 `MDRS_CHROME_NO_SANDBOX=1` 直接启用）；其它错误不会绕过沙箱
 - 测试隔离：会创建 `Session` 并写 `recent.json` 的 19 个服务器测试改为持有 `ENV_LOCK`，修掉 macOS CI 上 `startup_engine_restores_last_opened_note_or_falls_back_to_welcome` 被并发写 `recent.json` 污染的偶发失败
+- **更新下载提速（客户端，无需配置）**：
+  - Android 线路探测从 `Range: bytes=0-0` 的 1 字节首包时延改为实际读取 64 KB 测吞吐（`probeBps`），按「实测吞吐 + Range 支持加权」排序，避免「首包快、随后被限到 20–30 KB/s」的公共代理排在前面
+  - 慢速熔断换线由「10 秒后均速 < 30 KB/s」收紧为「6 秒后均速 < 100 KB/s」或「4.5 秒后平滑速度 < 32 KB/s 且未过半」即切下一条线路（分段下载与单流下载同步修改；还有备用线路时才触发）
+  - Android 更新检查从串行轮询 4 个源改为并行竞速：CNB 最新清单（如已配置）、GitHub API、各公共代理同时请求，最先返回有效 JSON 的胜出（等待上限 ≈ 7 秒），错误信息保留在日志
+  - 桌面端更新卡片：有镜像时提供「国内高速下载」（主按钮，走 `exeMirrors[0]`）与「GitHub 直连」两个入口
+- **可选 CNB.cool 国内 CDN 镜像（默认关闭，零副作用）**：`version.rs` 与 `UpdateDownloadService.java` 新增 `CNB_REPO` 常量（留空即不启用）；配置后更新检查优先拉取 `https://cnb.cool/<CNB_REPO>/-/releases/download/latest/latest.json`，并将 CNB 的资产链接置为 `apkMirrors` / `exeMirrors` 第一位，同时规范化回 GitHub 原始 URL、纳入可信域名/重定向白名单（`cnb.cool` / `cnb.build` / `myqcloud.com` / `cdn-go.cn`），SHA-256 校验与 GitHub/公共代理回退保持不变；CNB 返回的内容若缺少非空 `tag_name`（如 CDN 错误页、半截清单）则视为不可用，自动回退 GitHub 与公共代理
+- **发行流水线同步 CNB**：新增 `scripts/sync-cnb-release.sh`（按 CNB OpenAPI 创建/复用 Release、申请上传地址、PUT 上传并校验，再生成含 `digest` 的 `latest.json` 上传到 `latest` 滚动 Release）；`release.yml` 的 `publish` 末尾在配置了 `vars.CNB_REPO` + `secrets.CNB_TOKEN` 时自动执行，未配置则打印说明并跳过
+
 ## 1.8.49 — 修复 Android 11+ 启动闪退（`getInsetsController` 在 `setContentView` 之前被调用）
 
 - 根因：1.8.47 为了让系统栏颜色跟随页面主题，在 `onCreate` 里、`setContentView()` **之前**调用 `applyThemeColors() → applySystemBars()`；其中 Android 11+ 分支直接调 `getWindow().getInsetsController()`，此时 `DecorView` 尚未安装，`PhoneWindow.getInsetsController()` 抛未捕获的 `NullPointerException`，一点图标就闪退。1.8.46 同位置先调 `getDecorView()` 再走 `setSystemUiVisibility`，所以没事
